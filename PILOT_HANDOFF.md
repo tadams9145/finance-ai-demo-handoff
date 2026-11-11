@@ -13,6 +13,7 @@ separate, including its DSR/ACR approval semantics.
 
 ## Current entry points
 
+- [Passed automated Chrome and real HTTP SDK acceptance](provenance/automated-acceptance/20261111T214249Z-822bbf88/report.json)
 - [Latest manual Chrome acceptance, including restart and both business workflows](provenance/chrome-acceptance/post-restart/CHROME_ACCEPTANCE.md)
 - [Pilot verification and acceptance status](PILOT_VERIFICATION.md)
 - [Independent runtime review](PILOT_RUNTIME_REVIEW.md)
@@ -68,6 +69,11 @@ verification report separates manual Chrome results from automated coverage.
 
 ## Finish automated acceptance
 
+**Completed on 11 November 2026:** all three installed SDK consumers and nine
+Chrome checks passed. Seven axe scans detected no violations, and both measured
+mobile views had zero horizontal overflow. Cleanup passed and port 8810 closed.
+The instructions below reproduce that acceptance run; it is no longer pending.
+
 In a permitted foreground terminal, run this command from the repository root:
 
 ```sh
@@ -88,7 +94,7 @@ directory. The final `report.json` must say `passed: true`, with both live SDK
 and browser evidence and successful shutdown. A failed or interrupted run remains
 failed. `--preflight-only` checks local prerequisites without opening a socket;
 its success does **not** mean live acceptance passed. The agent environment blocks
-localhost connections as well as listeners, so this last live run still requires
+localhost connections as well as listeners, so reproducing this live run requires
 the permitted foreground terminal. No package downloads are required.
 
 ## Program-manager demonstration

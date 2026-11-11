@@ -10,8 +10,12 @@ verified persistent identity/evidence, corrected expiry wording, exact reviewed
 service results, rejection, observer UI restrictions, manual narrow-layout and
 keyboard behavior, refresh failure recovery, and supplier workflow reuse.
 See the [post-restart Chrome report](provenance/chrome-acceptance/post-restart/CHROME_ACCEPTANCE.md).
-Fresh automated axe scans, instrumented overflow/page-error/network checks and a
-lost-decision-acknowledgement simulation remain unverified on the corrected build.
+**The remaining automated acceptance checks have now passed**, using the user's
+foreground run on 11 November 2026. Installed SDK consumers ran over real loopback
+HTTP; Chrome verified restart, permissions, lost decision acknowledgement and
+same-key replay, mobile overflow, accessibility scans and page/network monitoring.
+See the [aggregate report](provenance/automated-acceptance/20261111T214249Z-822bbf88/report.json)
+and [evidence review](provenance/automated-acceptance/20261111T214249Z-822bbf88/review.json).
 
 Start with [PILOT_HANDOFF.md](PILOT_HANDOFF.md). The scope is a synthetic local
 developer pilot, not production release, enterprise security approval or Finance
@@ -41,6 +45,11 @@ acceptance. Business acceptance remains a program/business-owner decision.
 | Check | Result | Evidence |
 | --- | --- | --- |
 | Aggregate Studio tests, with IP/DNS/process guards | **228 passed** | `provenance/pilot/final/studio-tests.txt` |
+| Studio tests after acceptance-runner additions | **243 passed**, including 15 runner cases | `provenance/automated-acceptance/PREPARATION.md` |
+| Installed SDK 0.4.1 over real loopback HTTP | Python service, TypeScript service and Python supplier passed | `provenance/automated-acceptance/20261111T214249Z-822bbf88/report.json` |
+| Automated Chrome on corrected UI | **9 checks passed**, including restart and committed-response loss/replay | `provenance/automated-acceptance/20261111T214249Z-822bbf88/chrome/report.json` |
+| Accessibility and mobile instrumentation | **7 axe scans: zero detected violations**; two 390 × 844 views: zero horizontal overflow | Same Chrome report |
+| Page/network monitoring and cleanup | Zero uncaught page errors or external page requests; owned port 8810 closed | Same Chrome report and aggregate cleanup |
 | TypeScript SDK contracts | **22 passed** | `provenance/pilot/final/typescript-tests.txt` |
 | Preserved financial suite | **489 passed**, 22 preexisting dependency warnings | `provenance/pilot/handoff/baseline-tests.txt` |
 | Actual approval process exits | **6/6 recovered**, plus rejection without a result | `provenance/pilot/handoff/approval-demo-final.json` |
@@ -59,7 +68,7 @@ acceptance. Business acceptance remains a program/business-owner decision.
 | Financial release inputs | **94 match** | `provenance/pilot/final/release-inputs.txt` |
 | Original fixture and copied baseline | **105 + 105 unchanged**; original Git status unchanged | `provenance/pilot/final/preservation-after.json` |
 
-Installed consumers use a caller-owned JSON-lines transport into a guarded
+The earlier pilot installed consumers used a caller-owned JSON-lines transport into a guarded
 TestClient host, not an HTTP listener. The Python consumer is isolated from Studio,
 FastAPI and LangGraph. Its wheel was installed offline with `--no-deps`; only its
 declared Pydantic dependencies were copied from the existing local environment
@@ -104,20 +113,28 @@ server restart retention. The user-owned test service remained running; agents
 did not restart or stop it. Its synthetic workflow/run records were used for this
 explicitly authorized test, while preexisting user databases were preserved.
 
-Automated accessibility/instrumentation and lost-acknowledgement coverage remain
-separate gates. The earlier milestone's 27 browser journeys and 16 accessibility
-scans are historical evidence, not fresh passes of the patched source. Stakeholder
-business acceptance also remains separate from technical verification.
+The later foreground automated run closed the accessibility/instrumentation and
+lost-acknowledgement gates. Its seven axe scans found no violations, but each also
+reported one or two incomplete rules requiring human judgment; this is not a
+claim of complete accessibility conformance. The earlier milestone's 27 browser
+journeys and 16 accessibility scans remain historical evidence. Stakeholder
+business acceptance remains separate from technical verification.
 
 ## Preservation and release checkpoint
 
-### Prepared automated closeout
+### Completed automated closeout
 
 Preparation validation on 2026-11-11: **243 guarded Studio tests passed**,
 including 15 acceptance-runner cases. Offline isolated SDK 0.4.1 installation,
 Python lint/format and JavaScript syntax/format checks passed. The final local
 [preflight report](provenance/automated-acceptance/20261111T214056Z-5014435f/report.json)
 explicitly records live HTTP and browser acceptance as **not run**.
+That preparation record is historical. The subsequent full run
+`20261111T214249Z-822bbf88` completed successfully in about 25 seconds, with both
+child exit codes zero and cleanup passed. Its 17 recorded fingerprints match the
+current source/build/packages, and its embedded Chrome report matches the separate
+browser report. The browser's disposable workspace was removed. Port 8810 is
+closed; the user's original port 8808 service remains running as PID 29626.
 
 `scripts/pilot_acceptance.py` combines installed SDK HTTP acceptance and the
 updated `scripts/approval_browser_check.mjs` into one foreground command; see the
@@ -127,13 +144,11 @@ dependencies. Service consumers deliberately discard an actual committed decisio
 response and explicitly replay the same key. The supplier consumer covers approval,
 rejection, stale input, exact fields and receipt lineage.
 
-The browser runner is prepared to verify restart identity, exact proposal/result
+The browser runner verified restart identity, exact proposal/result
 fields, author and observer restrictions, refresh failure, committed-response loss
 and replay, stale blockage, mobile overflow and keyboard rejection, local axe
-scans, page errors and external requests. These are **prepared checks, not new
-browser passes**. Local preflight and guarded runner tests do not open sockets.
-The existing manual Chrome results remain the latest live evidence until the
-foreground command produces a successful aggregate report.
+scans, page errors and external requests. These are fresh passes on the corrected
+build. Local preflight and guarded runner tests remain separate socket-free checks.
 
 The runner refuses occupied ports, does not attach to existing databases, keeps
 codes out of evidence, and records failure if cleanup or any required stage fails.

@@ -5,9 +5,11 @@ For the later completed manual Chrome walkthrough, see
 The tag below retains the original pilot snapshot and its acceptance status at
 that time; corrected UI and subsequent evidence are in later commits.
 
-The subsequent automated closeout preparation adds
-`scripts/pilot_acceptance.py`. Its offline validation passes, but live HTTP and
-automated Chrome acceptance still require the foreground command documented in
+The subsequent automated closeout adds `scripts/pilot_acceptance.py`.
+Its offline validation and the user's foreground live run both passed. The
+[full acceptance report](provenance/automated-acceptance/20261111T214249Z-822bbf88/report.json)
+records installed SDK HTTP consumers, nine Chrome checks, seven axe scans and
+successful cleanup. Reproduction instructions remain in
 [PILOT_HANDOFF.md](PILOT_HANDOFF.md#finish-automated-acceptance).
 
 The experiment is checkpointed in its own local Git repository under the tag
