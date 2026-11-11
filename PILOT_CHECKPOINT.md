@@ -1,5 +1,10 @@
 # Local offline pilot checkpoint
 
+The current Stack AI-inspired redesign is also verified. Its full acceptance
+evidence is `provenance/automated-acceptance/20261111T222556Z-8a635248/`;
+[UI_REDESIGN_HANDOFF.md](UI_REDESIGN_HANDOFF.md) provides the preview instructions
+and exact acceptance scope. Earlier commits and tags below remain historical.
+
 For the later completed manual Chrome walkthrough, see
 [post-restart acceptance](provenance/chrome-acceptance/post-restart/CHROME_ACCEPTANCE.md).
 The tag below retains the original pilot snapshot and its acceptance status at

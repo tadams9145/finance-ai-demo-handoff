@@ -2,6 +2,13 @@
 
 ## Decision
 
+The subsequent Stack AI-inspired UI redesign also passed full live acceptance:
+9 workflow/browser checks, 6 redesign checks, 12 axe scans with no detected
+violations, and all 3 installed SDK consumers over real HTTP. See the
+[redesign handoff](UI_REDESIGN_HANDOFF.md) for the current preview, exact scope,
+screenshots and retained correction history. The accepted original UI build and
+historical results below remain preserved.
+
 The accessible offline implementation and packaging work is complete. Independent
 runtime, SDK, handoff and UX reviews produced confirmed findings, corrections and
 regression evidence. **Core manual Chrome acceptance has now passed** after the

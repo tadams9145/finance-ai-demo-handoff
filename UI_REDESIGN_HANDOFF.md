@@ -63,13 +63,34 @@ in documentation or reports.
 
 ## Validation status
 
+**Complete: the corrected redesign passed full live acceptance** in run
+`20261111T222556Z-8a635248`. See its
+[report](provenance/automated-acceptance/20261111T222556Z-8a635248/report.json)
+and [evidence review](provenance/automated-acceptance/20261111T222556Z-8a635248/review.json).
+All nine workflow/browser checks, six redesign checks and twelve axe scans passed
+with zero detected accessibility violations. The installed Python service,
+TypeScript service and Python supplier consumers passed over real HTTP.
+All 39 recorded source/build/package fingerprints match the current files.
+
+Four 390 × 844 viewport measurements stayed within the one-pixel rounding
+tolerance: three had zero overflow, the mobile review view had one pixel.
+No external page requests or uncaught page errors were recorded. Axe reported
+incomplete rules on some views; the scan is not a complete accessibility certification.
+Desktop and mobile screenshots were inspected. The browser's temporary workspace
+was removed, port 8810 closed, and the user's original demo on 8808 remained PID
+29626. All 184 protected files and the original/copied fixture snapshots match.
+
+The failed runs below are retained as historical diagnostics, superseded by this
+successful run. No further acceptance rerun is required for the current build.
+
 The second run (`20261111T222236Z-62f33517`) stopped earlier on an immediate
 keyboard-focus assertion after ArrowRight. The failure screenshot shows Contract
 correctly focused and selected; Radix's roving-focus implementation schedules that
 focus via `setTimeout`. The runner now waits up to five seconds for the actual
 focus target, preserving the assertion without racing the scheduled transition.
-SDK HTTP acceptance and cleanup passed again. This run did not reach the prior
-contrast failure or the remaining review checks; complete acceptance is pending.
+SDK HTTP acceptance and cleanup passed again. That run did not reach the prior
+contrast failure or the remaining review checks; complete acceptance was pending
+at that point.
 
 The first live redesign run (`20261111T221558Z-a01251ae`) passed SDK HTTP
 acceptance, four Builder interaction checks, four axe scans, and both measured
@@ -83,7 +104,7 @@ has been replaced with solid muted text on a neutral background (5.94:1). The
 isolated UI has been rebuilt and its manifest refreshed. The original failing
 build and manifest are retained with that run under `tested-build/` and
 `tested-build-sha256.json`. The same foreground command above reruns acceptance
-against the correction; the live outcome is still pending.
+against the correction; the later successful run above verifies that correction.
 
 The redesigned shell, library, node cards, inspector, review queue, run history,
 evidence surfaces, SDK workspace and shared controls are implemented. The preview
@@ -97,8 +118,5 @@ uses the current runtime and SDK 0.4.1 without backend changes or new dependenci
 
 See `provenance/ui-redesign/INDEPENDENT_REVIEW.md` for independent source review.
 The expanded foreground check covers six redesign checks plus the nine existing
-approval/browser checks and requires twelve axe scans. These **live checks have
-not yet run against the redesigned build**. Mobile geometry, visual fidelity,
-dropdown placement and real keyboard interactions still require that run and
-inspection of its screenshots. The previous design's accepted browser result
-does not qualify this new build.
+approval/browser checks and requires twelve axe scans. The fresh successful run
+above qualifies the redesigned build independently of the prior design's result.

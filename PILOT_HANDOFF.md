@@ -13,7 +13,7 @@ separate, including its DSR/ACR approval semantics.
 
 ## Current entry points
 
-- [New Stack AI-inspired UI preview and verification command](UI_REDESIGN_HANDOFF.md) — implemented; fresh browser acceptance pending
+- [Stack AI-inspired UI preview and verification](UI_REDESIGN_HANDOFF.md) — full live acceptance passed
 - [Passed automated Chrome and real HTTP SDK acceptance](provenance/automated-acceptance/20261111T214249Z-822bbf88/report.json)
 - [Latest manual Chrome acceptance, including restart and both business workflows](provenance/chrome-acceptance/post-restart/CHROME_ACCEPTANCE.md)
 - [Pilot verification and acceptance status](PILOT_VERIFICATION.md)
