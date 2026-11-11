@@ -1,5 +1,10 @@
 # Local offline pilot checkpoint
 
+For the later completed manual Chrome walkthrough, see
+[post-restart acceptance](provenance/chrome-acceptance/post-restart/CHROME_ACCEPTANCE.md).
+The tag below retains the original pilot snapshot and its acceptance status at
+that time; corrected UI and subsequent evidence are in later commits.
+
 The experiment is checkpointed in its own local Git repository under the tag
 `eva-studio-offline-pilot-0.4.1`. This is the repository's first commit, so it
 includes the preexisting experiment and preserved financial baseline as well as
@@ -24,6 +29,7 @@ separate UI is the checkpointed demonstration build.
 covers every retained SDK archive, including the three new 0.4.1 packages.
 
 Read `PILOT_VERIFICATION.md` before treating this checkpoint as accepted. The
-fresh interactive browser gate is still environment-blocked, and business
-acceptance remains with the program/business owner. The tag is a reproducible
+tag's original interactive browser gate was environment-blocked; the later manual
+Chrome follow-up is linked above. Business acceptance remains with the
+program/business owner. The tag is a reproducible
 offline technical checkpoint, not production approval.

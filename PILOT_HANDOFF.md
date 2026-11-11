@@ -13,6 +13,7 @@ separate, including its DSR/ACR approval semantics.
 
 ## Current entry points
 
+- [Latest manual Chrome acceptance, including restart and both business workflows](provenance/chrome-acceptance/post-restart/CHROME_ACCEPTANCE.md)
 - [Pilot verification and acceptance status](PILOT_VERIFICATION.md)
 - [Independent runtime review](PILOT_RUNTIME_REVIEW.md)
 - [Independent SDK review](PILOT_SDK_REVIEW.md)
@@ -35,7 +36,7 @@ Use Python 3.12, Node 24 and the workstation's existing cached dependencies. Fro
 uv sync --offline --frozen --extra trusted
 uv pip install --offline --python .venv/bin/python --no-deps -e packages/eva-workflow-sdk
 npm --prefix studio-ui ci --offline --ignore-scripts --no-audit --no-fund
-npm --prefix studio-ui run build -- --outDir ../provenance/pilot/ui
+npm --prefix studio-ui run build -- --outDir ../provenance/chrome-acceptance/ui
 ```
 
 Setup is an explicit environment preparation step; do it with no task-owned
@@ -50,7 +51,7 @@ In a foreground terminal, create a new disposable workspace and start the demo:
 eva_pilot_workspace=$(mktemp -d /tmp/eva-pilot-demo.XXXXXX)
 .venv/bin/python -m studio_lab.server --port 8788 \
   --database "$eva_pilot_workspace/workspace.sqlite" \
-  --ui-directory provenance/pilot/ui --review-fixtures
+  --ui-directory provenance/chrome-acceptance/ui --review-fixtures
 ```
 
 Open `http://127.0.0.1:8788`. Choose another explicit unused port if necessary.
@@ -59,10 +60,11 @@ For the restart exercise, reuse the exact database path; fixture access codes
 change on restart. Never delete the database lock while its runtime is open.
 The original default UI and existing databases are not part of this startup.
 
-**Execution-environment prerequisite:** the final agent session forbids opening a
-local listening socket. Run this interactive exercise in an allowed foreground
-developer terminal. The verification report distinguishes fresh offline checks
-from historical browser evidence; a successful build is not a browser pass.
+**Execution-environment prerequisite:** the agent session forbids opening a local
+listening socket. The user started and restarted the isolated foreground server,
+then the agents completed the manual Chrome walkthrough against the corrected UI.
+Run this interactive exercise in an allowed foreground developer terminal. The
+verification report separates manual Chrome results from automated coverage.
 
 ## Program-manager demonstration
 
