@@ -63,6 +63,14 @@ in documentation or reports.
 
 ## Validation status
 
+The second run (`20261111T222236Z-62f33517`) stopped earlier on an immediate
+keyboard-focus assertion after ArrowRight. The failure screenshot shows Contract
+correctly focused and selected; Radix's roving-focus implementation schedules that
+focus via `setTimeout`. The runner now waits up to five seconds for the actual
+focus target, preserving the assertion without racing the scheduled transition.
+SDK HTTP acceptance and cleanup passed again. This run did not reach the prior
+contrast failure or the remaining review checks; complete acceptance is pending.
+
 The first live redesign run (`20261111T221558Z-a01251ae`) passed SDK HTTP
 acceptance, four Builder interaction checks, four axe scans, and both measured
 mobile views with zero horizontal overflow. Its fifth axe scan failed on nine

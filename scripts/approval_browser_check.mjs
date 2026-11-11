@@ -316,9 +316,19 @@ async function openRun(label, id) {
 }
 
 async function focused(locator) {
-  assert(
-    await locator.evaluate((element) => element === document.activeElement),
-  );
+  // Radix roving focus schedules Arrow-key focus with setTimeout. Check the
+  // eventual browser state instead of racing that scheduled focus transition.
+  const element = await locator.elementHandle();
+  assert(element, "The expected keyboard focus target must exist");
+  try {
+    await page.waitForFunction(
+      (target) => target === document.activeElement,
+      element,
+      { timeout: 5000 },
+    );
+  } finally {
+    await element.dispose();
+  }
 }
 
 async function identity(subject) {
