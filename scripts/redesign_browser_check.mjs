@@ -222,6 +222,11 @@ export async function exerciseRedesignedBuilder({
   );
   assert.equal(receipt.integrity, "verified");
   assert.deepEqual(receipt.payload, run.result.fields);
+  await page
+    .locator(".receipt-title")
+    .getByRole("heading", { name: receipt.operation_id, exact: true })
+    .waitFor();
+  await button("Run workflow").and(page.locator(":enabled")).waitFor();
   await audit("redesign builder with saved run");
   await page.screenshot({
     path: path.join(output, "builder-run-result.png"),

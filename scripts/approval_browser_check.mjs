@@ -310,6 +310,7 @@ async function runStatus(label) {
 
 async function openRun(label, id) {
   await button("Open run history").click();
+  await page.locator(".history-page").waitFor();
   await runStatus(label);
   assert.equal(await page.locator(".run-header code").innerText(), id);
 }
@@ -588,7 +589,15 @@ async function exercise() {
   if (checkRedesign) {
     await button("Run history").click();
     await reasonField().waitFor({ state: "hidden" });
-    await selectReview(reviewId);
+    const [refresh] = await Promise.all([
+      page.waitForResponse(
+        (response) =>
+          response.url() === `${base}/api/reviews` &&
+          response.request().method() === "GET",
+      ),
+      selectReview(reviewId),
+    ]);
+    assert.equal(refresh.status(), 200);
     await page.waitForFunction(
       () =>
         document.querySelector(".review-actions button")?.disabled === false,
@@ -749,6 +758,20 @@ async function exercise() {
     "Publish & run",
     "Queue durable run",
   );
+  if (checkRedesign) {
+    const inspector = page.getByRole("complementary", {
+      name: "Step configuration",
+    });
+    assert(
+      await inspector
+        .getByRole("textbox", { name: "Step name", exact: true })
+        .isDisabled(),
+    );
+    await inspector.getByRole("tab", { name: "Contract", exact: true }).click();
+    await inspector
+      .getByRole("tabpanel", { name: "Contract", exact: true })
+      .waitFor();
+  }
   check(
     "Observer can read packet, receipt and history with decision, authoring and submission controls disabled",
   );

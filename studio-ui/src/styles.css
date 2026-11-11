@@ -445,7 +445,8 @@ textarea.run-json {
 }
 .catalog-item > button:first-child:disabled,
 .utility-step:disabled {
-  opacity: 0.55;
+  background: var(--background);
+  color: var(--muted);
 }
 .catalog-item > button:first-child > span:nth-child(2) {
   flex: 1;

@@ -63,6 +63,20 @@ in documentation or reports.
 
 ## Validation status
 
+The first live redesign run (`20261111T221558Z-a01251ae`) passed SDK HTTP
+acceptance, four Builder interaction checks, four axe scans, and both measured
+mobile views with zero horizontal overflow. Its fifth axe scan failed on nine
+step-library labels during a disabled/busy state. The full run is **not passed**;
+remaining review/restart/replay checks were not reached. Cleanup passed, port 8810
+closed, and the user-owned 8808 service remained running.
+
+The disabled-row opacity that caused effective text contrast of 3.58:1 and 2.42:1
+has been replaced with solid muted text on a neutral background (5.94:1). The
+isolated UI has been rebuilt and its manifest refreshed. The original failing
+build and manifest are retained with that run under `tested-build/` and
+`tested-build-sha256.json`. The same foreground command above reruns acceptance
+against the correction; the live outcome is still pending.
+
 The redesigned shell, library, node cards, inspector, review queue, run history,
 evidence surfaces, SDK workspace and shared controls are implemented. The preview
 uses the current runtime and SDK 0.4.1 without backend changes or new dependencies.
