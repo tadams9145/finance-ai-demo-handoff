@@ -60,6 +60,34 @@ try {
   assert.match(paused, /Open Review inbox/);
   assert.match(paused, /No result has been saved yet/);
   assert.doesNotMatch(paused, /Next step:|Restart recovery requires/);
+  const expired = structuredClone(waiting);
+  expired.status = "blocked";
+  expired.approval.status = "expired";
+  expired.reason = {
+    code: "review_expired",
+    message: "The review expired. Start a new run with current evidence.",
+  };
+  const expiredText = text(expired);
+  assert.match(expiredText, /Review expired/);
+  assert.doesNotMatch(expiredText, /The decision remains in Review inbox/);
+  assert.match(
+    expiredText,
+    /The proposal and its evidence remain available in Review inbox/,
+  );
+  assert.match(expiredText, /A blocked run does not have a saved result/);
+  const approvedBlocked = structuredClone(waiting);
+  approvedBlocked.status = "blocked";
+  approvedBlocked.approval.status = "approved";
+  approvedBlocked.reason = {
+    code: "recovery_limit",
+    message: "The continuation reached its recovery limit.",
+  };
+  const approvedBlockedText = text(approvedBlocked);
+  assert.match(approvedBlockedText, /The decision remains in Review inbox/);
+  assert.match(
+    approvedBlockedText,
+    /A blocked run does not have a saved result/,
+  );
   const rejected = structuredClone(waiting);
   rejected.status = "rejected";
   rejected.approval.status = "rejected";
@@ -98,6 +126,8 @@ try {
           "approved",
           "legacy pending",
           "awaiting review",
+          "expired without a decision",
+          "approved with blocked continuation",
           "rejected",
           "stale blocked",
           "unknown outcome",

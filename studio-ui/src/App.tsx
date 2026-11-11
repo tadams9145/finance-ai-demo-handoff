@@ -2464,6 +2464,9 @@ function RunInspector({
 }) {
   const completed = run.steps.filter((s) => s.status === "completed");
   const active = ["queued", "running", "recovering"].includes(run.status);
+  const reviewStatus = run.approval?.status;
+  const decisionRecorded =
+    reviewStatus === "approved" || reviewStatus === "rejected";
   return (
     <div className="run-inspector">
       <div className="run-header">
@@ -2532,7 +2535,9 @@ function RunInspector({
             <p>
               {run.status === "awaiting_review"
                 ? "Open Review inbox to inspect this proposal and record an independent decision. No worker is occupied while waiting."
-                : "The decision remains in Review inbox. Approval does not override current permissions or evidence requirements."}
+                : decisionRecorded
+                  ? "The decision remains in Review inbox. Approval does not override current permissions or evidence requirements."
+                  : "The proposal and its evidence remain available in Review inbox."}
             </p>
             <code>{run.approval.review_id}</code>
           </div>
