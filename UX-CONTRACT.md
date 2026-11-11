@@ -1,5 +1,22 @@
 # Studio interaction contract
 
+## Redesigned workspace navigation
+
+The Stack AI-inspired interface uses compact workflow actions, a labeled icon rail,
+a collapsible step library and step inspector, and an expandable Test run panel.
+These are presentation controls: collapsing a panel does not publish, submit a run,
+discard inputs or alter server authority. Selecting or adding a step opens its
+configuration. The narrow-screen editor stacks its panels while review and result
+content remains reachable in normal document flow.
+
+The review inbox stays mounted after its first visit for the current fixture
+identity. Switching workspace views retains the selected packet, reason and pending
+request keys, invalidates freshness while hidden, and refreshes on return. A
+successful refresh can discover an already committed decision; that outcome is
+displayed rather than offering another decision. Identity changes reset the inbox.
+Only a locally acknowledged decision moves focus to its recorded-outcome heading.
+Refresh does not steal keyboard focus. The server remains the permission authority.
+
 Sources: the user's synthetic/offline experiment request; `studio_lab/contracts.py`, `validation.py`, `runtime.py`, and `api.py`. The original EVA reference APIs retain their separate contracts and tests.
 
 | Capability | Canonical owner | Source of truth | Allowed variants | Verification |

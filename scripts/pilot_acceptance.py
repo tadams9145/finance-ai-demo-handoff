@@ -21,7 +21,16 @@ from uuid import uuid4
 
 ROOT = Path(__file__).resolve().parents[1]
 UI = ROOT / "provenance/chrome-acceptance/ui"
+HISTORICAL_MANIFEST = ROOT / "provenance/chrome-acceptance/corrected-build-sha256.json"
 CHROME = Path("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome")
+REDESIGN_CHECKS = {
+    "navigation",
+    "library",
+    "inspector",
+    "test_run",
+    "narrow_builder",
+    "review_reason_retention",
+}
 CODE_LINE = re.compile(
     r"Synthetic (author|reviewer|observer) access code \(this process only\): ([A-Za-z0-9_-]{32})"
 )
@@ -48,7 +57,83 @@ def port_closed(port: int) -> None:
         raise AcceptanceFailed("loopback_check_blocked")
 
 
-def preflight(chrome: Path) -> dict:
+def build_inventory(ui: Path) -> dict[str, str]:
+    if not (ui / "index.html").is_file():
+        raise AcceptanceFailed("ui_index_unavailable")
+    inventory = {}
+    for path in sorted(ui.rglob("*")):
+        if path.is_symlink():
+            raise AcceptanceFailed("ui_build_contains_symlink")
+        if path.is_file():
+            inventory[str(path.relative_to(ui))] = digest(path)
+    return inventory
+
+
+def alternate_build_fingerprints(
+    ui: Path, manifest: Path | None, check_redesign: bool
+) -> dict[str, str]:
+    inventory = build_inventory(ui)
+    try:
+        prefix = ui.relative_to(ROOT)
+    except ValueError:
+        if manifest:
+            raise AcceptanceFailed("manifest_ui_directory_must_be_inside_repository") from None
+        prefix = ui
+    actual = {str(prefix / relative): checksum for relative, checksum in inventory.items()}
+    if manifest is None:
+        if check_redesign:
+            raise AcceptanceFailed("redesign_build_manifest_required")
+        return actual
+
+    expected = json.loads(manifest.read_text())
+    if not isinstance(expected, dict) or not expected:
+        raise AcceptanceFailed("invalid_ui_build_manifest")
+    for relative, checksum in expected.items():
+        path = ROOT / relative
+        if (
+            not isinstance(checksum, str)
+            or not re.fullmatch(r"[0-9a-f]{64}", checksum)
+            or Path(relative).is_absolute()
+            or Path(relative).as_posix() != relative
+            or path.resolve() != path
+        ):
+            raise AcceptanceFailed("invalid_ui_build_manifest")
+    declared_build = {
+        relative: checksum
+        for relative, checksum in expected.items()
+        if Path(relative).is_relative_to(prefix)
+    }
+    if actual != declared_build:
+        raise AcceptanceFailed("ui_build_fingerprint_mismatch")
+    if check_redesign:
+        sources = {
+            str(path.relative_to(ROOT))
+            for path in (ROOT / "studio-ui/src").rglob("*")
+            if path.is_file()
+        }
+        sources.update(
+            {
+                "DESIGN.md",
+                "studio-ui/index.html",
+                "studio-ui/package.json",
+                "studio-ui/package-lock.json",
+                "studio-ui/tsconfig.json",
+                "studio-ui/vite.config.ts",
+            }
+        )
+        if not sources.issubset(expected):
+            raise AcceptanceFailed("redesign_source_fingerprints_missing")
+    for relative, checksum in expected.items():
+        if relative not in actual and (
+            not (ROOT / relative).is_file() or digest(ROOT / relative) != checksum
+        ):
+            raise AcceptanceFailed("ui_source_fingerprint_mismatch")
+    return expected
+
+
+def preflight(
+    chrome: Path, ui: Path = UI, manifest: Path | None = None, check_redesign: bool = False
+) -> dict:
     if sys.version_info[:2] != (3, 12):
         raise AcceptanceFailed("python_3_12_required")
     for executable in ("node", "npm", "uv"):
@@ -63,12 +148,15 @@ def preflight(chrome: Path) -> dict:
     ):
         if not (ROOT / relative).is_file():
             raise AcceptanceFailed("cached_dependency_missing")
-    expected = json.loads(
-        (ROOT / "provenance/chrome-acceptance/corrected-build-sha256.json").read_text()
-    )
-    for relative, checksum in expected.items():
-        if digest(ROOT / relative) != checksum:
-            raise AcceptanceFailed("corrected_ui_fingerprint_mismatch")
+    if ui == UI:
+        if manifest or check_redesign:
+            raise AcceptanceFailed("historical_ui_requires_historical_manifest")
+        expected = json.loads(HISTORICAL_MANIFEST.read_text())
+        for relative, checksum in expected.items():
+            if digest(ROOT / relative) != checksum:
+                raise AcceptanceFailed("corrected_ui_fingerprint_mismatch")
+    else:
+        expected = alternate_build_fingerprints(ui, manifest, check_redesign)
     checksums = dict(
         (filename, checksum)
         for checksum, filename in (
@@ -90,6 +178,9 @@ def preflight(chrome: Path) -> dict:
         "examples/supplier_approval/workflow.bundle.json",
         "scripts/supplier_approval_package_check.py",
     ):
+        expected[relative] = digest(ROOT / relative)
+    if check_redesign:
+        relative = "scripts/redesign_browser_check.mjs"
         expected[relative] = digest(ROOT / relative)
     return expected
 
@@ -116,7 +207,7 @@ def collect_codes(stream, received: queue.Queue) -> None:
             received.put((match[1], match[2]))
 
 
-def start_server(port: int, database: Path) -> subprocess.Popen:
+def start_server(port: int, database: Path, ui: Path = UI) -> subprocess.Popen:
     return subprocess.Popen(
         [
             str(ROOT / ".venv/bin/python"),
@@ -128,7 +219,7 @@ def start_server(port: int, database: Path) -> subprocess.Popen:
             "--database",
             str(database),
             "--ui-directory",
-            str(UI),
+            str(ui),
             "--review-fixtures",
         ],
         cwd=ROOT,
@@ -172,6 +263,8 @@ def safe_json(output: str, codes: dict[str, str]) -> dict:
 
 def accepted(report: dict) -> bool:
     sdk, browser = report.get("sdk", {}), report.get("browser", {})
+    ui = report.get("ui")
+    redesign_checks = browser.get("redesignChecks")
     return (
         sdk.get("passed") is True
         and sdk.get("live_http") == "passed"
@@ -183,10 +276,28 @@ def accepted(report: dict) -> bool:
         and report.get("sdk_exit") == 0
         and report.get("browser_exit") == 0
         and "failure" not in report
+        and (ui is None or browser.get("ui") == ui)
+        and (
+            not report.get("check_redesign")
+            or (
+                isinstance(redesign_checks, list)
+                and len(redesign_checks) == len(REDESIGN_CHECKS)
+                and all(check in redesign_checks for check in REDESIGN_CHECKS)
+                and len(browser.get("checks", [])) == 9
+                and len(browser.get("accessibility", [])) == 12
+            )
+        )
     )
 
 
-def execute(report: dict, output: Path, port: int, chrome: Path) -> None:
+def execute(
+    report: dict,
+    output: Path,
+    port: int,
+    chrome: Path,
+    ui: Path = UI,
+    check_redesign: bool = False,
+) -> None:
     server = child = None
     codes: dict[str, str] = {}
     owned_started = False
@@ -197,7 +308,7 @@ def execute(report: dict, output: Path, port: int, chrome: Path) -> None:
             print(
                 f"Running installed SDK consumers on disposable loopback port {port}…", flush=True
             )
-            server = start_server(port, Path(temporary) / "workspace.sqlite")
+            server = start_server(port, Path(temporary) / "workspace.sqlite", ui)
             owned_started = True
             report["cleanup"] = "failed"
             codes = await_codes(server)
@@ -233,9 +344,10 @@ def execute(report: dict, output: Path, port: int, chrome: Path) -> None:
                 env={
                     **os.environ,
                     "STUDIO_BROWSER_PORT": str(port),
-                    "STUDIO_BROWSER_UI_DIR": str(UI),
+                    "STUDIO_BROWSER_UI_DIR": str(ui),
                     "STUDIO_BROWSER_OUTPUT_DIR": str(output / "chrome"),
                     "STUDIO_BROWSER_EXECUTABLE": str(chrome),
+                    "STUDIO_BROWSER_CHECK_REDESIGN": "1" if check_redesign else "0",
                 },
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -273,12 +385,24 @@ def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, default=8810)
     parser.add_argument("--chrome", type=Path, default=CHROME)
+    parser.add_argument("--ui-directory", type=Path, help="Use a separate built UI directory")
+    parser.add_argument(
+        "--build-manifest", type=Path, help="Verify repo-relative SHA-256 fingerprints for that UI"
+    )
+    parser.add_argument(
+        "--check-redesign", action="store_true", help="Also exercise the redesigned builder"
+    )
     parser.add_argument(
         "--preflight-only", action="store_true", help="No sockets, browsers or servers"
     )
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535 or args.port == 8808:
         parser.error("Choose port 1024–65535 other than the user-owned demo port 8808.")
+    if args.build_manifest and not args.ui_directory:
+        parser.error("--build-manifest requires --ui-directory.")
+    if args.check_redesign and not (args.ui_directory and args.build_manifest):
+        parser.error("--check-redesign requires --ui-directory and --build-manifest.")
+    ui = args.ui_directory.resolve() if args.ui_directory else UI
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:8]
     output = ROOT / "provenance/automated-acceptance" / stamp
     output.mkdir(parents=True, exist_ok=False)
@@ -298,10 +422,20 @@ def main() -> int:
 
     previous = signal.signal(signal.SIGTERM, interrupted)
     try:
-        report["fingerprints"] = preflight(args.chrome)
+        report["fingerprints"] = preflight(
+            args.chrome, ui, args.build_manifest, args.check_redesign
+        )
+        index = ui / "index.html"
+        index_key = str(index.relative_to(ROOT)) if index.is_relative_to(ROOT) else str(index)
+        report["ui"] = {"directory": str(ui), "indexSha256": report["fingerprints"][index_key]}
+        report["check_redesign"] = args.check_redesign
         report["preflight"] = "passed"
         if not args.preflight_only:
-            execute(report, output, args.port, args.chrome)
+            execute(report, output, args.port, args.chrome, ui, args.check_redesign)
+            if ui != UI:
+                current = preflight(args.chrome, ui, args.build_manifest, args.check_redesign)
+                if current != report["fingerprints"]:
+                    raise AcceptanceFailed("ui_fingerprints_changed_during_acceptance")
             report["passed"] = accepted(report)
             if not report["passed"]:
                 raise AcceptanceFailed("acceptance_evidence_incomplete")

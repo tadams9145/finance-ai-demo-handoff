@@ -23,6 +23,7 @@ const ui = path.resolve(
   process.env.STUDIO_BROWSER_UI_DIR || "provenance/chrome-acceptance/ui",
 );
 const executablePath = process.env.STUDIO_BROWSER_EXECUTABLE;
+const checkRedesign = process.env.STUDIO_BROWSER_CHECK_REDESIGN === "1";
 fs.mkdirSync(output, { recursive: true });
 assert.equal(
   fs.readdirSync(output).length,
@@ -462,6 +463,27 @@ async function exercise() {
   page = await context.newPage();
   page.setDefaultTimeout(15000);
   await verifyBuild(await page.goto(base));
+  if (checkRedesign) {
+    const { exerciseRedesignedBuilder } =
+      await import("./redesign_browser_check.mjs");
+    report.redesignChecks = [];
+    await exerciseRedesignedBuilder({
+      page,
+      base,
+      output,
+      audit,
+      getJson,
+      measureMobile,
+      mobile,
+      focused,
+      phase: (name) => {
+        phase = name;
+      },
+      checks: report.redesignChecks,
+    });
+    phase = "load and scan empty inbox";
+  }
+  const redesignAudits = report.accessibility.length;
   await button("Review inbox").click();
   await page.getByText("No review packets yet", { exact: true }).waitFor();
   await audit("empty inbox");
@@ -516,6 +538,16 @@ async function exercise() {
     before.packet.fields,
   );
   await page.getByText(before.packet_digest, { exact: true }).waitFor();
+  if (checkRedesign) {
+    await page.getByText("Packet details", { exact: true }).click();
+    const details = page.locator(".review-packet-details");
+    await details
+      .getByText(before.packet.release_id, { exact: true })
+      .waitFor();
+    await details
+      .getByText(before.packet.release_digest, { exact: true })
+      .waitFor();
+  }
   await openRun("Awaiting review", paused.id);
   const resumed = await getJson(`runs/${paused.id}`);
   assert.equal(resumed.id, paused.id);
@@ -553,6 +585,17 @@ async function exercise() {
     () => document.querySelector(".review-actions button")?.disabled === false,
   );
   assert.equal(await reasonField().inputValue(), approveReason);
+  if (checkRedesign) {
+    await button("Run history").click();
+    await reasonField().waitFor({ state: "hidden" });
+    await selectReview(reviewId);
+    await page.waitForFunction(
+      () =>
+        document.querySelector(".review-actions button")?.disabled === false,
+    );
+    assert.equal(await reasonField().inputValue(), approveReason);
+    report.redesignChecks.push("review_reason_retention");
+  }
   await audit("reviewer pending decision");
   await page.screenshot({
     path: path.join(output, "reviewer-packet.png"),
@@ -771,6 +814,8 @@ async function exercise() {
   );
 
   phase = "browser monitoring";
+  assert.equal(report.accessibility.length - redesignAudits, 7);
+  if (checkRedesign) assert.equal(redesignAudits, 5);
   assert(
     report.network.httpRequests > 0,
     "Page network monitoring must observe requests",

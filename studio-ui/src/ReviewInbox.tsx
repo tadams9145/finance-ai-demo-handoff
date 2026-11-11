@@ -1,15 +1,51 @@
 import { useEffect, useRef, useState } from "react";
-import { CheckCheck, RefreshCw, ShieldCheck, X } from "lucide-react";
+import {
+  ArrowUpRight,
+  CheckCheck,
+  RefreshCw,
+  ShieldCheck,
+  X,
+} from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge } from "@/components/ui/badge";
+import { Badge, badgeVariants } from "@/components/ui/badge";
 import type { ReviewRecord, Receipt, DecisionRequest } from "./types";
 
 type Api = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
+
+const reviewTime = new Intl.DateTimeFormat("en-US", {
+  dateStyle: "medium",
+  timeStyle: "short",
+  timeZone: "UTC",
+});
+
+const reviewStatusLabels: Record<ReviewRecord["status"], string> = {
+  pending: "Pending",
+  approved: "Approved",
+  rejected: "Rejected",
+  expired: "Expired",
+};
+
+function ReviewStatus({ status }: { status: ReviewRecord["status"] }) {
+  return (
+    <span
+      className={badgeVariants({
+        variant: "outline",
+        className: "review-status",
+      })}
+      data-slot="badge"
+      data-status={status}
+    >
+      {reviewStatusLabels[status]}
+    </span>
+  );
+}
+
 export function ReviewInbox({
   api,
   subject,
   canReview,
+  activeView,
   busy,
   work,
   openRun,
@@ -17,6 +53,7 @@ export function ReviewInbox({
   api: Api;
   subject: string;
   canReview: boolean;
+  activeView: boolean;
   busy: string;
   work: (label: string, fn: () => Promise<void>) => Promise<void>;
   openRun: (id: string) => Promise<void>;
@@ -30,9 +67,21 @@ export function ReviewInbox({
   const [invalid, setInvalid] = useState(false);
   const [evidence, setEvidence] = useState<Receipt | null>(null);
   const reasonRef = useRef<HTMLTextAreaElement>(null);
+  const recordedDecisionRef = useRef<HTMLHeadingElement>(null);
+  const acknowledgedDecision = useRef<string | null>(null);
   const sequence = useRef(0);
   const requests = useRef(new Map<string, string>());
   const active = items.find((r) => r.packet.id === selected);
+  const pendingCount = items.filter((item) => item.status === "pending").length;
+
+  const selectPacket = (id: string) => {
+    if (id === selected) return;
+    setSelected(id);
+    setReason("");
+    setInvalid(false);
+    setEvidence(null);
+  };
+
   const reload = async () => {
     const generation = ++sequence.current;
     setFailure("");
@@ -42,11 +91,9 @@ export function ReviewInbox({
       if (generation !== sequence.current) return;
       setItems(results);
       setFresh(true);
-      setSelected((old) =>
-        results.some((r) => r.packet.id === old)
-          ? old
-          : results[0]?.packet.id || "",
-      );
+      if (!results.some((r) => r.packet.id === selected)) {
+        selectPacket(results[0]?.packet.id ?? "");
+      }
     } catch {
       if (generation === sequence.current)
         setFailure(
@@ -57,13 +104,42 @@ export function ReviewInbox({
     }
   };
   useEffect(() => {
+    if (!activeView) {
+      setFresh(false);
+      setLoading(true);
+      return;
+    }
     void reload();
     return () => {
       sequence.current++;
     };
-  }, []);
+  }, [activeView]);
+  const decisionId = active?.decision?.id;
+  useEffect(() => {
+    if (acknowledgedDecision.current !== decisionId) return;
+    acknowledgedDecision.current = null;
+    if (activeView) recordedDecisionRef.current?.focus();
+  }, [activeView, decisionId]);
+
+  const blockedReason = !canReview
+    ? "This identity can read packets but cannot decide. Use an authorized reviewer fixture."
+    : active?.packet.submitter === subject
+      ? "The submitter cannot approve or reject their own proposal. Use a different reviewer."
+      : active && Date.parse(active.packet.expires_at) <= Date.now()
+        ? "This packet has expired. Start a new run with current evidence."
+        : !fresh
+          ? "Refresh this inbox before deciding."
+          : "";
+
   const decide = async (decision: "approve" | "reject") => {
-    if (!active) return;
+    if (
+      !activeView ||
+      !active ||
+      active.status !== "pending" ||
+      blockedReason ||
+      busy
+    )
+      return;
     if (!reason.trim()) {
       setInvalid(true);
       reasonRef.current?.focus();
@@ -90,6 +166,7 @@ export function ReviewInbox({
         "POST",
         body,
       );
+      acknowledgedDecision.current = result.decision?.id ?? null;
       setItems((old) =>
         old.map((item) =>
           item.packet.id === result.packet.id ? result : item,
@@ -99,23 +176,13 @@ export function ReviewInbox({
       setReason("");
     });
   };
-  const blockedReason = !canReview
-    ? "This identity can read packets but cannot decide. Use an authorized reviewer fixture."
-    : active?.packet.submitter === subject
-      ? "The submitter cannot approve or reject their own proposal. Use a different reviewer."
-      : active && Date.parse(active.packet.expires_at) <= Date.now()
-        ? "This packet has expired. Start a new run with current evidence."
-        : !fresh
-          ? "Refresh this inbox before deciding."
-          : "";
   return (
     <section className="review-workspace" aria-label="Review inbox">
       <div className="review-toolbar">
         <div>
           <h2>Review inbox</h2>
           <p>
-            Decide on an exact proposal and its retained evidence. No external
-            action is sent.
+            Inspect proposals and source evidence from synthetic workflow runs.
           </p>
         </div>
         <Button
@@ -123,7 +190,7 @@ export function ReviewInbox({
           disabled={!!busy || loading}
           onClick={() => void work("Refreshing reviews", reload)}
         >
-          <RefreshCw size={15} /> Refresh reviews
+          <RefreshCw size={15} aria-hidden="true" /> Refresh reviews
         </Button>
       </div>
       {failure && (
@@ -132,36 +199,44 @@ export function ReviewInbox({
         </p>
       )}
       {loading ? (
-        <p role="status">Loading review packets…</p>
+        <p role="status" className="review-empty">
+          Loading review packets…
+        </p>
       ) : items.length === 0 ? (
-        <div className="review-empty">
-          <ShieldCheck size={28} />
-          <h3>No review packets yet</h3>
-          <p>
-            Queue a workflow with a Review step. Its proposal will appear here
-            when it pauses.
-          </p>
-        </div>
+        !failure && (
+          <div className="review-empty">
+            <ShieldCheck size={24} aria-hidden="true" />
+            <h3>No review packets yet</h3>
+            <p>
+              Queue a workflow with a Review step. Its proposal will appear here
+              when it pauses.
+            </p>
+          </div>
+        )
       ) : (
         <div className="review-layout">
           <nav className="review-list" aria-label="Review packets">
+            <div className="review-list-header">
+              <h3>Packets</h3>
+              <span>{pendingCount} pending</span>
+            </div>
             {items.map((item) => (
               <button
                 key={item.packet.id}
+                type="button"
                 disabled={!!busy}
                 className={selected === item.packet.id ? "selected" : ""}
                 aria-current={selected === item.packet.id ? "true" : undefined}
-                onClick={() => {
-                  setSelected(item.packet.id);
-                  setReason("");
-                  setInvalid(false);
-                  setEvidence(null);
-                }}
+                onClick={() => selectPacket(item.packet.id)}
               >
-                <strong>{item.packet.workflow_id}</strong>
-                <Badge variant="outline">{item.status}</Badge>
-                <code>{item.packet.id}</code>
-                <span>Submitted by {item.packet.submitter}</span>
+                <span className="review-list-item-title">
+                  <strong>{item.packet.workflow_id}</strong>
+                  <ReviewStatus status={item.status} />
+                </span>
+                <span className="review-list-item-meta">
+                  {item.packet.submitter}
+                </span>
+                <code title={item.packet.id}>{item.packet.id}</code>
               </button>
             ))}
           </nav>
@@ -170,103 +245,150 @@ export function ReviewInbox({
               className="review-packet"
               aria-label="Selected review packet"
             >
-              <div className="review-toolbar">
-                <div>
-                  <span className="eyebrow">EXACT PROPOSAL</span>
-                  <h3>{active.packet.workflow_id}</h3>
-                </div>
-                <Badge variant="outline">{active.status}</Badge>
-              </div>
-              <dl className="review-metadata">
-                <div>
-                  <dt>Submitted by</dt>
-                  <dd>{active.packet.submitter}</dd>
-                </div>
-                <div>
-                  <dt>Expires (UTC)</dt>
-                  <dd>{new Date(active.packet.expires_at).toISOString()}</dd>
-                </div>
-                <div>
-                  <dt>Packet digest</dt>
-                  <dd>
-                    <code>{active.packet_digest}</code>
-                  </dd>
-                </div>
-                <div>
-                  <dt>Published release</dt>
-                  <dd>
-                    <code>{active.packet.release_id}</code>
-                  </dd>
-                </div>
-              </dl>
-              {Object.entries(active.packet.fields).map(([key, value]) => (
-                <div className="result-field" key={key}>
+              <header className="review-packet-header">
+                <h3>{active.packet.workflow_id}</h3>
+                <ReviewStatus status={active.status} />
+                <dl className="review-packet-context">
                   <div>
-                    <strong>{key}</strong>
-                    <Badge variant="secondary">
-                      {active.packet.origins[key] === "ai_draft"
-                        ? "AI draft"
-                        : active.packet.origins[key].replaceAll("_", " ")}
-                    </Badge>
+                    <dt>Submitted by</dt>
+                    <dd>{active.packet.submitter}</dd>
                   </div>
-                  {typeof value === "object" && value !== null ? (
-                    <pre
-                      className="code-block"
-                      tabIndex={0}
-                      aria-label={`${key} proposed value`}
-                    >
-                      {JSON.stringify(value, null, 2)}
-                    </pre>
-                  ) : (
-                    <p>{String(value)}</p>
-                  )}
-                </div>
-              ))}
-              <details className="review-evidence">
-                <summary>
-                  Source receipts (
-                  {Object.keys(active.packet.receipt_digests).length})
-                </summary>
-                {Object.entries(active.packet.receipt_digests).map(
-                  ([id, hash]) => (
-                    <div key={id}>
-                      <Button
-                        variant="outline"
-                        disabled={!!busy}
-                        onClick={() =>
-                          void work("Loading evidence", async () =>
-                            setEvidence(
-                              await api<Receipt>(
-                                `/runs/${active.packet.run_id}/evidence/${id}`,
-                              ),
-                            ),
-                          )
-                        }
-                      >
-                        {id}
-                      </Button>
-                      <code>{hash}</code>
+                  <div>
+                    <dt>Expires (UTC)</dt>
+                    <dd>
+                      <time dateTime={active.packet.expires_at}>
+                        {reviewTime.format(new Date(active.packet.expires_at))}
+                      </time>
+                    </dd>
+                  </div>
+                </dl>
+              </header>
+              <section
+                className="review-proposal"
+                aria-labelledby="proposal-title"
+              >
+                <h4 id="proposal-title">Exact proposal</h4>
+                <div className="review-proposal-fields">
+                  {Object.entries(active.packet.fields).map(([key, value]) => (
+                    <div className="result-field" key={key}>
+                      <div>
+                        <strong>{key}</strong>
+                        <Badge variant="secondary">
+                          {active.packet.origins[key] === "ai_draft"
+                            ? "AI draft"
+                            : active.packet.origins[key].replaceAll("_", " ")}
+                        </Badge>
+                      </div>
+                      {typeof value === "object" && value !== null ? (
+                        <pre
+                          className="code-block"
+                          tabIndex={0}
+                          aria-label={`${key} proposed value`}
+                        >
+                          {JSON.stringify(value, null, 2)}
+                        </pre>
+                      ) : (
+                        <p>{String(value)}</p>
+                      )}
                     </div>
-                  ),
-                )}
-                {evidence && (
-                  <div>
-                    <h4>{evidence.operation_id}</h4>
-                    <pre
-                      className="code-block"
-                      tabIndex={0}
-                      aria-label="Source receipt JSON"
-                    >
-                      {JSON.stringify(evidence, null, 2)}
-                    </pre>
-                  </div>
-                )}
-              </details>
+                  ))}
+                </div>
+              </section>
+              <div className="review-disclosures" key={active.packet.id}>
+                <details className="review-evidence">
+                  <summary>
+                    Source receipts (
+                    {Object.keys(active.packet.receipt_digests).length})
+                  </summary>
+                  {Object.entries(active.packet.receipt_digests).map(
+                    ([id, hash]) => (
+                      <div className="review-evidence-row" key={id}>
+                        <Button
+                          variant="outline"
+                          disabled={!!busy}
+                          aria-current={
+                            evidence?.id === id ? "true" : undefined
+                          }
+                          onClick={() =>
+                            void work("Loading evidence", async () =>
+                              setEvidence(
+                                await api<Receipt>(
+                                  `/runs/${active.packet.run_id}/evidence/${id}`,
+                                ),
+                              ),
+                            )
+                          }
+                        >
+                          {id}
+                        </Button>
+                        <code>{hash}</code>
+                      </div>
+                    ),
+                  )}
+                  {evidence && (
+                    <div className="review-evidence-body">
+                      <h4>{evidence.operation_id}</h4>
+                      <pre
+                        className="code-block"
+                        tabIndex={0}
+                        aria-label="Source receipt JSON"
+                      >
+                        {JSON.stringify(evidence, null, 2)}
+                      </pre>
+                    </div>
+                  )}
+                </details>
+                <details className="review-packet-details">
+                  <summary>Packet details</summary>
+                  <dl className="review-metadata">
+                    <div>
+                      <dt>Packet ID</dt>
+                      <dd>
+                        <code>{active.packet.id}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Run ID</dt>
+                      <dd>
+                        <code>{active.packet.run_id}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Review step</dt>
+                      <dd>
+                        <code>{active.packet.node_id}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Published release</dt>
+                      <dd>
+                        <code>{active.packet.release_id}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Release digest</dt>
+                      <dd>
+                        <code>{active.packet.release_digest}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Exact expiry (UTC)</dt>
+                      <dd>
+                        {new Date(active.packet.expires_at).toISOString()}
+                      </dd>
+                    </div>
+                  </dl>
+                </details>
+              </div>
               {active.decision ? (
                 <div className="review-decision" role="status">
-                  <CheckCheck size={20} />
+                  {active.status === "approved" ? (
+                    <CheckCheck size={20} aria-hidden="true" />
+                  ) : (
+                    <X size={20} aria-hidden="true" />
+                  )}
                   <div>
-                    <h4>
+                    <h4 ref={recordedDecisionRef} tabIndex={-1}>
                       {active.status === "approved"
                         ? "Approval recorded"
                         : "Rejection recorded"}
@@ -277,21 +399,28 @@ export function ReviewInbox({
                     </p>
                     <p>{active.decision.reason}</p>
                     <code>{active.decision.id}</code>
-                    <p>
-                      The decision is recorded. Run history shows whether
-                      continuation completed or was blocked.
-                    </p>
+                    <p>Check run history for the execution outcome.</p>
                   </div>
                 </div>
               ) : active.status === "pending" ? (
                 <form
+                  className="review-decision-form"
+                  aria-labelledby="review-decision-title"
                   noValidate
                   onSubmit={(event) => {
                     event.preventDefault();
                     void decide("approve");
                   }}
                 >
-                  <label htmlFor="review-reason">Decision reason</label>
+                  <h4
+                    id="review-decision-title"
+                    className="review-decision-heading"
+                  >
+                    Record a decision
+                  </h4>
+                  <label className="field-label" htmlFor="review-reason">
+                    Decision reason
+                  </label>
                   <Textarea
                     ref={reasonRef}
                     id="review-reason"
@@ -300,6 +429,7 @@ export function ReviewInbox({
                     maxLength={500}
                     rows={4}
                     disabled={!!busy}
+                    aria-required="true"
                     onChange={(event) => {
                       setReason(event.target.value);
                       setInvalid(false);
@@ -314,11 +444,11 @@ export function ReviewInbox({
                     {invalid
                       ? "Enter a reason before recording a decision."
                       : blockedReason ||
-                        "Your decision acknowledges this exact packet. Changed proposals need a new review."}
+                        "Your decision applies to this exact proposal."}
                   </p>
                   <div className="review-actions">
                     <Button type="submit" disabled={!!busy || !!blockedReason}>
-                      <CheckCheck size={16} /> Approve packet
+                      <CheckCheck size={16} aria-hidden="true" /> Approve packet
                     </Button>
                     <Button
                       type="button"
@@ -326,25 +456,40 @@ export function ReviewInbox({
                       disabled={!!busy || !!blockedReason}
                       onClick={() => void decide("reject")}
                     >
-                      <X size={16} /> Reject packet
+                      <X size={16} aria-hidden="true" /> Reject packet
                     </Button>
                   </div>
                 </form>
               ) : (
-                <p>
-                  This review has expired. Its evidence remains available; a new
-                  run requires a new decision.
-                </p>
+                <div className="review-decision">
+                  <div>
+                    <h4>Review expired</h4>
+                    <p>
+                      Start a new run with current evidence to request another
+                      review.
+                    </p>
+                  </div>
+                </div>
               )}
-              <Button
-                variant="outline"
-                disabled={!!busy}
-                onClick={() =>
-                  void work("Opening run", () => openRun(active.packet.run_id))
-                }
-              >
-                Open run history
-              </Button>
+              <footer className="review-packet-footer">
+                <dl className="review-packet-digest">
+                  <dt>Packet digest</dt>
+                  <dd>
+                    <code>{active.packet_digest}</code>
+                  </dd>
+                </dl>
+                <Button
+                  variant="outline"
+                  disabled={!!busy}
+                  onClick={() =>
+                    void work("Opening run", () =>
+                      openRun(active.packet.run_id),
+                    )
+                  }
+                >
+                  Open run history <ArrowUpRight size={15} aria-hidden="true" />
+                </Button>
+              </footer>
             </article>
           )}
         </div>
