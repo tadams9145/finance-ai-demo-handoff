@@ -111,6 +111,36 @@ business acceptance also remains separate from technical verification.
 
 ## Preservation and release checkpoint
 
+### Prepared automated closeout
+
+Preparation validation on 2026-11-11: **243 guarded Studio tests passed**,
+including 15 acceptance-runner cases. Offline isolated SDK 0.4.1 installation,
+Python lint/format and JavaScript syntax/format checks passed. The final local
+[preflight report](provenance/automated-acceptance/20261111T214056Z-5014435f/report.json)
+explicitly records live HTTP and browser acceptance as **not run**.
+
+`scripts/pilot_acceptance.py` combines installed SDK HTTP acceptance and the
+updated `scripts/approval_browser_check.mjs` into one foreground command; see the
+[handoff](PILOT_HANDOFF.md#finish-automated-acceptance). The SDK runner installs the
+0.4.1 wheel and tarball in temporary environments using only existing local
+dependencies. Service consumers deliberately discard an actual committed decision
+response and explicitly replay the same key. The supplier consumer covers approval,
+rejection, stale input, exact fields and receipt lineage.
+
+The browser runner is prepared to verify restart identity, exact proposal/result
+fields, author and observer restrictions, refresh failure, committed-response loss
+and replay, stale blockage, mobile overflow and keyboard rejection, local axe
+scans, page errors and external requests. These are **prepared checks, not new
+browser passes**. Local preflight and guarded runner tests do not open sockets.
+The existing manual Chrome results remain the latest live evidence until the
+foreground command produces a successful aggregate report.
+
+The runner refuses occupied ports, does not attach to existing databases, keeps
+codes out of evidence, and records failure if cleanup or any required stage fails.
+No runtime or SDK package implementation was changed for this closeout preparation.
+
+### Retained evidence
+
 Prior SDK archives, all 73 milestone 2B evidence files, and the prior default UI
 remain byte-identical. The SDK checksum list was intentionally extended with the
 three 0.4.1 artifacts. The retained initial pilot UI is `provenance/pilot/ui`; the

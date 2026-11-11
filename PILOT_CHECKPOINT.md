@@ -5,6 +5,11 @@ For the later completed manual Chrome walkthrough, see
 The tag below retains the original pilot snapshot and its acceptance status at
 that time; corrected UI and subsequent evidence are in later commits.
 
+The subsequent automated closeout preparation adds
+`scripts/pilot_acceptance.py`. Its offline validation passes, but live HTTP and
+automated Chrome acceptance still require the foreground command documented in
+[PILOT_HANDOFF.md](PILOT_HANDOFF.md#finish-automated-acceptance).
+
 The experiment is checkpointed in its own local Git repository under the tag
 `eva-studio-offline-pilot-0.4.1`. This is the repository's first commit, so it
 includes the preexisting experiment and preserved financial baseline as well as

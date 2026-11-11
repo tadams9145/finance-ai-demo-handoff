@@ -66,6 +66,31 @@ then the agents completed the manual Chrome walkthrough against the corrected UI
 Run this interactive exercise in an allowed foreground developer terminal. The
 verification report separates manual Chrome results from automated coverage.
 
+## Finish automated acceptance
+
+In a permitted foreground terminal, run this command from the repository root:
+
+```sh
+.venv/bin/python -B scripts/pilot_acceptance.py
+```
+
+This uses installed Chrome and cached dependencies, first running installed Python
+and TypeScript SDK consumers over actual HTTP and then the automated browser
+checks. It owns disposable databases and temporary consumer environments on
+**127.0.0.1:8810**. Keep the terminal open until completion; Ctrl-C triggers owned
+process cleanup. It does not use or stop the user-owned demonstration on 8808.
+If 8810 is occupied, it refuses to proceed; select another explicit unused port
+with `--port`. Fixture access codes pass privately between child processes and
+are not command-line arguments or evidence artifacts.
+
+Results go to a new `provenance/automated-acceptance/<timestamp>-<suffix>/`
+directory. The final `report.json` must say `passed: true`, with both live SDK
+and browser evidence and successful shutdown. A failed or interrupted run remains
+failed. `--preflight-only` checks local prerequisites without opening a socket;
+its success does **not** mean live acceptance passed. The agent environment blocks
+localhost connections as well as listeners, so this last live run still requires
+the permitted foreground terminal. No package downloads are required.
+
 ## Program-manager demonstration
 
 1. **Prepare:** select **Service brief with human review** under **API & SDK**,
