@@ -1,0 +1,47 @@
+# Changelog
+
+## 0.4.1 · Independent pilot SDK corrections
+
+- Completed review responses must pair an approved decision with an approved result.
+- Decisions are validated and snapshotted before transport. Caller mutation cannot
+  change the body used to verify the response or the retained explicit replay key.
+- TypeScript rejects array-valued review states/actions and decision timestamps
+  without a timezone, matching the declared Python review contract.
+- Existing v1/v2 definitions, receipts and bundles retain their stored digests.
+  There is no new wire schema or database migration in this patch.
+
+## 0.4.0 · Human review and durable continuation
+
+- Schema v3 adds one independent review step bound to an immutable proposal.
+- Adds typed packet listing, inspection and explicit approve/reject decisions.
+- Polling stops at awaiting review and rejection as well as completion/blockage.
+- Synthetic fixture identities demonstrate reviewer permissions and prevent
+  self-approval. Permission and freshness checks remain runtime responsibilities.
+- Python recomputes packet and receipt hashes; TypeScript validates the declared
+  shapes and bindings and relies on the trusted service for hash verification.
+- Upgrade strict 0.3 clients before enabling review workflows. The 0.4 client reads
+  prior workflows and runs. Database downgrades after v3 review use are unsupported.
+
+## 0.3.0 · Durable local execution
+
+- Adds explicit-key `submit_run`, bounded `wait_for_run` and `StudioWaitTimeout`.
+- Adds queued/recovering states and readable execution metadata to typed views.
+- Keeps synchronous run methods and existing v1/v2 workflow bundles unchanged.
+- Requires the matching 0.3 service for durable submission. Upgrade clients before
+  consuming durable run history; strict 0.2 clients do not accept the new states.
+- Local recovery uses native LangGraph checkpoints and trusted receipt reconciliation.
+  Human approval, cancellation, distributed workers and live connectors remain deferred.
+
+## 0.2.0 · Developer foundation
+
+- First installable SDK; preserves the first Studio client's dictionary methods and
+  the `studio_lab.sdk` compatibility import in the Studio checkout.
+- Shared closed authoring contracts and validator; v1 remains readable/executable.
+- V2 bounded nested/optional/nullable schemas, enums, dates and decimal strings.
+- Data-only connector batches, immutable operation IDs, portable bundle validation,
+  conservative compatibility checks, and offline authoring CLI.
+- Typed run/evidence methods and explicit replay keys on uncertain responses.
+
+Developer preview. No production compatibility promise, enterprise identity, live
+provider adapter, external action or autonomous client retry. Durable pause/resume
+is qualified only for the synthetic local runtime.

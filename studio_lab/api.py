@@ -1,0 +1,323 @@
+"""Synthetic same-origin API. Sessions are local demo credentials, not enterprise identity."""
+
+import secrets
+import threading
+import time
+from collections.abc import Awaitable, Callable
+from typing import Annotated, Any
+
+from eva_workflow_sdk.bundles import ConnectorPack
+from eva_workflow_sdk.reviews import DecisionRequest
+from fastapi import Depends, FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.responses import JSONResponse, Response
+from pydantic import Field
+
+from eva_force.trusted.http import StrictJSONRoute
+
+from . import reviews
+from .contracts import Denied, Operation, RunRequest, Wire, Workflow, json_schema
+from .runtime import Studio
+from .validation import validate
+
+
+class SaveRequest(Wire):
+    spec: Workflow
+    revision: Annotated[int, Field(ge=0)]
+
+
+class PublishRequest(Wire):
+    revision: Annotated[int, Field(ge=1)]
+
+
+class ImportRequest(Wire):
+    document: Annotated[str, Field(min_length=2, max_length=65536)]
+
+
+class FixtureSignIn(Wire):
+    access_code: Annotated[str, Field(min_length=16, max_length=128)]
+
+
+class Sessions:
+    def __init__(self) -> None:
+        self.lock = threading.Lock()
+        self.records: dict[str, dict[str, Any]] = {}
+
+    def mint(self, team: str = "lab", subject: str = "author") -> tuple[str, dict[str, Any]]:
+        token = secrets.token_urlsafe(32)
+        issued = time.monotonic()
+        record = {
+            "team": team,
+            "subject": subject,
+            "csrf": secrets.token_urlsafe(32),
+            "expires": issued + 3600,
+        }
+        with self.lock:
+            self.records = {k: v for k, v in self.records.items() if v["expires"] > issued}
+            self.records[token] = record
+        return token, record
+
+    def lookup(self, token: str | None) -> dict[str, Any]:
+        with self.lock:
+            record = self.records.get(token or "")
+        if record is None or record["expires"] <= time.monotonic():
+            raise Denied(
+                "session_expired",
+                "The local demo session expired. Reload to start a new session.",
+                401,
+            )
+        return record
+
+
+def create_app(
+    service: Studio, *, fixture_access: dict[str, tuple[str, str]] | None = None
+) -> FastAPI:
+    app = FastAPI(
+        title="EVA Studio · synthetic API",
+        docs_url=None,
+        redoc_url=None,
+        openapi_url="/api/openapi.json",
+    )
+    app.router.route_class = StrictJSONRoute
+    sessions = Sessions()
+    app.state.sessions = sessions
+
+    @app.middleware("http")
+    async def boundary(
+        request: Request, call_next: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        origin = request.headers.get("origin")
+        if origin and origin != f"{request.url.scheme}://{request.url.netloc}":
+            return JSONResponse(
+                {"code": "origin_denied", "message": "Use this studio from its local address."},
+                status_code=403,
+            )
+        if len(await request.body()) > 65536:
+            return JSONResponse(
+                {"code": "request_too_large", "message": "The request is too large."},
+                status_code=413,
+            )
+        try:
+            response = await call_next(request)
+        except Exception:
+            response = JSONResponse(
+                {
+                    "code": "service_unavailable",
+                    "message": "The local service could not complete this request. Your saved records remain available.",
+                },
+                status_code=500,
+            )
+        response.headers["Cache-Control"] = "no-store"
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        return response
+
+    @app.exception_handler(Denied)
+    async def denied(_request: Request, error: Denied) -> JSONResponse:
+        return JSONResponse(
+            {"code": error.code, "message": error.message}, status_code=error.status
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def invalid(_request: Request, _error: RequestValidationError) -> JSONResponse:
+        return JSONResponse(
+            {
+                "code": "invalid_request",
+                "message": "Check field names, value types, and required fields. Extra fields are not supported.",
+            },
+            status_code=422,
+        )
+
+    def principal(request: Request) -> str:
+        record = sessions.lookup(request.cookies.get("studio_session"))
+        token = request.headers.get("x-studio-csrf", "")
+        if request.method != "GET" and (
+            not token.isascii() or not secrets.compare_digest(token, record["csrf"])
+        ):
+            raise Denied("csrf_denied", "Reload the studio before submitting this change.", 403)
+        with service.lock:
+            reviews.authorize(service, record["team"], record["subject"], "read")
+            if request.method != "GET" and request.url.path != "/api/session/identity":
+                permission = (
+                    "review"
+                    if request.url.path.startswith("/api/reviews/")
+                    else "submit"
+                    if request.url.path in ("/api/runs", "/api/submissions")
+                    else "author"
+                )
+                reviews.authorize(service, record["team"], record["subject"], permission)
+        return str(record["team"])
+
+    Team = Annotated[str, Depends(principal)]
+
+    @app.get("/api/session")
+    def session(request: Request) -> JSONResponse:
+        token = request.cookies.get("studio_session")
+        try:
+            record = sessions.lookup(token)
+        except Denied:
+            token, record = sessions.mint()
+        response = JSONResponse(
+            {
+                "team": record["team"],
+                "name": "Synthetic workspace",
+                "csrf": record["csrf"],
+                "mode": "offline",
+                "subject": record["subject"],
+                "permissions": service.get("principal", record["subject"], record["team"])[
+                    "permissions"
+                ],
+                "fixture_sign_in": bool(fixture_access),
+            }
+        )
+        assert token is not None
+        response.set_cookie("studio_session", token, httponly=True, samesite="strict", max_age=3600)
+        return response
+
+    @app.post("/api/session/identity")
+    def fixture_sign_in(body: FixtureSignIn, request: Request, team: Team) -> JSONResponse:
+        match = next(
+            (
+                identity
+                for code, identity in (fixture_access or {}).items()
+                if body.access_code.isascii() and secrets.compare_digest(code, body.access_code)
+            ),
+            None,
+        )
+        if match is None:
+            raise Denied(
+                "fixture_sign_in_denied",
+                "Use a current local fixture access code from the server terminal.",
+                403,
+            )
+        with service.lock:
+            reviews.authorize(service, *match, "read")
+            token, record = sessions.mint(*match)
+            response = JSONResponse(
+                {"team": record["team"], "subject": record["subject"], "csrf": record["csrf"]}
+            )
+            response.set_cookie(
+                "studio_session", token, httponly=True, samesite="strict", max_age=3600
+            )
+            return response
+
+    @app.get("/api/reviews")
+    def review_inbox(request: Request, team: Team) -> list[dict[str, Any]]:
+        with service.lock:
+            reviews.authorize(
+                service,
+                team,
+                sessions.lookup(request.cookies.get("studio_session"))["subject"],
+                "read",
+            )
+            return [
+                reviews.record(service, team, r["packet"]["id"])
+                for r in service.items("review", team)
+            ]
+
+    @app.get("/api/reviews/{review_id}")
+    def review_packet(review_id: str, request: Request, team: Team) -> dict[str, Any]:
+        with service.lock:
+            reviews.authorize(
+                service,
+                team,
+                sessions.lookup(request.cookies.get("studio_session"))["subject"],
+                "read",
+            )
+            return reviews.record(service, team, review_id)
+
+    @app.post("/api/reviews/{review_id}/decisions")
+    def review_decision(
+        review_id: str, body: DecisionRequest, request: Request, team: Team
+    ) -> dict[str, Any]:
+        actor = sessions.lookup(request.cookies.get("studio_session"))
+        return reviews.decide(service, team, actor["subject"], review_id, body)
+
+    @app.get("/api/catalog")
+    def catalog(team: Team) -> list[dict[str, Any]]:
+        records = service.items("operation", team)
+        for record in records:
+            op = Operation.model_validate(record["operation"])
+            record["request_schema"] = json_schema(op.inputs)
+            record["response_schema"] = json_schema(op.outputs)
+            record["endpoint"] = f"POST /synthetic/operations/{op.id}"
+        return records
+
+    @app.post("/api/operations", status_code=201)
+    def register(body: Operation, team: Team) -> dict[str, Any]:
+        return service.register(team, body)
+
+    @app.post("/api/operations/{operation_id}/approve")
+    def approve(operation_id: str, team: Team) -> dict[str, Any]:
+        return service.approve(team, operation_id)
+
+    @app.post("/api/connectors", status_code=201)
+    def connector(body: ConnectorPack, team: Team) -> dict[str, Any]:
+        return service.register_connector(team, body)
+
+    @app.post("/api/imports/preview")
+    def import_preview(body: ImportRequest, team: Team) -> dict[str, Any]:
+        return service.import_preview(team, body.document)
+
+    @app.post("/api/imports", status_code=201)
+    def import_workflow(body: ImportRequest, team: Team) -> dict[str, Any]:
+        return service.import_workflow(team, body.document)
+
+    @app.get("/api/workflows/{workflow_id}/bundle")
+    def export_bundle(workflow_id: str, team: Team) -> dict[str, Any]:
+        return service.export_bundle(team, workflow_id).model_dump()
+
+    @app.get("/api/workflows")
+    def workflows(team: Team) -> list[dict[str, Any]]:
+        return service.items("draft", team)
+
+    @app.put("/api/workflows/{workflow_id}")
+    def save(workflow_id: str, body: SaveRequest, team: Team) -> dict[str, Any]:
+        if workflow_id != body.spec.id:
+            raise Denied("workflow_mismatch", "The workflow ID must match its address.")
+        return service.save(team, body.spec, body.revision)
+
+    @app.post("/api/validate")
+    def validation(body: Workflow, team: Team) -> dict[str, Any]:
+        issues = validate(body, service.catalog(team))
+        return {"valid": not issues, "issues": [i.model_dump() for i in issues]}
+
+    @app.post("/api/workflows/{workflow_id}/publish")
+    def publish(workflow_id: str, body: PublishRequest, team: Team) -> dict[str, Any]:
+        return service.publish(team, workflow_id, body.revision)
+
+    @app.get("/api/releases")
+    def releases(team: Team) -> list[dict[str, Any]]:
+        return [
+            {k: v for k, v in r.items() if k != "material"} for r in service.items("release", team)
+        ]
+
+    @app.post("/api/runs", status_code=201)
+    def run(body: RunRequest, team: Team) -> dict[str, Any]:
+        return service.run(team, body.release_id, body.inputs, body.idempotency_key)
+
+    @app.post("/api/submissions", status_code=202)
+    def submit(body: RunRequest, request: Request, team: Team) -> dict[str, Any]:
+        return service.submit(
+            team,
+            body.release_id,
+            body.inputs,
+            body.idempotency_key,
+            actor=sessions.lookup(request.cookies.get("studio_session"))["subject"],
+        )
+
+    @app.get("/api/runs")
+    def runs(team: Team) -> list[dict[str, Any]]:
+        return [
+            {k: r[k] for k in ("id", "workflow_name", "version", "status", "created_at", "reason")}
+            for r in service.items("run", team)
+        ]
+
+    @app.get("/api/runs/{run_id}")
+    def view(run_id: str, team: Team) -> dict[str, Any]:
+        return service.view(team, run_id)
+
+    @app.get("/api/runs/{run_id}/evidence/{receipt_id}")
+    def receipt(run_id: str, receipt_id: str, team: Team) -> dict[str, Any]:
+        return service.receipt(team, run_id, receipt_id)
+
+    return app

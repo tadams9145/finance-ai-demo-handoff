@@ -1,0 +1,82 @@
+# Studio interaction contract
+
+Sources: the user's synthetic/offline experiment request; `studio_lab/contracts.py`, `validation.py`, `runtime.py`, and `api.py`. The original EVA reference APIs retain their separate contracts and tests.
+
+| Capability | Canonical owner | Source of truth | Allowed variants | Verification |
+|---|---|---|---|---|
+| Form | shared Input/Textarea and Field | studio contracts | operation / node / run | browser journey and API tests |
+| Select/Listbox | shadcn Select (authored) | DESIGN.md | binding / connection / scenario | open popup, keyboard, narrow browser |
+| Scrollbar | global styles.css | DESIGN.md | panel / document | browser inspection |
+| Toast | page status region | API outcomes | success / error | browser journey |
+| CRUD | App workflow actions | revisioned draft API | save / duplicate / publish | conflict and validation tests |
+
+Save retains the editor and commits a revision. Publish saves first, validates on the server and creates an immutable version. Moving/editing nodes invalidates the current publish selection; runs always use a named published version. Browser state never authorizes execution. Undo reverses local edits; it does not undo runs or publication. Node deletion is reversible with Undo.
+
+The operation catalog has a draft/approved lifecycle; the demo operator can approve local synthetic fixtures. This does not model enterprise separation of duties. Auth is a temporary, same-origin, local demo session. Team scope comes from the server session. No route accepts a caller-provided team. Real identity and credential management are out of scope.
+
+The editor retains a request key for the same published version and input text until it receives a run response. Changing the input and restoring it still allows replay while the editor stays open. Each deliberate run after a successful response gets a new key. After a lost response, history remains available and the editor waits for an explicit retry. Server errors are bounded and user-entered text never becomes error diagnostics.
+
+AI output is a labelled draft annotation. It cannot drive source arguments or branch decisions. Legacy saved results retain pending review. Schema v3 review workflows save an approved result only after an independent decision. No external posting controls exist. History and receipts are scoped to the workspace and show only synthetic declared fields. Lists are bounded to 100 records; catalog search is local with an immediate clear action.
+
+Initial load and API actions show honest pending state; failure leaves entered data intact. Unsaved changes are retained during panel switches and guarded on page unload. A second window's revision conflict is shown without overwriting either draft. All visible times use UTC. Layout and graph changes use a single undo history; dynamic requests use a shared busy guard and never display stale receipts after switching runs.
+
+No-results, empty history, API unavailable, invalid graph, successful run, alternate branch and blocked run are deliberate states. Native selects are not used. Node and edge drag is supplemented by add/remove and connection controls. Tab/Arrow/Escape behavior comes from maintained UI primitives. Mobile has a full-width canvas followed by configuration and results; controls remain reachable without horizontal document overflow.
+
+Milestone 1 uses the shared SDK contracts in `packages/eva-workflow-sdk/src/eva_workflow_sdk/`.
+Import is owned by the API & SDK flow using the shared Dialog, Field, Textarea and
+status/error components. Check import previews the exact text on the server; editing
+that text invalidates the preview. Import creates a new draft and never overwrites
+existing workflows or different operation versions. New operations remain draft;
+matching operations retain their existing status. Failures preserve the text. The
+dialog restores focus to Import workflow on close, and its actions remain reachable
+on narrow screens. Import and bundle export are disabled while the current draft is
+unsaved, with a visible explanation. The shared busy guard prevents duplicate actions.
+
+Bundle export reads the saved workflow, its pinned-by-ID operation definitions and
+saved scenarios. A scenario is retained after edits and may then fail; the editor
+never updates expected results to make a test pass. A bundle has an integrity digest,
+not an approval or publisher signature. Plain workflow JSON remains a separate export.
+Nested field mappings use explicit path segments; whole arrays and objects can be
+mapped, and object results render as JSON. Receipt provenance shows the complete path.
+The service-specific scenario selector appears only for workflows with the service
+case input; other workflows have a Use example inputs action and editable JSON.
+
+Milestone 2A adds Queue durable run in the existing run panel. It shares revisioned
+publication, input validation, the busy guard and request-key preservation with
+synchronous execution. A 202 acknowledgement means saved/queued, never completed.
+The shared RunInspector owns queued/running/recovering/completed/blocked labels,
+read-only execution events and Refresh run status in builder and history. Status
+polling is bounded, ignores responses for a previously selected run, and stops on
+error. It never resubmits work. Returning through history uses persisted run IDs.
+When polling reaches a terminal status, that run's acceptance notice gives way
+to its completed or blocked status. The next step and restart guidance appear
+only while the run is active.
+Uncertain outcomes direct the user to inspect retained evidence before starting a
+new run. Recovery needs the same saved workspace; temporary workspace deletion is
+not disguised as durability. DESIGN.md tokens and shared controls remain unchanged.
+
+Milestone 2B adds a Review node and workspace-wide Review inbox using shared Button,
+Textarea, Badge, Dialog and Field components. The Review node maps the exact proposal;
+its Approved edge leads to a result with identical bindings. Rejection ends the run.
+The header identifies the review workspace and current synthetic identity, never an
+unrelated selected authoring draft. Approve/reject requires a reason; invalid input
+retains text and focuses the field. An immutable packet displays source origins,
+expiry, release/digest and API-readable receipts. Decision acknowledgement and run
+completion are separate states. All JSON scroll regions are keyboard focusable.
+
+ReviewInbox owns selection/loading/empty/failure/decision state. Refresh failure
+keeps the reason and disables decisions until a successful refresh. A lost response
+keeps a key for the same packet/action/reason; retry is explicit, never automatic.
+RunInspector adds awaiting review and rejected without implying a saved result or
+active worker. The synthetic identity Dialog masks codes, allows explicit reveal,
+and clears on close/success. Author, reviewer and observer grants are server-owned;
+role hints and disabled controls improve clarity and never authorize a decision.
+Role switching is disabled while a draft is unsaved. Fixture codes are process-only;
+restart reloads session state while retaining run/packet/receipt identity.
+
+Verification: `studio_tests/test_reviews.py`, installed consumers in
+`examples/human_approval/`, `scripts/approval_demo.py` and
+`scripts/approval_browser_check.mjs`. The browser rehearsal covers restart, exact
+proposal/source evidence, author/observer denial, lost acknowledgements, failed
+refresh, reason validation, keyboard rejection and 390px layout with local axe scans.
+The existing Studio/foundation/durable browser rehearsals remain regression gates.

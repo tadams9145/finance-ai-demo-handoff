@@ -1,0 +1,17 @@
+{
+  "profile": "product-admin",
+  "sourceRoots": ["studio-ui/src"],
+  "canonicalMap": "UX-CONTRACT.md",
+  "requiredCapabilities": ["Form", "Select/Listbox", "Scrollbar", "Toast", "CRUD"],
+  "ownership": {"Select/Listbox": "authored"},
+  "requiredCommands": ["typecheck", "build", "browser"],
+  "commands": {
+    "typecheck": "npm --prefix studio-ui run typecheck",
+    "build": "npm --prefix studio-ui run build",
+    "browser": "node scripts/studio_browser_check.mjs"
+  },
+  "evidence": {
+    "crudFullFlow": "scripts/studio_browser_check.mjs",
+    "failurePaths": "studio_tests/test_studio.py"
+  }
+}

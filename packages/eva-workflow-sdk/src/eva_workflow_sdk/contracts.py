@@ -1,0 +1,442 @@
+"""Closed, bounded workflow language shared by authoring, API and execution."""
+
+import hashlib
+import json
+import math
+import re
+from datetime import date
+from typing import Annotated, Any, Literal
+
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SerializerFunctionWrapHandler,
+    field_validator,
+    model_serializer,
+    model_validator,
+)
+
+Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")]
+Scalar = str | int | float | bool
+_RESERVED = {"__proto__", "prototype", "constructor"}
+
+
+class Wire(BaseModel):
+    model_config = ConfigDict(
+        extra="forbid", strict=True, allow_inf_nan=False, revalidate_instances="always"
+    )
+
+    @field_validator("schema_version", "version", mode="before", check_fields=False)
+    @classmethod
+    def strict_version(cls, value: Any) -> Any:
+        if isinstance(value, bool) or isinstance(value, float):
+            raise ValueError("Use an explicit contract version.")
+        return value
+
+
+class ValueSchema(Wire):
+    type: Literal["string", "number", "integer", "boolean", "object", "array"] = "string"
+    nullable: bool = False
+    enum: Annotated[list[Scalar], Field(max_length=24)] = Field(default_factory=list)
+    format: Literal["date", "decimal"] | None = None
+    properties: Annotated[list["FieldSpec"], Field(max_length=12)] = Field(default_factory=list)
+    items: "ValueSchema | None" = None
+    max_items: Annotated[int, Field(ge=1, le=50)] = 50
+
+    @model_validator(mode="after")
+    def schema_rules(self) -> "ValueSchema":
+        if (self.type == "array") != (self.items is not None):
+            raise ValueError("Arrays require an item schema; other types cannot have one.")
+        if self.type != "object" and self.properties:
+            raise ValueError("Only objects have properties.")
+        if self.type != "array" and self.max_items != 50:
+            raise ValueError("Only arrays have an item limit.")
+        if self.format and self.type != "string":
+            raise ValueError("Formats apply to strings.")
+        if self.enum and self.type in ("array", "object"):
+            raise ValueError("Enums require a scalar schema.")
+        fields_map(self.properties)
+        seen: set[str] = set()
+        for value in self.enum:
+            check_value(self, value, enum_check=False)
+            key = comparison_key(value)
+            if key in seen:
+                raise ValueError("Enum values must be unique.")
+            seen.add(key)
+        check_schema_bounds(self)
+        return self
+
+
+class FieldSpec(ValueSchema):
+    name: Name
+    required: bool = True
+
+    @model_validator(mode="after")
+    def field_rules(self) -> "FieldSpec":
+        if self.name in _RESERVED:
+            raise ValueError("Reserved field name.")
+        return self
+
+
+def check_schema_bounds(schema: ValueSchema, depth: int = 0) -> int:
+    if depth > 4:
+        raise ValueError("Schemas support at most four nested levels.")
+    count = 1 + sum(check_schema_bounds(f, depth + 1) for f in schema.properties)
+    if schema.items:
+        count += check_schema_bounds(schema.items, depth + 1)
+    if count > 64:
+        raise ValueError("Schema has too many fields.")
+    return count
+
+
+def fields_map(fields: list[FieldSpec]) -> dict[str, FieldSpec]:
+    result = {f.name: f for f in fields}
+    if len(result) != len(fields):
+        raise ValueError("Field names must be unique.")
+    return result
+
+
+def check_value(schema: ValueSchema, value: Any, *, enum_check: bool = True) -> None:
+    if value is None and schema.nullable:
+        return
+    types = {
+        "string": (str,),
+        "integer": (int,),
+        "number": (int, float),
+        "boolean": (bool,),
+        "object": (dict,),
+        "array": (list,),
+    }
+    if type(value) not in types[schema.type]:
+        raise ValueError("Payload value does not match its declared type.")
+    if isinstance(value, str):
+        if len(value) > 2000:
+            raise ValueError("String is too long.")
+        value.encode("utf-8")
+        if schema.format == "date":
+            if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+                raise ValueError("Use an ISO date.")
+            date.fromisoformat(value)
+        if schema.format == "decimal" and not re.fullmatch(
+            r"-?(0|[1-9][0-9]{0,17})\.[0-9]{1,6}", value
+        ):
+            raise ValueError("Use an exact decimal string with one to six fraction digits.")
+    if type(value) in (int, float) and (abs(value) > 2**53 - 1 or not math.isfinite(value)):
+        raise ValueError("Number is outside the portable JSON range.")
+    if (
+        enum_check
+        and schema.enum
+        and comparison_key(value) not in {comparison_key(v) for v in schema.enum}
+    ):
+        raise ValueError("Value is not in the declared enum.")
+    if schema.type == "object":
+        check_payload(schema.properties, value)
+    if schema.type == "array":
+        if len(value) > schema.max_items:
+            raise ValueError("Array is too long.")
+        assert schema.items is not None
+        for item in value:
+            check_value(schema.items, item)
+
+
+def check_payload(fields: list[FieldSpec], value: dict[str, Any]) -> None:
+    schema = fields_map(fields)
+    if (
+        type(value) is not dict
+        or set(value) - set(schema)
+        or any(f.required and f.name not in value for f in fields)
+    ):
+        raise ValueError("Payload fields must match the declared schema.")
+    if sum(check_schema_bounds(f) for f in fields) > 64:
+        raise ValueError("Schema has too many fields.")
+    for key, item in value.items():
+        check_value(schema[key], item)
+    if len(encoded(value).encode()) > 16000:
+        raise ValueError("Payload is too large.")
+
+
+def legacy_fields(fields: list[FieldSpec]) -> bool:
+    return all(
+        f.type in ("string", "number", "integer", "boolean")
+        and not f.nullable
+        and f.required
+        and not f.enum
+        and f.format is None
+        for f in fields
+    )
+
+
+class FixtureCase(Wire):
+    inputs: dict[str, Any]
+    response: dict[str, Any] | None = None
+    error: Literal["fixture_unavailable", "stale_source"] | None = None
+
+    @model_validator(mode="after")
+    def one_outcome(self) -> "FixtureCase":
+        if (self.response is None) == (self.error is None):
+            raise ValueError("A fixture case needs exactly one response or bounded failure.")
+        return self
+
+
+class Operation(Wire):
+    schema_version: Literal[1, 2] = 1
+    id: Name
+    label: Annotated[str, Field(min_length=1, max_length=60)]
+    description: Annotated[str, Field(max_length=300)] = ""
+    connection: Literal[
+        "snowflake-fixture", "azure-function-fixture", "scripted-model", "synthetic-fixture"
+    ]
+    inputs: Annotated[list[FieldSpec], Field(max_length=12)]
+    outputs: Annotated[list[FieldSpec], Field(min_length=1, max_length=12)]
+    example_input: dict[str, Any]
+    fixture_response: dict[str, Any]
+    fixture_cases: Annotated[list[FixtureCase], Field(max_length=12)] = Field(default_factory=list)
+
+    @model_validator(mode="after")
+    def check_examples(self) -> "Operation":
+        check_payload(self.inputs, self.example_input)
+        check_payload(self.outputs, self.fixture_response)
+        if self.schema_version == 1 and (
+            not legacy_fields(self.inputs + self.outputs)
+            or self.fixture_cases
+            or self.connection == "synthetic-fixture"
+        ):
+            raise ValueError("Rich contracts require schema version 2.")
+        if self.connection == "scripted-model" and self.id != "model.summary.v1":
+            raise ValueError("Only the built-in scripted model is supported.")
+        if self.fixture_cases and self.connection != "synthetic-fixture":
+            raise ValueError("Cases require a synthetic fixture connector.")
+        keys: set[str] = set()
+        for case in self.fixture_cases:
+            check_payload(self.inputs, case.inputs)
+            if case.response is not None:
+                check_payload(self.outputs, case.response)
+            key = comparison_key(case.inputs)
+            if key in keys:
+                raise ValueError("Fixture inputs must be unique.")
+            keys.add(key)
+        return self
+
+
+class Binding(Wire):
+    source: Name
+    field: Name
+    path: Annotated[list[Name], Field(max_length=4)] = Field(default_factory=list)
+
+
+class Position(Wire):
+    x: Annotated[float, Field(ge=-10000, le=10000)] = 0.0
+    y: Annotated[float, Field(ge=-10000, le=10000)] = 0.0
+
+
+class ReviewPolicy(Wire):
+    expires_after_seconds: Annotated[int, Field(ge=60, le=86400)] = 3600
+    evidence_max_age_seconds: Annotated[int, Field(ge=60, le=86400)] = 86400
+
+
+class Node(Wire):
+    id: Name
+    kind: Literal["operation", "condition", "publish", "review"]
+    label: Annotated[str, Field(min_length=1, max_length=60)]
+    operation: Name | None = None
+    bindings: dict[str, Binding] = Field(default_factory=dict, max_length=12)
+    equals: Scalar | None = None
+    position: Position = Field(default_factory=Position)
+    review: ReviewPolicy | None = None
+
+    @model_serializer(mode="wrap")
+    def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        result: dict[str, Any] = handler(self)
+        if self.review is None:
+            result.pop("review", None)  # Preserve v1/v2 bundle and release digests.
+        return result
+
+
+class Edge(Wire):
+    source: Name
+    target: Name
+    port: Literal["next", "yes", "no", "approved"] = "next"
+
+
+class Workflow(Wire):
+    schema_version: Literal[1, 2, 3] = 1
+    id: Name
+    name: Annotated[str, Field(min_length=1, max_length=80)]
+    description: Annotated[str, Field(max_length=400)] = ""
+    inputs: Annotated[list[FieldSpec], Field(max_length=12)]
+    example_input: dict[str, Any]
+    nodes: Annotated[list[Node], Field(min_length=1, max_length=20)]
+    edges: Annotated[list[Edge], Field(max_length=30)]
+
+    @model_validator(mode="after")
+    def version_rules(self) -> "Workflow":
+        if self.schema_version == 1 and (
+            not legacy_fields(self.inputs)
+            or any(b.path for n in self.nodes for b in n.bindings.values())
+        ):
+            raise ValueError("Rich contracts require schema version 2.")
+        if (
+            any(n.kind == "review" or n.review is not None for n in self.nodes)
+            and self.schema_version != 3
+        ):
+            raise ValueError("Review nodes require schema version 3.")
+        return self
+
+
+class RunRequest(Wire):
+    release_id: Annotated[str, Field(pattern=r"^rel_[a-f0-9]{24}$")]
+    inputs: dict[str, Any]
+    idempotency_key: Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")]
+
+    @model_validator(mode="after")
+    def bounded_inputs(self) -> "RunRequest":
+        if len(encoded(self.inputs).encode()) > 16000:
+            raise ValueError("Inputs are too large.")
+        return self
+
+
+class Issue(Wire):
+    code: str
+    message: str
+    node_id: str | None = None
+    field: str | None = None
+
+
+class Denied(Exception):
+    def __init__(self, code: str, message: str, status: int = 422):
+        self.code, self.message, self.status = code, message, status
+        super().__init__(code)
+
+
+def encoded(value: Any) -> str:
+    if isinstance(value, BaseModel):
+        value = value.model_dump(mode="json")
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def digest(value: Any) -> str:
+    return hashlib.sha256(encoded(value).encode()).hexdigest()
+
+
+def comparison_key(value: Any) -> str:
+    """Compare JSON values consistently across clients without changing stored digests."""
+
+    def normalize(item: Any) -> Any:
+        if type(item) is float and item.is_integer():
+            return int(item)
+        if type(item) is dict:
+            return {key: normalize(value) for key, value in item.items()}
+        if type(item) is list:
+            return [normalize(value) for value in item]
+        return item
+
+    return encoded(normalize(value))
+
+
+def json_schema(fields: list[FieldSpec]) -> dict[str, Any]:
+    def schema(f: ValueSchema) -> dict[str, Any]:
+        result: dict[str, Any] = {"type": [f.type, "null"] if f.nullable else f.type}
+        if f.type == "object":
+            result.update(json_schema(f.properties))
+            result["type"] = ["object", "null"] if f.nullable else "object"
+        if f.items:
+            result.update(items=schema(f.items), maxItems=f.max_items)
+        if f.type == "string":
+            result["maxLength"] = 2000
+        if f.type in ("number", "integer"):
+            result.update(minimum=-(2**53 - 1), maximum=2**53 - 1)
+        if f.enum:
+            result["enum"] = f.enum + ([None] if f.nullable else [])
+        if f.format == "date":
+            result["format"] = "date"
+        if f.format == "decimal":
+            result["pattern"] = r"^-?(0|[1-9][0-9]{0,17})\.[0-9]{1,6}$"
+        return result
+
+    return {
+        "type": "object",
+        "properties": {f.name: schema(f) for f in fields},
+        "required": [f.name for f in fields if f.required],
+        "additionalProperties": False,
+    }
+
+
+def safe_field(name: str) -> bool:
+    return name not in _RESERVED and re.fullmatch(r"[a-z][a-z0-9_]{0,63}", name) is not None
+
+
+def bound_schema(fields: dict[str, FieldSpec], binding: Binding) -> tuple[FieldSpec, bool]:
+    field = fields[binding.field]
+    required = field.required
+    for part in binding.path:
+        if field.type != "object" or field.nullable:
+            raise ValueError("Only non-null objects support nested field mappings.")
+        field = fields_map(field.properties)[part]
+        required = required and field.required
+    return field, required
+
+
+def bound_value(payload: dict[str, Any], binding: Binding) -> tuple[bool, Any]:
+    value: Any = payload
+    for part in [binding.field, *binding.path]:
+        if type(value) is not dict:
+            raise ValueError("The mapped source is not an object.")
+        if part not in value:
+            return False, None
+        value = value[part]
+    return True, value
+
+
+def assignable(source: ValueSchema, target: ValueSchema) -> bool:
+    if source.type != target.type or source.nullable and not target.nullable:
+        return False
+    if target.format and source.format != target.format:
+        return False
+    if target.enum and (
+        not source.enum
+        or not set(map(comparison_key, source.enum)) <= set(map(comparison_key, target.enum))
+    ):
+        return False
+    if source.type == "array":
+        return bool(
+            source.items
+            and target.items
+            and source.max_items <= target.max_items
+            and assignable(source.items, target.items)
+        )
+    if source.type == "object":
+        a, b = fields_map(source.properties), fields_map(target.properties)
+        return not bool(set(a) - set(b)) and all(
+            (name in a and (not f.required or a[name].required) and assignable(a[name], f))
+            if f.required or name in a
+            else True
+            for name, f in b.items()
+        )
+    return True
+
+
+def loads_document(text: str | bytes) -> dict[str, Any]:
+    """Decode bounded plain JSON, refusing duplicate keys and non-finite numbers."""
+
+    def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
+        result: dict[str, Any] = {}
+        for key, value in items:
+            if key in result or key in _RESERVED:
+                raise ValueError("Ambiguous or reserved JSON field.")
+            result[key] = value
+        return result
+
+    def invalid(_value: str) -> Any:
+        raise ValueError("Non-finite JSON value.")
+
+    try:
+        if len(text.encode() if isinstance(text, str) else text) > 65536:
+            raise ValueError("Document is too large.")
+        result = json.loads(text, object_pairs_hook=pairs, parse_constant=invalid)
+        if type(result) is not dict:
+            raise ValueError("Expected a JSON object.")
+        encoded(result).encode()
+        return result
+    except (ValueError, TypeError, RecursionError, UnicodeError):
+        raise ValueError("Invalid workflow JSON. Check its size, fields and value types.") from None
