@@ -1,0 +1,28 @@
+# EVA developer experience progress
+
+## Baseline / M0
+
+- User authorized M0–M3 implementation, subagents, local commits; no push/deploy.
+- HEAD 5a37ea0; only preexisting untracked file SDK_DEVELOPER_EXPERIENCE_PLAN.md.
+- Read workstation ~/.codex/AGENTS.md; no ancestor/repository AGENTS.md found.
+- Read plan, SDK05/SDK handoffs and verification, pilot handoffs/verification,
+  DESIGN.md, UX-CONTRACT.md, all three package READMEs and manifests.
+- Existing services: 8818 PID12858, 8820 PID19949, 8808 PID29626, 8812 PID46481,
+  8816 PID61389, 8814 PID95099; 8822 free. 8820 cwd is this experiment.
+  ps is denied by workstation; lsof identifies listeners/open files. Preserve all.
+- SDK 0.5 reusable managed transports, type generation, durable/review semantics,
+  testkit, exact snippets, offline package installer and build pipeline inspected.
+- Shared implementation contract: SDK_DX_CONTRACT.md. Owners assigned before edits.
+- Current historical Chrome gate: spawned Chrome aborts in macOS registration.
+  Targeted native Chrome checks are separate; no current full automated/axe pass.
+- No unfamiliar human available: 15-minute / five-minute usability gates unmeasured.
+
+## Milestone state
+
+M0: baseline 304 Python tests and 31 TypeScript tests passed; contract reviewed with implementation owners. Release envelope bound settled at 5 MiB to support existing published workflows without weakening ordinary request limits.
+M1: pending vertical slice.
+M2: pending M1 integration.
+M3: pending M2 integration.
+
+Each milestone will record test/build/package evidence and commit; incomplete
+browser qualification remains explicitly separate from implementation completion.
