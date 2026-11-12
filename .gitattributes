@@ -1,0 +1,3 @@
+
+# Preserve vendor artwork bytes used by provenance manifests.
+studio-ui/src/assets/providers/*.svg -text
