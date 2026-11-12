@@ -1,4 +1,4 @@
-# EVA Workflow SDK 0.6.0
+# EVA Workflow SDK 0.7.0
 
 Developer preview for synthetic EVA workflows. The Python 3.12 core depends on
 Pydantic. It provides local authoring, validation, type generation, bundle
@@ -158,6 +158,52 @@ For CLI inspection, pass the current local fixture access code on stdin with
 `--access-code-stdin`. The report contains bounded IDs, statuses, reason codes,
 receipt references, and next actions. The diagnostic file excludes input and
 output fields, fixture access codes, and arbitrary service reason text.
+
+## Check a candidate release offline
+
+Keep the exported `consumer-lock.json` beside the release contract that generated
+your module. Verify the existing pin, then compare a candidate contract:
+
+```sh
+eva-workflow check-lock consumer-lock.json release-contract.json
+eva-workflow compare-releases release-contract.json candidate.json --lock consumer-lock.json
+```
+
+`compare-releases` emits a versioned JSON report with `status` and `changes`.
+Each change contains `kind`, `code`, `path`, and `remediation`. Use the exit
+code in CI:
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Compatible wire changes and no detected behavior change |
+| 1 | Invalid document, lock mismatch, or local I/O error |
+| 2 | Breaking input or output change |
+| 3 | Wire shapes remain compatible and behavior needs review |
+
+An added optional input is compatible. A newly required input, removed output,
+or undeclared output field breaks a closed consumer contract. Changes in routing,
+bindings, operation content, or review policy require behavioral review. Keep
+the original lock until an adoption decision is made. The commands leave both
+contracts and the lock untouched.
+
+`eva-workflow doctor` checks installed readiness without opening a connection.
+Pass an explicit loopback origin to opt into a bounded capability and release
+read. When the default session cannot read the release, pass the fixture code
+on stdin with `--access-code-stdin`.
+
+```sh
+eva-workflow doctor --origin http://127.0.0.1:8788 --release RELEASE_ID --timeout 5
+```
+
+For disposable offline rehearsals, the human-review starter includes
+`fault-cases.json` and `branch-workflow.bundle.json`. The former checks
+application outcomes after ambiguous acknowledgements, expiry and unavailable
+operations. The latter runs two different publish branches.
+
+```sh
+eva-workflow test workflow.bundle.json --review-cases fault-cases.json
+eva-workflow test branch-workflow.bundle.json
+```
 
 ## Compatibility and migration from 0.4.1
 

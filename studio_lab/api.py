@@ -7,15 +7,31 @@ import time
 from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
-from eva_workflow_sdk.bundles import ConnectorPack
-from eva_workflow_sdk.release_contract import ReleaseContract, ReleaseManifest
-from eva_workflow_sdk.reviews import DecisionRequest
+from eva_workflow_sdk.bundles import ConnectorPack, WorkflowBundle
+from eva_workflow_sdk.models import Evidence, RunView
+from eva_workflow_sdk.release_contract import ReleaseContract, ReleaseRecord
+from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field
 
-from . import reviews
+from . import __version__, reviews
+from .api_audit import AuditedAPI
+from .api_models import (
+    Capabilities,
+    CatalogRecord,
+    ConnectorRecord,
+    DraftRecord,
+    IdentityResponse,
+    ImportPreviewRecord,
+    IntegrationProjectResponse,
+    OperationRecord,
+    ReleaseSummary,
+    RunSummary,
+    SessionResponse,
+    ValidationRecord,
+)
 from .contracts import Denied, Operation, RunRequest, Wire, Workflow, json_schema
 from .runtime import Studio
 from .strict_json import StrictJSONRoute
@@ -25,17 +41,6 @@ from .validation import validate
 class SaveRequest(Wire):
     spec: Workflow
     revision: Annotated[int, Field(ge=0)]
-
-
-class DraftRecord(Wire):
-    spec: Workflow
-    revision: Annotated[int, Field(ge=1)]
-    saved_at: str
-
-
-class IntegrationProjectResponse(Wire):
-    files: dict[str, str]
-    manifest: ReleaseManifest
 
 
 class PublishRequest(Wire):
@@ -84,8 +89,9 @@ class Sessions:
 def create_app(
     service: Studio, *, fixture_access: dict[str, tuple[str, str]] | None = None
 ) -> FastAPI:
-    app = FastAPI(
+    app = AuditedAPI(
         title="EVA Studio · synthetic API",
+        version=__version__,
         docs_url=None,
         redoc_url=None,
         openapi_url="/api/openapi.json",
@@ -161,7 +167,7 @@ def create_app(
 
     Team = Annotated[str, Depends(principal)]
 
-    @app.get("/api/session")
+    @app.get("/api/session", response_model=SessionResponse)
     def session(request: Request) -> JSONResponse:
         token = request.cookies.get("studio_session")
         try:
@@ -185,7 +191,7 @@ def create_app(
         response.set_cookie("studio_session", token, httponly=True, samesite="strict", max_age=3600)
         return response
 
-    @app.post("/api/session/identity")
+    @app.post("/api/session/identity", response_model=IdentityResponse)
     def fixture_sign_in(body: FixtureSignIn, request: Request, team: Team) -> JSONResponse:
         match = next(
             (
@@ -212,7 +218,18 @@ def create_app(
             )
             return response
 
-    @app.get("/api/reviews")
+    @app.get("/api/capabilities")
+    def capabilities(team: Team) -> Capabilities:
+        return Capabilities(
+            schema_version=1,
+            runtime_version=__version__,
+            mode="offline",
+            workflow_schema_versions=[1, 2, 3],
+            release_contract_versions=[1],
+            event_envelope_versions=[],
+        )
+
+    @app.get("/api/reviews", response_model=list[ReviewRecord], response_model_exclude_unset=True)
     def review_inbox(request: Request, team: Team) -> list[dict[str, Any]]:
         with service.lock:
             reviews.authorize(
@@ -226,7 +243,9 @@ def create_app(
                 for r in service.items("review", team)
             ]
 
-    @app.get("/api/reviews/{review_id}")
+    @app.get(
+        "/api/reviews/{review_id}", response_model=ReviewRecord, response_model_exclude_unset=True
+    )
     def review_packet(review_id: str, request: Request, team: Team) -> dict[str, Any]:
         with service.lock:
             reviews.authorize(
@@ -237,14 +256,18 @@ def create_app(
             )
             return reviews.record(service, team, review_id)
 
-    @app.post("/api/reviews/{review_id}/decisions")
+    @app.post(
+        "/api/reviews/{review_id}/decisions",
+        response_model=ReviewRecord,
+        response_model_exclude_unset=True,
+    )
     def review_decision(
         review_id: str, body: DecisionRequest, request: Request, team: Team
     ) -> dict[str, Any]:
         actor = sessions.lookup(request.cookies.get("studio_session"))
         return reviews.decide(service, team, actor["subject"], review_id, body)
 
-    @app.get("/api/catalog")
+    @app.get("/api/catalog", response_model=list[CatalogRecord], response_model_exclude_unset=True)
     def catalog(team: Team) -> list[dict[str, Any]]:
         records = service.items("operation", team)
         for record in records:
@@ -254,31 +277,31 @@ def create_app(
             record["endpoint"] = f"POST /synthetic/operations/{op.id}"
         return records
 
-    @app.post("/api/operations", status_code=201)
+    @app.post("/api/operations", status_code=201, response_model=OperationRecord)
     def register(body: Operation, team: Team) -> dict[str, Any]:
         return service.register(team, body)
 
-    @app.post("/api/operations/{operation_id}/approve")
+    @app.post("/api/operations/{operation_id}/approve", response_model=OperationRecord)
     def approve(operation_id: str, team: Team) -> dict[str, Any]:
         return service.approve(team, operation_id)
 
-    @app.post("/api/connectors", status_code=201)
+    @app.post("/api/connectors", status_code=201, response_model=ConnectorRecord)
     def connector(body: ConnectorPack, team: Team) -> dict[str, Any]:
         return service.register_connector(team, body)
 
-    @app.post("/api/imports/preview")
+    @app.post("/api/imports/preview", response_model=ImportPreviewRecord)
     def import_preview(body: ImportRequest, team: Team) -> dict[str, Any]:
         return service.import_preview(team, body.document)
 
-    @app.post("/api/imports", status_code=201)
+    @app.post("/api/imports", status_code=201, response_model=DraftRecord)
     def import_workflow(body: ImportRequest, team: Team) -> dict[str, Any]:
         return service.import_workflow(team, body.document)
 
-    @app.get("/api/workflows/{workflow_id}/bundle")
+    @app.get("/api/workflows/{workflow_id}/bundle", response_model=WorkflowBundle)
     def export_bundle(workflow_id: str, team: Team) -> dict[str, Any]:
         return service.export_bundle(team, workflow_id).model_dump()
 
-    @app.get("/api/workflows")
+    @app.get("/api/workflows", response_model=list[DraftRecord], response_model_exclude_unset=True)
     def workflows(team: Team) -> list[dict[str, Any]]:
         return service.items("draft", team)
 
@@ -286,22 +309,24 @@ def create_app(
     def workflow(workflow_id: str, team: Team) -> DraftRecord:
         return DraftRecord.model_validate(service.get("draft", workflow_id, team))
 
-    @app.put("/api/workflows/{workflow_id}")
+    @app.put("/api/workflows/{workflow_id}", response_model=DraftRecord)
     def save(workflow_id: str, body: SaveRequest, team: Team) -> dict[str, Any]:
         if workflow_id != body.spec.id:
             raise Denied("workflow_mismatch", "The workflow ID must match its address.")
         return service.save(team, body.spec, body.revision)
 
-    @app.post("/api/validate")
+    @app.post("/api/validate", response_model=ValidationRecord)
     def validation(body: Workflow, team: Team) -> dict[str, Any]:
         issues = validate(body, service.catalog(team))
         return {"valid": not issues, "issues": [i.model_dump() for i in issues]}
 
-    @app.post("/api/workflows/{workflow_id}/publish")
-    def publish(workflow_id: str, body: PublishRequest, team: Team) -> dict[str, Any]:
-        return service.publish(team, workflow_id, body.revision)
+    @app.post("/api/workflows/{workflow_id}/publish", response_model=ReleaseRecord)
+    def publish(workflow_id: str, body: PublishRequest, team: Team) -> JSONResponse:
+        # Return the committed record exactly. A second semantic check here could
+        # report an ambiguous failure after the release transaction has committed.
+        return JSONResponse(service.publish(team, workflow_id, body.revision))
 
-    @app.get("/api/releases")
+    @app.get("/api/releases", response_model=list[ReleaseSummary])
     def releases(team: Team) -> list[dict[str, Any]]:
         return [
             {k: v for k, v in r.items() if k != "material"} for r in service.items("release", team)
@@ -338,11 +363,18 @@ def create_app(
             files=files, manifest=json.loads(files["consumer-lock.json"])
         )
 
-    @app.post("/api/runs", status_code=201)
+    @app.post(
+        "/api/runs", status_code=201, response_model=RunView, response_model_exclude_unset=True
+    )
     def run(body: RunRequest, team: Team) -> dict[str, Any]:
         return service.run(team, body.release_id, body.inputs, body.idempotency_key)
 
-    @app.post("/api/submissions", status_code=202)
+    @app.post(
+        "/api/submissions",
+        status_code=202,
+        response_model=RunView,
+        response_model_exclude_unset=True,
+    )
     def submit(body: RunRequest, request: Request, team: Team) -> dict[str, Any]:
         return service.submit(
             team,
@@ -352,18 +384,22 @@ def create_app(
             actor=sessions.lookup(request.cookies.get("studio_session"))["subject"],
         )
 
-    @app.get("/api/runs")
+    @app.get("/api/runs", response_model=list[RunSummary])
     def runs(team: Team) -> list[dict[str, Any]]:
         return [
             {k: r[k] for k in ("id", "workflow_name", "version", "status", "created_at", "reason")}
             for r in service.items("run", team)
         ]
 
-    @app.get("/api/runs/{run_id}")
+    @app.get("/api/runs/{run_id}", response_model=RunView, response_model_exclude_unset=True)
     def view(run_id: str, team: Team) -> dict[str, Any]:
         return service.view(team, run_id)
 
-    @app.get("/api/runs/{run_id}/evidence/{receipt_id}")
+    @app.get(
+        "/api/runs/{run_id}/evidence/{receipt_id}",
+        response_model=Evidence,
+        response_model_exclude_unset=True,
+    )
     def receipt(run_id: str, receipt_id: str, team: Team) -> dict[str, Any]:
         return service.receipt(team, run_id, receipt_id)
 

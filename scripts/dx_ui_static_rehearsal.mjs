@@ -23,9 +23,17 @@ const axe = (
   )
 ).replace(/<\/script/gi, "<\\/script");
 const fixture = workbenchFixtures(python);
+const bundledOpenApi = await readFile(
+  join(resolve(builtStudio), "api-docs", "openapi.json"),
+  "utf8",
+).catch((error) => {
+  if (error.code !== "ENOENT") throw error;
+  return null;
+});
 const responseBodies = new Map([
   ...Array.from(responses, ([path, value]) => [path, JSON.stringify(value)]),
   ...fixture.responses,
+  ...(bundledOpenApi ? [["/api-docs/openapi.json", bundledOpenApi]] : []),
   [
     `/api/runs/${fixture.acknowledgement.id}`,
     JSON.stringify(fixture.acknowledgement),
@@ -40,6 +48,7 @@ let script = `
   const runs = JSON.parse(bodies.get("/api/runs"));
   const requests = new Map();
   let lostAcknowledgement = false;
+  let failedReferenceLoad = false;
   const json = (body, status = 200) => new Response(body, {
     status,
     headers: { "Content-Type": "application/json" },
@@ -61,6 +70,11 @@ let script = `
         throw new TypeError("Rehearsal lost its first acknowledgement.");
       }
       return json(JSON.stringify(accepted), 202);
+    }
+    if (method === "GET" && url.pathname === "/api-docs/openapi.json" && bodies.has(url.pathname) && !failedReferenceLoad) {
+      failedReferenceLoad = true;
+      await new Promise((resolve) => setTimeout(resolve, 1600));
+      return json(JSON.stringify({ code: "unavailable" }), 503);
     }
     const body = bodies.get(url.pathname + url.search);
     if (method === "GET" && body !== undefined) return json(body);

@@ -7,7 +7,8 @@
   },
   "scripts": {
     "worker": "node worker.mjs",
-    "test": "node --test worker.test.mjs"
+    "test": "node --test worker.test.mjs",
+    "check:release": "node check-release.mjs"
   },
   "dependencies": {
     "@eva/workflow-client": "@SDK_VERSION@"

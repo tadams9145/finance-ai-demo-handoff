@@ -1,10 +1,12 @@
 """Build local SDK artifacts with cached tools into a new directory, without network."""
 
 import argparse
+import ast
 import hashlib
 import json
 import shutil
 import subprocess
+import sys
 import tempfile
 import tomllib
 from pathlib import Path
@@ -43,6 +45,30 @@ def main() -> None:
         or json.loads((client / "package.json").read_text())["version"] != version
     ):
         parser.error("All three package versions must match.")
+    if tuple(int(part) for part in version.split(".")) >= (0, 7, 0):
+        for source in (ROOT / "studio_lab/__init__.py", core / "src/eva_workflow_sdk/__init__.py"):
+            declared = [
+                node.value.value
+                for node in ast.parse(source.read_text()).body
+                if isinstance(node, ast.Assign)
+                and isinstance(node.value, ast.Constant)
+                and any(
+                    isinstance(target, ast.Name) and target.id == "__version__"
+                    for target in node.targets
+                )
+            ]
+            if declared != [version]:
+                parser.error(f"Source package version must match metadata: {source}")
+        run(
+            [
+                sys.executable,
+                str(ROOT / "scripts/build_api_docs.py"),
+                "--output",
+                str(ui / "api-docs"),
+                "--check",
+            ],
+            ROOT,
+        )
     manifest: dict[str, str] = {}
     ui_manifest: dict[str, str] = {}
 
@@ -141,6 +167,8 @@ def main() -> None:
         "".join(f"{checksum}  {name}\n" for name, checksum in archives.items())
     )
     record(Path(__file__).resolve())
+    if (ROOT / "scripts/build_api_docs.py").is_file():
+        record(ROOT / "scripts/build_api_docs.py")
     (output / "ui-build-manifest.json").write_text(json.dumps(ui_manifest, indent=2) + "\n")
     (output / "build-manifest.json").write_text(
         json.dumps(

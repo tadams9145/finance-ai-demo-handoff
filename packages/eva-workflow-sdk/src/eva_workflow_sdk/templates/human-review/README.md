@@ -26,6 +26,18 @@ Successful approval, restart, and replay cases verify that the result receipt
 contains the reviewed fields. Rejection and stale-evidence cases verify that no
 result was saved.
 
+Run the additional fault and branch fixtures explicitly:
+
+```sh
+eva-workflow test workflow.bundle.json --review-cases fault-cases.json
+eva-workflow test branch-workflow.bundle.json
+```
+
+The submission-fault report shows `application_outcome` and
+`admitted_before_replay`. A timeout can leave the application uncertain even
+when the test fixture knows exactly where the interruption occurred. Explicit
+replay reuses the same intent and verifies that only one run was admitted.
+
 ## Try the workflow in Studio
 
 ```sh

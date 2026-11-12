@@ -1,0 +1,96 @@
+"""Document the API's stable response fields and workflow-dependent JSON values."""
+
+from typing import Annotated, Any, Literal
+
+from eva_workflow_sdk.bundles import Scenario
+from eva_workflow_sdk.models import Reason, RunId
+from eva_workflow_sdk.release_contract import (
+    ReleaseDigest,
+    ReleaseId,
+    ReleaseManifest,
+    ReleaseVersion,
+)
+from pydantic import Field
+
+from .contracts import Issue, Name, Operation, Wire, Workflow
+
+
+class Capabilities(Wire):
+    schema_version: Literal[1]
+    runtime_version: str
+    mode: Literal["offline"]
+    workflow_schema_versions: list[Literal[1, 2, 3]]
+    release_contract_versions: list[Literal[1]]
+    event_envelope_versions: list[int]
+
+
+class IdentityResponse(Wire):
+    team: str
+    subject: str
+    csrf: str
+
+
+class SessionResponse(IdentityResponse):
+    name: str
+    mode: Literal["offline"]
+    permissions: list[str]
+    fixture_sign_in: bool
+
+
+class DraftRecord(Wire):
+    spec: Workflow
+    revision: Annotated[int, Field(ge=1)]
+    saved_at: str
+
+
+class IntegrationProjectResponse(Wire):
+    files: dict[str, str]
+    manifest: ReleaseManifest
+
+
+class OperationRecord(Wire):
+    operation: Operation
+    status: Literal["draft", "approved"]
+
+
+class CatalogRecord(OperationRecord):
+    request_schema: dict[str, Any]
+    response_schema: dict[str, Any]
+    endpoint: str
+
+
+class ConnectorRecord(Wire):
+    id: Name
+    version: str
+    operations: list[Name]
+    status: Literal["draft"]
+
+
+class ValidationRecord(Wire):
+    valid: bool
+    issues: list[Issue]
+
+
+class ImportPreviewRecord(ValidationRecord):
+    workflow: Workflow
+    operations: list[Operation]
+    tests: list[Scenario]
+
+
+class ReleaseSummary(Wire):
+    id: ReleaseId
+    workflow_id: Name
+    version: ReleaseVersion
+    digest: ReleaseDigest
+    created_at: str
+
+
+class RunSummary(Wire):
+    id: RunId
+    workflow_name: str
+    version: ReleaseVersion
+    status: Literal[
+        "queued", "running", "recovering", "awaiting_review", "completed", "blocked", "rejected"
+    ]
+    created_at: str
+    reason: Reason | None

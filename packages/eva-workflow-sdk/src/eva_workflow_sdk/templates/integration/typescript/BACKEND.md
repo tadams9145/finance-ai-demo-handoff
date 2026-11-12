@@ -24,3 +24,15 @@ existing business request key. Close both objects in `finally`. Schedule a
 read or consumption job for a review pause and use an explicit operator
 action for a replay. Node's SQLite API uses blocking disk I/O, so keep this
 work in a background worker when integrating with an HTTP server.
+
+In offline CI, compare a candidate contract against the exported contract
+and lock from this project.
+
+```sh
+node check-release.mjs candidate-contract.json
+```
+
+Exit 0 allows compatibility checks to proceed. Exit 2 identifies a breaking
+wire change, exit 3 requests behavioral review, and exit 1 reports invalid
+input or a mismatched lock. Check the field paths and remediation in the JSON
+report. Regenerate the project explicitly when adopting a release.

@@ -1,4 +1,4 @@
-# @eva/workflow-client 0.6.0
+# @eva/workflow-client 0.7.0
 
 Dependency-free TypeScript client for the synthetic EVA Studio API. The Node
 package supports Node 22 and later. Install
@@ -76,6 +76,33 @@ Use `client.getReleaseContract(releaseId)` to retrieve a verified, immutable
 contract, or `parseReleaseContract(rawJson)` to load one from disk. An injected
 transport should expose the original response via `text()` so the client can
 verify the digest of Python-compatible number tokens.
+
+## Check a release candidate offline
+
+`compareReleases(pinnedContract, candidateContract)` returns a versioned
+report with `compatible`, `breaking`, or `review_required` status. Each
+change includes a field path and remediation. The comparison accepts raw
+contract JSON or contracts previously loaded with `parseReleaseContract` or
+`getReleaseContract`. It checks whether previously valid inputs still fit the
+candidate and whether candidate branch outputs still fit the existing
+consumer. A route, binding, pinned operation, or review policy change can
+require review even when input and output shapes stay compatible.
+
+`validateReleaseLock(rawLock, pinnedContract)` checks the exact manifest,
+including operation digests. Pass `{ generatorVersion }` as the third argument
+to require a particular generator version. Comparison and lock validation
+are offline and leave the lock intact.
+
+## Exercise consumer failure handling
+
+Use `createSimulationTransport(steps)` with a test-owned `Client` to script
+expected API calls. A response factory can record synthetic admission before
+an `after_dispatch_timeout` or `malformed_acknowledgement` hides the response.
+`before_dispatch_timeout` leaves the scripted operation undispatched.
+`disconnect`, `review_expired`, and `operation_unavailable` cover reconnect
+and bounded refusal paths. Use `simulationResponse(rawJson, status)` for
+fixture replies and `simulation.assertComplete()` to verify the expected
+calls were consumed. The script runs entirely in memory.
 
 ## Review and observe runs
 

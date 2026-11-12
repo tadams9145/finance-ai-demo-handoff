@@ -68,8 +68,26 @@ export async function execute(workflow, store, action, key, inputs) {
   };
 }
 
-async function main() {
+async function readStdinCode() {
+  const lines = createInterface({ input: process.stdin });
+  let code;
+  try {
+    for await (const line of lines) {
+      code = line.trim();
+      break;
+    }
+  } finally {
+    lines.close();
+  }
+  return code;
+}
+
+export async function main(
+  args = process.argv.slice(2),
+  { readCode = readStdinCode, openTransport = createLoopbackTransport } = {},
+) {
   const { values, positionals } = parseArgs({
+    args,
     options: {
       origin: { type: "string" },
       database: { type: "string" },
@@ -96,32 +114,19 @@ async function main() {
   ) {
     throw new Error("Use --help for the worker arguments.");
   }
-  const lines = createInterface({ input: process.stdin });
-  let code;
-  try {
-    for await (const line of lines) {
-      code = line.trim();
-      break;
-    }
-  } finally {
-    lines.close();
-  }
+  const code = await readCode();
   if (!code || code.length > 512)
     throw new Error("Supply one synthetic access code on standard input.");
   const inputs = values.input
     ? JSON.parse(readFileSync(values.input, "utf8"))
     : undefined;
-  const client = new Client(createLoopbackTransport(values.origin));
+  const client = new Client(openTransport(values.origin));
   try {
     await client.connect();
     await client.signInFixture(code);
     const store = new Store(values.database);
     try {
-      console.log(
-        JSON.stringify(
-          await execute(bind(client), store, action, values.key, inputs),
-        ),
-      );
+      return await execute(bind(client), store, action, values.key, inputs);
     } finally {
       store.close();
     }
@@ -135,7 +140,8 @@ if (
   import.meta.url === pathToFileURL(process.argv[1]).href
 ) {
   try {
-    await main();
+    const result = await main();
+    if (result) console.log(JSON.stringify(result));
   } catch (error) {
     if (error instanceof StudioRequestError) {
       console.error(

@@ -194,3 +194,29 @@ export function encodedFiles(files) {
     ]),
   );
 }
+
+export function openApiFixture(python) {
+  return execFileSync(
+    python,
+    [
+      "-B",
+      "-c",
+      `
+import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+from studio_lab.api import create_app
+from studio_lab.runtime import Studio
+
+with TemporaryDirectory(prefix="eva-ui-openapi-") as directory:
+    studio = Studio(Path(directory) / "rehearsal.sqlite")
+    try:
+        print(json.dumps(create_app(studio).openapi()))
+    finally:
+        studio.close()
+`,
+    ],
+    { cwd: fileURLToPath(new URL("../", import.meta.url)), encoding: "utf8" },
+  );
+}

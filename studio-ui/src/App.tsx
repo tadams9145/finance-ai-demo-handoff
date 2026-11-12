@@ -97,6 +97,7 @@ import {
 import type { PositionUpdates } from "./canvas-state";
 
 import { responseError } from "../../packages/eva-workflow-client/src/errors";
+import { ApiReference } from "./ApiReference";
 import { IntegrationWorkbench } from "./IntegrationWorkbench";
 import { ReviewInbox } from "./ReviewInbox";
 import { SdkExamples } from "./SdkExamples";
@@ -2597,6 +2598,7 @@ function StudioApp() {
               canSubmit={canSubmit}
               openRun={openRunHistory}
             />
+            <ApiReference active={view === "contract"} />
             <div className="contract-grid">
               <div className="contract-column">
                 <section

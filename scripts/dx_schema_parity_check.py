@@ -3,11 +3,14 @@
 import argparse
 import json
 import subprocess
+from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
 from eva_workflow_sdk.codegen import _published_fields
+from eva_workflow_sdk.consumer_lock import check_consumer_lock, load_consumer_lock
 from eva_workflow_sdk.contracts import FieldSpec, ValueSchema, Workflow, digest, encoded
+from eva_workflow_sdk.release_comparison import compare_releases
 from eva_workflow_sdk.release_contract import ReleaseContract
 
 from studio_lab.contracts import check_payload
@@ -50,15 +53,19 @@ def branch_contract(fields: list[FieldSpec], inputs: dict[str, Any]) -> ReleaseC
             ],
         }
     )
-    material = {"spec": workflow.model_dump(), "operations": {}, "team": "fixture"}
+    return release({"spec": workflow.model_dump(), "operations": {}, "team": "fixture"})
+
+
+def release(material: dict[str, Any], version: int = 1) -> ReleaseContract:
+    material_digest = digest(material)
     return ReleaseContract.model_validate(
         {
             "schema_version": 1,
             "release": {
-                "id": "rel_" + "1" * 24,
-                "workflow_id": "parity",
-                "version": 1,
-                "digest": digest(material),
+                "id": "rel_" + material_digest[:24],
+                "workflow_id": material["spec"]["id"],
+                "version": version,
+                "digest": material_digest,
                 "material": material,
                 "created_at": "2026-11-12T00:00:00Z",
             },
@@ -73,6 +80,9 @@ def main() -> None:
         type=Path,
         default=ROOT / "packages/eva-workflow-client/dist",
         help="Compiled TypeScript SDK directory.",
+    )
+    parser.add_argument(
+        "--compatibility", action="store_true", help="Compare release and lock reports."
     )
     args = parser.parse_args()
     rich = [
@@ -98,6 +108,9 @@ def main() -> None:
         "profile": {"date": "2024-02-29", "amount": "0.01", "counts": [0, 1]},
     }
     contract = branch_contract(rich, inputs)
+    if args.compatibility:
+        compare_contracts(contract, args.dist)
+        return
     published = _published_fields(contract.bundle())
     properties = [FieldSpec(name=f"field_{number}", required=False) for number in range(12)]
     groups = [
@@ -215,15 +228,7 @@ def main() -> None:
             name: [field.model_dump() for field in fields] for name, fields in schemas.items()
         },
     }
-    result = subprocess.run(
-        ["node", str(ROOT / "scripts/dx_schema_parity_check.mjs"), str(args.dist.resolve())],
-        input=encoded(document),
-        capture_output=True,
-        text=True,
-        timeout=30,
-        check=True,
-    )
-    actual = json.loads(result.stdout)
+    actual = run_node(document, args.dist)
     if actual != expected:
         disagreements = sorted(name for name in expected if expected[name] != actual.get(name))
         raise AssertionError(f"Cross-language validation disagreement: {', '.join(disagreements)}")
@@ -235,6 +240,193 @@ def main() -> None:
                 "accepted": sum(expected.values()),
                 "rejected": len(expected) - sum(expected.values()),
                 "branch_cases": sum(case["branch"] is not None for case in cases),
+                "disagreements": [],
+                "results": expected,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+
+
+def run_node(document: dict[str, Any], dist: Path) -> Any:
+    result = subprocess.run(
+        ["node", str(ROOT / "scripts/dx_schema_parity_check.mjs"), str(dist.resolve())],
+        input=encoded(document),
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=True,
+    )
+    return json.loads(result.stdout)
+
+
+def compare_contracts(base: ReleaseContract, dist: Path) -> None:
+    material = base.release.material.model_dump()
+    comparisons: list[dict[str, str]] = []
+    locks: list[dict[str, Any]] = []
+    expected_reports: dict[str, Any] = {}
+    expected_locks: dict[str, bool] = {}
+
+    def candidate(edit: Any, original: ReleaseContract = base) -> ReleaseContract:
+        data = deepcopy(original.release.material.model_dump())
+        edit(data["spec"], data)
+        return release(data, version=2)
+
+    def compare(
+        name: str, after: ReleaseContract, status: str, before: ReleaseContract = base
+    ) -> None:
+        report = compare_releases(before, after)
+        if report.status != status:
+            raise AssertionError(f"Unexpected comparison status for {name}.")
+        comparisons.append({"name": name, "before": before.dumps(), "after": after.dumps()})
+        expected_reports[name] = report.model_dump()
+
+    def lock(
+        name: str, wire: str, contract: ReleaseContract, valid: bool, version: str | None = None
+    ) -> None:
+        try:
+            check_consumer_lock(load_consumer_lock(wire), contract, generator_version=version)
+            accepted = True
+        except ValueError:
+            accepted = False
+        if accepted != valid:
+            raise AssertionError(f"Unexpected lock result for {name}.")
+        locks.append({"name": name, "wire": wire, "contract": contract.dumps(), "version": version})
+        expected_locks[name] = valid
+
+    def require_input(spec: dict[str, Any], _data: dict[str, Any]) -> None:
+        spec["inputs"].append(FieldSpec(name="tenant").model_dump())
+        spec["example_input"]["tenant"] = "example"
+
+    def tighten_nested_array(spec: dict[str, Any], _data: dict[str, Any]) -> None:
+        spec["inputs"][1]["properties"][2]["max_items"] = 1
+        spec["example_input"]["profile"]["counts"] = [0]
+
+    def rename_branch(spec: dict[str, Any], _data: dict[str, Any]) -> None:
+        spec["nodes"][2]["id"] = "replacement"
+        spec["edges"][1]["target"] = "replacement"
+
+    def add_review(spec: dict[str, Any], _data: dict[str, Any]) -> None:
+        spec["schema_version"] = 3
+        spec["nodes"] = [
+            {
+                **spec["nodes"][1],
+                "id": "approval",
+                "kind": "review",
+                "review": {"expires_after_seconds": 3600, "evidence_max_age_seconds": 3600},
+            },
+            spec["nodes"][1],
+        ]
+        spec["edges"] = [{"source": "approval", "target": "fast", "port": "approved"}]
+
+    def add_operation(spec: dict[str, Any], data: dict[str, Any]) -> None:
+        data["operations"]["fixture.v1"] = {
+            "schema_version": 2,
+            "id": "fixture.v1",
+            "label": "Fixture",
+            "description": "",
+            "connection": "synthetic-fixture",
+            "inputs": [],
+            "outputs": [FieldSpec(name="count", type="number").model_dump()],
+            "example_input": {},
+            "fixture_response": {"count": 1.0},
+            "fixture_cases": [],
+        }
+        spec["nodes"].insert(
+            0,
+            {
+                **spec["nodes"][0],
+                "id": "lookup",
+                "kind": "operation",
+                "operation": "fixture.v1",
+                "bindings": {},
+                "equals": None,
+            },
+        )
+        spec["edges"].insert(0, {"source": "lookup", "target": "choice", "port": "next"})
+
+    compare("same-material-new-version", release(material, version=2), "compatible")
+    optional = candidate(
+        lambda spec, _: spec["inputs"].append(FieldSpec(name="extra", required=False).model_dump())
+    )
+    compare("optional-input-added", optional, "compatible")
+    compare("optional-input-removed", base, "breaking", optional)
+    compare("required-input-added", candidate(require_input), "breaking")
+    compare("metadata-only", candidate(lambda spec, _: spec.update(name="Renamed")), "compatible")
+    compare(
+        "condition-behavior",
+        candidate(lambda spec, _: spec["nodes"][0].update(equals="slow")),
+        "review_required",
+    )
+    compare(
+        "workspace-changed", candidate(lambda _, data: data.update(team="separate")), "breaking"
+    )
+    compare("workflow-changed", candidate(lambda spec, _: spec.update(id="different")), "breaking")
+    compare("publish-branch-replaced", candidate(rename_branch), "breaking")
+    output = candidate(
+        lambda spec, _: spec["nodes"][1]["bindings"].update(
+            route={"source": "input", "field": "route", "path": []}
+        )
+    )
+    compare("output-field-added", output, "breaking")
+    compare("output-field-removed", base, "breaking", output)
+    tightened = candidate(tighten_nested_array)
+    compare("input-array-tightened", tightened, "breaking")
+    compare("output-array-widened", base, "breaking", tightened)
+    review = candidate(add_review)
+    compare("approval-gate-added", review, "breaking")
+    compare(
+        "review-policy-change",
+        candidate(
+            lambda spec, _: spec["nodes"][0]["review"].update(expires_after_seconds=7200), review
+        ),
+        "review_required",
+        review,
+    )
+    operation = candidate(add_operation)
+    compare("operation-added", operation, "review_required")
+    changed = candidate(
+        lambda _, data: data["operations"]["fixture.v1"]["fixture_response"].update(count=1),
+        operation,
+    )
+    compare("operation-number-token-changed", changed, "review_required", operation)
+    lock_wire = encoded(operation.manifest("0.7.0"))
+    lock("exact-operation-digests", lock_wire, operation, True, "0.7.0")
+    lock("optional-generator-version", lock_wire, operation, True)
+    lock("generator-version-mismatch", lock_wire, operation, False, "0.8.0")
+    lock("candidate-lock-mismatch", lock_wire, changed, False)
+    bad_operation = operation.manifest("0.7.0")
+    bad_operation["operation_digests"]["fixture.v1"] = "f" * 64
+    lock("operation-digest-mismatch", encoded(bad_operation), operation, False)
+    lock(
+        "lock-float-version",
+        lock_wire.replace('"schema_version":1', '"schema_version":1.0'),
+        operation,
+        False,
+    )
+    lock(
+        "lock-duplicate-version",
+        lock_wire.replace('"schema_version":1', '"schema_version":1,"schema_version":1'),
+        operation,
+        False,
+    )
+    lock("lock-unknown-key", '{"extra":null,' + lock_wire[1:], operation, False)
+    lock("lock-too-large", " " * 4096 + lock_wire, operation, False)
+    actual = run_node({"comparisons": comparisons, "locks": locks}, dist)
+    expected = {"comparisons": expected_reports, "locks": expected_locks}
+    if actual != expected:
+        for kind in expected:
+            for name, report in expected[kind].items():
+                if report != actual[kind].get(name):
+                    raise AssertionError(f"Python and TypeScript disagree on {kind} case {name}.")
+        raise AssertionError("The TypeScript comparison returned unexpected results.")
+    print(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "comparison_cases": len(comparisons),
+                "lock_cases": len(locks),
                 "disagreements": [],
                 "results": expected,
             },

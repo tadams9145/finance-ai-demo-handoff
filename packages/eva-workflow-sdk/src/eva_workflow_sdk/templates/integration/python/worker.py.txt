@@ -5,10 +5,11 @@ import json
 import re
 import sqlite3
 import sys
+from collections.abc import Callable
 from pathlib import Path
+from typing import TextIO
 
 from eva_workflow_sdk import Client, StudioRequestError, StudioWaitTimeout
-
 from store import Store
 from workflow import bind
 
@@ -72,7 +73,12 @@ def execute(
     return result
 
 
-def main() -> None:
+def main(
+    argv: list[str] | None = None,
+    *,
+    identity: TextIO | None = None,
+    open_client: Callable[[str], Client] = Client.loopback,
+) -> dict[str, object]:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--origin", required=True, help="Explicit Studio HTTP loopback origin")
     parser.add_argument("--database", type=Path, required=True)
@@ -82,23 +88,23 @@ def main() -> None:
         subcommand.add_argument("--key", required=True)
         if action == "submit":
             subcommand.add_argument("--input", type=Path, required=True)
-    args = parser.parse_args()
+    args = parser.parse_args(argv)
     inputs = json.loads(args.input.read_text(encoding="utf-8")) if args.action == "submit" else None
-    code = sys.stdin.readline(513).strip()
+    code = (identity if identity is not None else sys.stdin).readline(513).strip()
     if not code or len(code) > 512:
         parser.error("Supply one synthetic access code on standard input.")
     store = Store(args.database)
     try:
-        with Client.loopback(args.origin) as client:
+        with open_client(args.origin) as client:
             client.sign_in_fixture(code)
-            print(json.dumps(execute(bind(client), store, args.action, args.key, inputs)))
+            return execute(bind(client), store, args.action, args.key, inputs)
     finally:
         store.close()
 
 
 if __name__ == "__main__":
     try:
-        main()
+        print(json.dumps(main()))
     except StudioRequestError as error:
         print(json.dumps({"error": error.code, "outcome": error.outcome}), file=sys.stderr)
         raise SystemExit(1) from None

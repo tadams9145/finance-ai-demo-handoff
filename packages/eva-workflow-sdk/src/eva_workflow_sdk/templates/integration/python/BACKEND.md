@@ -23,3 +23,15 @@ Pass the existing business request key from your job system. When it reports
 `replay` only as an explicit operator action after inspecting the unknown
 intent. The worker uses blocking I/O, so call it from a background job or a
 thread when integrating with an async web framework.
+
+In offline CI, compare a candidate contract against the exported contract
+and lock from this project.
+
+```sh
+eva-workflow compare-releases release-contract.json candidate-contract.json --lock consumer-lock.json
+```
+
+Exit 0 allows compatibility checks to proceed. Exit 2 identifies a breaking
+wire change, exit 3 requests behavioral review, and exit 1 reports invalid
+input or a mismatched lock. Check the field paths and remediation in the JSON
+report. Regenerate the project explicitly when adopting a release.

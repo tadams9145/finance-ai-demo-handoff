@@ -79,12 +79,12 @@ normal permission checks and Back/Forward. Preserve draft and review-reason stat
 ## Compatibility, simulation and docs (M2)
 
 Release comparison separates wire incompatibility from behavioral review requirements.
-Report versioned machine-readable compatible/breaking/review_required plus field paths
+compare_releases/compareReleases returns schema_version, status, changes[{kind, code, path, remediation}]. Report versioned machine-readable compatible/breaking/review_required plus field paths
 and bounded remediation; CLI exit 0 compatible, 2 breaking, 3 behavioral review needed,
 1 invalid/error. Changed workflow identity is incompatible. No automatic lock upgrade.
 Offline docs generated from actual OpenAPI, bundled searchable HTML with local JS/CSS;
 request/response schema audit and drift tests identify any incomplete legacy schemas.
-Doctor remains read-only; offline readiness default, explicit --origin/--release live
+GET /api/capabilities is authenticated/read-scoped and returns schema_version1, runtime_version, mode offline, workflow_schema_versions, release_contract_versions and event_envelope_versions. Doctor remains read-only; offline readiness default, explicit --origin/--release live
 checks opt-in with deadlines. Never start servers, discover codes or mutate config.
 Deterministic simulation adds malformed ack, pre/post-dispatch timeout, expiry,
 unavailable operation, branches; all fault injection is test-only, not API settings.
@@ -100,10 +100,31 @@ Missing cursor begins earliest retained; expired cursor returns HTTP 410 cursor_
 invalid/cross-run cursors rejected. On expiry consumer explicitly reads current snapshot
 and restarts from retained boundary; no silent loss or automatic business replay.
 Historical runs may start with a marked reconciled snapshot, never invented past events.
-SDK bounded page/iterator helpers leave cursor persistence and effect dedup to application.
+SDK bounded page iterators leave cursor persistence and effect dedup to application. Save next_cursor only after processing the entire page, atomically with demonstrated application effects; a partial page must replay and deduplicate on restart.
 Local simulator injects duplicate/out-of-order/disconnect events without network delivery.
 No production webhooks. Tests cover restart, independent consumers, scope, gaps and expiry.
 Optional tracing is a callback plus lazy OpenTelemetry adapter using caller-supplied
 tracer; no new mandatory dependency, exporter, provider setup or ambient export. Safe IDs,
 status and bounded durations only. Hook failure cannot fail/repeat/approve business work.
 Operational spans are never evidence receipts.
+
+### M3 wire details settled at the M2 gate
+
+EventPage has schema_version1, events, next_cursor (always a string), has_more.
+Event IDs match evt_[a-f0-9]{24}; sequences are positive safe integers and time
+uses the existing strict UTC release timestamp. Types: submitted, worker_started,
+recovery_queued, retry_scheduled, review_waiting, review_decided, review_rejected,
+completed, blocked, reconciled. Each page is contiguous and ascending. Cursors
+are unpadded base64url up to128characters, signed with a durable workspace key
+over team/run/sequence. Empty pages retain the last position. Invalid or cross-run
+cursors return422 invalid_cursor; positions before earliest-retained minus1
+return410 cursor_expired. Authorization precedes cursor parsing.
+
+Python get_run_events/event_pages and TypeScript getRunEvents/eventPages expose
+bounded page reads; handles additionally enforce pinned release identity. No
+implicit polling, resubmission, checkpoint storage or reconciliation. Reconcile
+by explicitly reading the current snapshot, then restarting at retained events.
+Preserve independent consumer checkpoints and event-ID deduplication. Optional
+instrumentation is opt-in, failure-isolated and never includes payloads, codes,
+reasons or cursor tokens. Caller-provided OpenTelemetry tracers may receive safe
+metadata through an adapter; the SDK never creates a provider or exporter.

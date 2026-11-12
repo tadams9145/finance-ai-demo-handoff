@@ -1,0 +1,98 @@
+"""Read-only checks for an explicitly selected synthetic Studio origin."""
+
+import time
+from typing import Annotated, Any, Literal
+
+from pydantic import Field, model_validator
+
+from .client import Client, _identifier, _read_model
+from .contracts import Wire
+from .errors import StudioRequestError
+from .transports import LoopbackTransport
+
+VersionList = Annotated[list[Annotated[int, Field(ge=1, le=65535)]], Field(max_length=16)]
+
+
+class _Capabilities(Wire):
+    schema_version: Literal[1]
+    runtime_version: Annotated[
+        str, Field(pattern=r"^(0|[1-9][0-9]{0,9})(\.(0|[1-9][0-9]{0,9})){2}$")
+    ]
+    mode: Literal["offline"]
+    workflow_schema_versions: VersionList
+    release_contract_versions: VersionList
+    event_envelope_versions: VersionList
+
+    @model_validator(mode="after")
+    def unique_versions(self) -> "_Capabilities":
+        for versions in (
+            self.workflow_schema_versions,
+            self.release_contract_versions,
+            self.event_envelope_versions,
+        ):
+            if len(versions) != len(set(versions)):
+                raise ValueError("Expected unique capability versions.")
+        return self
+
+
+def live_readiness(
+    origin: str,
+    *,
+    sdk_version: str,
+    timeout: float,
+    release_id: str | None,
+    release_digest: str | None,
+    access_code: str | None,
+) -> dict[str, Any]:
+    """Check authenticated read capabilities and an optional exact release pin."""
+    if type(timeout) not in (float, int) or not 0.01 <= timeout <= 30:
+        raise ValueError("Use a doctor timeout between 0.01 and 30 seconds.")
+    if release_id is not None:
+        _identifier(release_id, r"rel_[a-f0-9]{24}")
+    if release_digest is not None:
+        _identifier(release_digest, r"[a-f0-9]{64}")
+    report: dict[str, Any] = {
+        "ready": False,
+        "session": "unverified",
+        "capabilities": "unverified",
+        "release": "not_requested" if release_id is None else "unverified",
+    }
+    deadline = time.monotonic() + timeout
+    try:
+        with (
+            LoopbackTransport(origin, timeout=timeout, _budget_end=deadline) as transport,
+            Client(transport) as client,
+        ):
+            report["session"] = "opened"
+            if access_code is not None:
+                client.sign_in_fixture(access_code)
+            capabilities = _read_model(_Capabilities, client._call("GET", "/api/capabilities"))
+            report["session"] = "read_authorized"
+            report["runtime_version"] = capabilities.runtime_version
+            report["release_contract_versions"] = capabilities.release_contract_versions
+            compatible = (
+                capabilities.runtime_version == sdk_version
+                and {1, 2, 3}.issubset(capabilities.workflow_schema_versions)
+                and 1 in capabilities.release_contract_versions
+            )
+            report["capabilities"] = "compatible" if compatible else "incompatible"
+            if release_id is not None and 1 in capabilities.release_contract_versions:
+                contract = client.get_release_contract(release_id)
+                report["release_id"] = contract.release.id
+                report["release_digest"] = contract.release.digest
+                report["release"] = (
+                    "verified"
+                    if release_digest in (None, contract.release.digest)
+                    else "digest_mismatch"
+                )
+            if time.monotonic() >= deadline:
+                report["code"] = "deadline_exceeded"
+            elif not compatible:
+                report["code"] = "incompatible_runtime"
+            elif report["release"] == "digest_mismatch":
+                report["code"] = "release_digest_mismatch"
+            else:
+                report["ready"] = True
+    except StudioRequestError as error:
+        report["code"] = "deadline_exceeded" if time.monotonic() >= deadline else error.code
+    return report

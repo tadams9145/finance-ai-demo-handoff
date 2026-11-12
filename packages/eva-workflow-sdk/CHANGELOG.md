@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.7.0 · Compatibility checks and offline rehearsal
+
+- Compare immutable release contracts with directional wire checks and separate
+  behavioral review, and verify exact consumer locks before adopting a candidate.
+- Report offline SDK/runtime readiness and optionally check a chosen loopback
+  Studio's read capabilities and release digest within one deadline.
+- Rehearse malformed acknowledgements, pre/post-dispatch timeouts, expired review,
+  unavailable operations and different result branches in disposable workspaces.
+
 ## 0.6.0 · Immutable release integration
 
 - Read and verify the published release contract with the synchronous or async client.

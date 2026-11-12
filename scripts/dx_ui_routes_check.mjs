@@ -8,6 +8,7 @@ import {
   archiveContents,
   draft,
   encodedFiles,
+  openApiFixture,
   otherDraft,
   receipt,
   responses,
@@ -59,6 +60,7 @@ assert.match(origin, loopback);
 if (browserTarget !== "--launch") assert.match(browserTarget, loopback);
 
 const workbench = workbenchFixtures(python);
+const openApi = openApiFixture(python);
 const { chromium } =
   await import("../studio-ui/node_modules/playwright/index.mjs");
 const browser =
@@ -92,10 +94,23 @@ await context.addInitScript(() => {
 const apiRequests = [];
 const submissions = [];
 let canSubmit = true;
+let docsLoads = 0;
+let releaseReferenceFailure;
+const referenceFailure = new Promise((resolve) => {
+  releaseReferenceFailure = resolve;
+});
 try {
   await context.route("**/*", async (route) => {
     const url = new URL(route.request().url());
     if (url.origin !== origin) return route.abort();
+    if (url.pathname === "/api-docs/openapi.json") {
+      docsLoads += 1;
+      if (docsLoads === 1) {
+        await referenceFailure;
+        return route.fulfill({ status: 503 });
+      }
+      return route.fulfill({ contentType: "application/json", body: openApi });
+    }
     if (!url.pathname.startsWith("/api/")) return route.continue();
     const method = route.request().method();
     apiRequests.push([method, url.pathname]);
@@ -344,7 +359,62 @@ try {
   console.log(
     "PASS Workbench exports exact files, sends only explicit submissions, replays identical intent and honors submit hints",
   );
+
+  assert.equal(docsLoads, 0);
+  const reference = observer.getByRole("region", {
+    name: "API reference",
+    exact: true,
+  });
+  const standalone = reference.getByRole("link", {
+    name: "Open standalone reference",
+  });
+  assert.equal(await standalone.getAttribute("href"), "/api-docs/index.html");
+  await reference
+    .getByText("Browse and search API endpoints", { exact: true })
+    .click();
+  await reference.getByText("Loading API reference…").waitFor();
+  releaseReferenceFailure();
+  await reference
+    .getByText("The bundled OpenAPI reference could not be loaded.")
+    .waitFor();
+  await reference.getByRole("button", { name: "Retry reference" }).click();
+  const search = reference.getByRole("searchbox", {
+    name: "Search API endpoints",
+  });
+  await search.waitFor();
+  assert.ok(await search.evaluate((input) => document.activeElement === input));
+  await search.fill("GET /contract");
+  await reference.getByText(/1 of \d+ endpoints/).waitFor();
+  await reference
+    .getByText("/api/releases/{release_id}/contract", { exact: true })
+    .click();
+  const definitions = reference.getByLabel("Referenced definitions");
+  await definitions.waitFor();
+  assert.match(await definitions.innerText(), /ReleaseContract/);
+  await observer.setViewportSize({ width: 390, height: 950 });
+  assert.ok(
+    await observer.evaluate(
+      () => document.documentElement.scrollWidth <= innerWidth + 1,
+    ),
+  );
+
+  await observer.getByRole("button", { name: "Builder", exact: true }).click();
+  await observer
+    .getByRole("button", { name: "API & SDK", exact: true })
+    .click();
+  assert.equal(await search.inputValue(), "GET /contract");
+  await search.fill("missing-eva-endpoint");
+  await reference.getByText("No endpoints match your search.").waitFor();
+  await reference.getByRole("button", { name: "Clear API search" }).click();
+  assert.equal(await search.inputValue(), "");
+  assert.ok(await search.evaluate((input) => document.activeElement === input));
+  assert.equal(docsLoads, 2);
+  assert.equal(submissions.length, 2);
+  console.log(
+    "PASS Studio API reference retries its local source, filters schemas, preserves query and fits 390px",
+  );
 } finally {
+  releaseReferenceFailure();
   await context.close();
   await browser.close();
 }

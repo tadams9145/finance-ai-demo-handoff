@@ -99,7 +99,7 @@ class _LoopbackConnection(http.client.HTTPConnection):
 class LoopbackTransport:
     """A private Studio cookie and a fresh connection for each request."""
 
-    def __init__(self, base_url: str, *, timeout: float = 5):
+    def __init__(self, base_url: str, *, timeout: float = 5, _budget_end: float | None = None):
         if (
             re.fullmatch(r"http://(?:127\.0\.0\.1|\[::1\]|localhost):[0-9]{1,5}/?", base_url)
             is None
@@ -119,6 +119,7 @@ class LoopbackTransport:
         self._host = "127.0.0.1" if hostname == "localhost" else hostname
         self._port = port
         self._timeout = timeout
+        self._budget_end = _budget_end
         self._cookie: tuple[str, float] | None = None
         self._closed = False
         self._lock = RLock()
@@ -139,7 +140,10 @@ class LoopbackTransport:
             or any(part in {"", ".", ".."} for part in url[1:].split("/"))
         ):
             raise ValueError("Use a local Studio API path without redirects.")
-        deadline = _Deadline(self._timeout)
+        timeout = self._timeout
+        if self._budget_end is not None:
+            timeout = min(timeout, self._budget_end - time.monotonic())
+        deadline = _Deadline(timeout)
         csrf = headers.get("x-studio-csrf", "")
         if re.fullmatch(r"[A-Za-z0-9_-]{0,256}", csrf) is None:
             raise ValueError("Invalid Studio CSRF header.")

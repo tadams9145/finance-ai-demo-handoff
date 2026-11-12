@@ -26,6 +26,8 @@ from .api import create_app
 from .developer import publish_test_bundle, run_bundle_tests
 from .runtime import Studio
 
+_SUBMISSION_FAULTS = {"malformed_ack", "pre_dispatch_timeout", "post_dispatch_timeout"}
+
 
 @contextmanager
 def _workspace(path: Path) -> Iterator[tuple[Studio, Client, Client, TestClient]]:
@@ -50,6 +52,64 @@ class _LostDecisionResponse:
         if method == "POST" and url.endswith("/decisions"):
             raise OSError("Simulated lost decision response.")
         return response
+
+
+class _MalformedAcknowledgement:
+    status_code = 202
+
+    @staticmethod
+    def json() -> dict[str, str]:
+        return {"status": "queued"}
+
+
+class _SubmissionFault:
+    def __init__(self, transport: Transport, fault: str):
+        self.transport = transport
+        self.fault = fault
+
+    def request(self, method: str, url: str, **kwargs: Any) -> Any:
+        submission = method == "POST" and url == "/api/submissions"
+        if submission and self.fault == "pre_dispatch_timeout":
+            raise TimeoutError("Simulated deadline before dispatch.")
+        response = self.transport.request(method, url, **kwargs)
+        if submission and response.status_code == 202:
+            if self.fault == "post_dispatch_timeout":
+                raise TimeoutError("Simulated lost acknowledgement after dispatch.")
+            return _MalformedAcknowledgement()
+        return response
+
+
+def _submit(
+    studio: Studio,
+    author: Client,
+    release: str,
+    run_key: str,
+    case: ReviewCase,
+    details: dict[str, str | bool],
+) -> RunView | None:
+    if case.exercise not in _SUBMISSION_FAULTS:
+        return author.submit_run(release, case.inputs, run_key)
+    transport = author.transport
+    author.transport = _SubmissionFault(transport, case.exercise)
+    try:
+        author.submit_run(release, case.inputs, run_key)
+    except StudioRequestError as error:
+        details["application_outcome"] = error.outcome
+        if error.outcome != "unknown" or error.request_key != run_key:
+            return None
+    else:
+        return None
+    finally:
+        author.transport = transport
+    prior = studio.get("request", run_key, "lab", required=False)
+    details["admitted_before_replay"] = prior is not None
+    if (prior is None) != (case.exercise == "pre_dispatch_timeout"):
+        return None
+    # Explicit replay of the retained intent after the simulated caller recovers.
+    run = author.submit_run(release, case.inputs, run_key)
+    if (prior is not None and prior["run_id"] != run.id) or len(studio.items("run", "lab")) != 1:
+        return None
+    return run
 
 
 def _final_outcome(client: Client, run: RunView, packet: ReviewRecord, case: ReviewCase) -> bool:
@@ -80,18 +140,51 @@ def _final_outcome(client: Client, run: RunView, packet: ReviewRecord, case: Rev
     )
 
 
-def _exercise(bundle: WorkflowBundle, case: ReviewCase, path: Path) -> tuple[bool, str]:
+def _exercise(
+    bundle: WorkflowBundle, case: ReviewCase, path: Path, details: dict[str, str | bool]
+) -> tuple[bool, str]:
     with _workspace(path) as (studio, author, reviewer, transport):
         release = publish_test_bundle(author, bundle)
         run_key = uuid4().hex
-        run = author.submit_run(release, case.inputs, run_key)
+        run = _submit(studio, author, release, run_key, case, details)
+        if run is None:
+            return False, "submission_replay_mismatch"
+        if case.exercise == "unavailable_operation":
+            if not bundle.content.operations:
+                return False, "no_operation_to_revoke"
+            operation_id = bundle.content.operations[0].id
+            operation = studio.get("operation", operation_id, "lab")
+            studio.put("operation", operation_id, "lab", {**operation, "status": "draft"})
         studio.work_next()
         run = author.get_run(run.id)
+        if case.exercise == "unavailable_operation":
+            details["application_outcome"] = run.status
+            return (
+                run.status == "blocked"
+                and run.approval is None
+                and run.result is None
+                and run.reason is not None
+                and run.reason.code == "release_unavailable",
+                run.status,
+            )
         if run.status != "awaiting_review" or run.approval is None or run.result is not None:
             return False, run.status
         packet = reviewer.get_review(run.approval.review_id)
         if packet.status != "pending" or packet.packet.run_id != run.id:
             return False, "invalid_review_packet"
+        if case.exercise == "expired_review":
+            studio.clock = lambda: packet.packet.expires_at
+            studio.work_next()
+            run = author.get_run(run.id)
+            details["application_outcome"] = run.status
+            return (
+                run.status == "blocked"
+                and run.result is None
+                and run.reason is not None
+                and run.reason.code == "review_expired"
+                and reviewer.get_review(packet.packet.id).status == "expired",
+                run.status,
+            )
         decision = DecisionRequest(
             packet_digest=packet.packet_digest,
             decision="reject" if case.exercise == "reject" else "approve",
@@ -140,12 +233,21 @@ def run_rehearsal(bundle: WorkflowBundle, suite: ReviewSuite | None) -> dict[str
     with TemporaryDirectory(prefix="eva-review-rehearsal-") as directory:
         cases = []
         for case in suite.cases if suite else []:
+            details: dict[str, str | bool] = {}
             try:
-                passed, status = _exercise(bundle, case, Path(directory) / f"{case.name}.sqlite")
+                passed, status = _exercise(
+                    bundle, case, Path(directory) / f"{case.name}.sqlite", details
+                )
             except (StudioRequestError, ValueError, OSError):
                 passed, status = False, "review_rehearsal_failed"
             cases.append(
-                {"name": case.name, "exercise": case.exercise, "passed": passed, "status": status}
+                {
+                    "name": case.name,
+                    "exercise": case.exercise,
+                    "passed": passed,
+                    "status": status,
+                    **details,
+                }
             )
     report["review_cases"] = cases
     report["review_case_count"] = len(cases)

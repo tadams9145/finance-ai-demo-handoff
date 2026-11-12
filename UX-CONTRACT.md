@@ -184,3 +184,13 @@ identity and published release while the user navigates. An uncertain response
 directs the user to Run history and leaves a replay action for the identical
 release, input text and request key. Editing does not submit. No action
 automatically replays, cancels, approves or saves a request.
+
+## Offline API reference
+
+API & SDK includes a read-only endpoint browser and a link to the bundled
+standalone reference. Both use the same OpenAPI artifact from the runtime build.
+The Studio browser loads the local artifact on first expansion, retains the
+query across workspace navigation, and offers immediate clear and retry actions.
+Search uses endpoint methods, paths, summaries, and referenced schema names.
+Endpoint disclosures show request and response declarations, including any
+referenced local definitions. Looking up an endpoint never calls it.

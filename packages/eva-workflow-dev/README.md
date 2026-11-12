@@ -1,4 +1,4 @@
-# EVA workflow developer runtime 0.6.0
+# EVA workflow developer runtime 0.7.0
 
 Optional synthetic runtime for `eva-workflow test` and `eva-workflow dev`.
 The wheel includes Studio and its locally built UI. The lightweight
@@ -29,3 +29,12 @@ Python/TypeScript integration projects. Studio’s integration workbench uses
 these read-only exports. Generated workers persist application intent and run
 IDs separately, pause for independent review, and deduplicate their example
 result writes. Run inspection and direct links never resubmit execution.
+
+Version 0.7 adds authenticated capability discovery, deterministic failure
+rehearsals and a typed OpenAPI schema audit. The bundled `/api-docs/index.html`
+reference is searchable without a network connection and includes the exact
+OpenAPI JSON and completeness audit. Studio links to the same local reference.
+Maintainers first build into a new UI directory, generate its `api-docs` with
+`scripts/build_api_docs.py --output UI_DIRECTORY/api-docs`, and then package it.
+Packaging rejects documentation drift. Doctor live checks are explicitly opted
+into and read-only; they never start this runtime or discover identity codes.

@@ -21,8 +21,8 @@
 
 M0: baseline 304 Python tests and 31 TypeScript tests passed; contract reviewed with implementation owners. Release envelope bound settled at 5 MiB to support existing published workflows without weakening ordinary request limits.
 M1: implementation complete, final qualification in progress. 328 Python tests; 39 TS before parity; strict typing/lint/build and exact generated installed ASGI worker rehearsals pass. Native mocked UI: explicit replay, retained intent, direct inspector; zero overflow and axe violations at1440/1024/390 (1manual rule). Live HTTP, full automated browser, pixel screenshots and human usability remain blocked/unmeasured. Final packages in provenance/developer-experience/m1/packages-final.
-M2: pending M1 integration.
-M3: pending M2 integration.
+M2: implemented and final package verification running. 342Python/43TS, strict42moduletyping/lint/build/docs pass. Comparison parity17releasepairs+9locks. Installed legacy offline isolation and5review scenarios pass. Expanded consumer fixture failed due noncanonical newlyadded fields; harness normalized/validated fixture beforehash; final-r2 PASSED bothlanguages14scenarios plusbranches+CI. .7 packages-final sourcehashes match.
+M3: starting after M2 installedgate; runtime eventwire and wholepagecheckpoint semantics settled in sharedcontract.
 
 Each milestone will record test/build/package evidence and commit; incomplete
 browser qualification remains explicitly separate from implementation completion.

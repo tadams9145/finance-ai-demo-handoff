@@ -1504,6 +1504,80 @@ textarea.run-json {
   gap: 0.5rem;
   margin-bottom: 0.75rem;
 }
+.api-reference {
+  margin-bottom: 1rem;
+}
+.api-reference-heading {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  margin-bottom: 0.75rem;
+}
+.api-reference-heading .contract-card-heading {
+  margin-bottom: 0;
+}
+.api-reference summary {
+  min-height: 2.75rem;
+  padding: 0.625rem;
+  border-radius: var(--radius-control);
+}
+.api-reference summary:hover {
+  background: var(--hover);
+}
+.api-reference-content {
+  min-width: 0;
+  margin-top: 0.625rem;
+}
+.api-reference-search {
+  max-width: 32rem;
+}
+.api-reference-search input::-webkit-search-cancel-button {
+  appearance: none;
+}
+.api-reference-endpoints {
+  max-height: 34rem;
+  overflow: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  scrollbar-gutter: stable;
+}
+.api-reference-endpoints > li + li {
+  border-top: 1px solid var(--border);
+}
+.api-reference-endpoints summary {
+  display: grid;
+  grid-template-columns: auto auto minmax(0, 1fr);
+  align-items: center;
+  gap: 0.25rem 0.5rem;
+}
+.api-reference-endpoints summary::-webkit-details-marker {
+  display: none;
+}
+.api-reference-endpoints summary :is(code, span) {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.api-reference-endpoints summary > span:last-child {
+  grid-column: 3;
+  color: var(--muted);
+}
+.api-reference-endpoints details[open] > summary .api-reference-chevron {
+  transform: rotate(90deg);
+}
+.api-reference-schema {
+  padding: 0.5rem 0.75rem 0.75rem;
+  overflow-wrap: anywhere;
+}
+.api-reference-schema h4 {
+  font-weight: 600;
+}
+.api-reference-schema .code-block {
+  max-height: 18rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 .definition-preview {
   max-height: 450px;
 }

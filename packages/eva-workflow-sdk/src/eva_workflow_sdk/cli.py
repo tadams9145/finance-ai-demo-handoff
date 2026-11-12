@@ -4,6 +4,8 @@ import argparse
 import json
 import re
 import sys
+from importlib import import_module
+from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
@@ -13,10 +15,13 @@ from pydantic import ValidationError
 from . import __version__
 from .bundles import BundleContent, WorkflowBundle, compatibility
 from .client import Client, _identifier
+from .consumer_lock import CONSUMER_LOCK_MAX_BYTES, check_consumer_lock, load_consumer_lock
 from .contracts import Operation, loads_document
 from .diagnostics import format_inspection, inspect_diagnostics
+from .doctor import live_readiness
 from .errors import StudioRequestError
-from .release_contract import RELEASE_CONTRACT_MAX_BYTES, ReleaseContract
+from .release_comparison import ReleaseComparison, compare_releases
+from .release_contract import RELEASE_CONTRACT_MAX_BYTES, ReleaseContract, ReleaseManifest
 from .starter import STARTER_BUNDLE, STARTER_REVIEW_CASES, TEMPLATES, init_project
 from .testkit import ReviewSuite
 
@@ -76,21 +81,64 @@ def _runtime_status() -> tuple[list[str], Path | None]:
     return missing, None
 
 
-def _doctor() -> dict[str, Any]:
+def _doctor(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
+    if args.origin is None and (
+        args.release is not None
+        or args.release_digest is not None
+        or args.access_code is not None
+        or args.access_code_stdin
+        or args.timeout is not None
+    ):
+        raise _CommandError("origin_required", "Pass --origin for live Studio checks.")
+    if args.release_digest is not None and args.release is None:
+        raise _CommandError("release_required", "Pass --release when checking a release digest.")
     missing, ui = _runtime_status()
-    return {
+    runtime_version = None
+    if "studio_lab" not in missing:
+        runtime_version = getattr(import_module("studio_lab"), "__version__", None)
+        if runtime_version is None:
+            try:
+                runtime_version = version("eva-workflow-dev")
+            except PackageNotFoundError:
+                pass
+    runtime_compatibility = (
+        "unavailable"
+        if "studio_lab" in missing
+        else "unverified"
+        if runtime_version is None
+        else "compatible"
+        if runtime_version == __version__
+        else "incompatible"
+    )
+    runtime_ready = not missing and runtime_compatibility != "incompatible"
+    report: dict[str, Any] = {
+        "schema_version": 1,
+        "runtime_version": runtime_version,
+        "runtime_compatibility": runtime_compatibility,
+        "live": {"ready": None, "status": "not_requested"},
         "sdk_version": __version__,
         "authoring": "ready",
-        "test": "unavailable" if missing else "ready",
-        "dev": "ready" if not missing and ui else "unavailable",
+        "test": "ready" if runtime_ready else "unavailable",
+        "dev": "ready" if runtime_ready and ui else "unavailable",
         "missing_runtime_modules": missing,
         "ui_available": ui is not None,
         "next_steps": (
             [_RUNTIME_INSTALL]
-            if missing
+            if not runtime_ready
             else ([] if ui else ["Pass --ui-directory with a compatible Studio UI build."])
         ),
     }
+    if args.origin is None:
+        return report, 0
+    report["live"] = live_readiness(
+        args.origin,
+        sdk_version=__version__,
+        timeout=args.timeout if args.timeout is not None else 5,
+        release_id=args.release,
+        release_digest=args.release_digest,
+        access_code=_access_code(args),
+    )
+    return report, 0 if report["live"]["ready"] else 1
 
 
 def _require_runtime() -> Path | None:
@@ -162,13 +210,19 @@ def _dev(args: argparse.Namespace) -> None:
         raise _CommandError(error.code, error.message) from None
 
 
-def _inspect(args: argparse.Namespace) -> None:
-    _identifier(args.run_id, r"run_[a-f0-9]{24}")
+def _access_code(args: argparse.Namespace) -> str | None:
     access_code = (
         sys.stdin.readline(130).rstrip("\r\n") if args.access_code_stdin else args.access_code
     )
-    if re.fullmatch(r"[A-Za-z0-9_-]{16,128}", access_code) is None:
+    if access_code is not None and re.fullmatch(r"[A-Za-z0-9_-]{16,128}", access_code) is None:
         raise _CommandError("invalid_identity", "Use a current local fixture access code.")
+    return access_code
+
+
+def _inspect(args: argparse.Namespace) -> None:
+    _identifier(args.run_id, r"run_[a-f0-9]{24}")
+    access_code = _access_code(args)
+    assert access_code is not None
     with Client.loopback(args.origin) as client:
         client.sign_in_fixture(access_code)
         report = inspect_diagnostics(client, args.run_id)
@@ -219,7 +273,24 @@ def _parser() -> argparse.ArgumentParser:
     init = commands.add_parser("init", help="Create a synthetic starter in an empty directory")
     init.add_argument("path", type=Path)
     init.add_argument("--template", choices=TEMPLATES, default="human-review")
-    commands.add_parser("doctor", help="Report the local SDK, runtime and Studio UI readiness")
+    doctor = commands.add_parser("doctor", help="Report offline readiness and optional live checks")
+    doctor.add_argument("--origin", help="Explicit HTTP loopback origin and port")
+    doctor.add_argument("--release", help="Published release ID to verify")
+    doctor.add_argument("--release-digest", help="Expected digest of the published release")
+    doctor.add_argument("--timeout", type=float, help="Total live-check timeout in seconds")
+    doctor_identity = doctor.add_mutually_exclusive_group()
+    doctor_identity.add_argument("--access-code", help="Explicit local fixture access code")
+    doctor_identity.add_argument("--access-code-stdin", action="store_true")
+    releases = commands.add_parser("compare-releases", help="Compare pinned release wire contracts")
+    releases.add_argument("before", type=Path)
+    releases.add_argument("after", type=Path)
+    releases.add_argument("--lock", type=Path, help="Verify the lock pins the baseline release")
+    lock = commands.add_parser(
+        "check-lock", help="Verify a consumer lock against its exact release"
+    )
+    lock.add_argument("lock", type=Path)
+    lock.add_argument("contract", type=Path)
+    lock.add_argument("--generator-version", help="Require an exact generator version")
     test = commands.add_parser(
         "test", help="Run deterministic synthetic rehearsals without a listener"
     )
@@ -261,12 +332,42 @@ def _authoring(args: argparse.Namespace) -> dict[str, Any]:
                 "destination_exists", "Choose a new or empty starter directory."
             ) from None
         return {"created": True, "template": args.template, "workflow": bundle.content.workflow.id}
-    return _doctor()
+    raise AssertionError("Unknown authoring command.")
+
+
+def _release(path: Path) -> ReleaseContract:
+    return ReleaseContract.load(_read(path, RELEASE_CONTRACT_MAX_BYTES))
+
+
+def _lock(path: Path) -> ReleaseManifest:
+    return load_consumer_lock(_read(path, CONSUMER_LOCK_MAX_BYTES))
+
+
+def _compare_release_command(args: argparse.Namespace) -> tuple[ReleaseComparison, int]:
+    if args.command == "check-lock":
+        check_consumer_lock(
+            _lock(args.lock), _release(args.contract), generator_version=args.generator_version
+        )
+        return ReleaseComparison(status="compatible", changes=[]), 0
+    before, after = _release(args.before), _release(args.after)
+    if args.lock is not None:
+        check_consumer_lock(_lock(args.lock), before)
+    report = compare_releases(before, after)
+    return report, {"compatible": 0, "breaking": 2, "review_required": 3}[report.status]
 
 
 def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
+    compatibility_check = args.command in {"compare-releases", "check-lock"}
     try:
+        if compatibility_check:
+            comparison, code = _compare_release_command(args)
+            print(comparison.model_dump_json())
+            return code
+        if args.command == "doctor":
+            report, code = _doctor(args)
+            print(json.dumps(report, sort_keys=True))
+            return code
         if args.command == "diff":
             from .workflow_diff import compare_workflows, format_workflow_diff
 
@@ -288,7 +389,7 @@ def main(argv: list[str] | None = None) -> int:
         if args.command == "generate-client":
             from .codegen import generate_client
 
-            contract = ReleaseContract.load(_read(args.contract, RELEASE_CONTRACT_MAX_BYTES))
+            contract = _release(args.contract)
             _write(args.output, generate_client(contract, args.language))
             return 0
         if args.command == "inspect":
@@ -327,8 +428,10 @@ def main(argv: list[str] | None = None) -> int:
             "code": "invalid_document",
             "message": "Check JSON size, contracts and digest.",
         }
+    if compatibility_check:
+        report = {"schema_version": 1, "status": "invalid", **report}
     print(json.dumps(report, sort_keys=True))
-    return 2
+    return 1 if compatibility_check or args.command == "doctor" else 2
 
 
 if __name__ == "__main__":

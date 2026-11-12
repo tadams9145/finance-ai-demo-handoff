@@ -58,6 +58,23 @@ import {
 } from "./release-contract.js";
 import type { ReleaseContract } from "./release-contract.js";
 
+export { createSimulationTransport, simulationResponse } from "./simulation.js";
+export type {
+  SimulationFault,
+  SimulationStats,
+  SimulationStep,
+  WorkflowSimulation,
+} from "./simulation.js";
+export {
+  compareReleases,
+  validateReleaseLock,
+} from "./release-compatibility.js";
+export type {
+  ReleaseCompatibilityChange,
+  ReleaseCompatibilityReport,
+  ReleaseCompatibilityStatus,
+  ReleaseLockOptions,
+} from "./release-compatibility.js";
 export { parseReleaseContract } from "./release-contract.js";
 export type { ReleaseContract, ReleaseManifest } from "./release-contract.js";
 export { bindWorkflow } from "./bound-workflow.js";

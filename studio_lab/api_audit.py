@@ -1,0 +1,173 @@
+"""Describe the synthetic API boundary and its dynamic schema limitations."""
+
+from typing import Any
+
+from fastapi import FastAPI
+
+from . import __version__
+from .fixtures import operations, template
+
+_METHODS = {"get", "post", "put", "delete", "patch"}
+_ERRORS = {
+    401: "The local session is absent or expired.",
+    403: "The origin, fixture identity, permission, or CSRF token was denied.",
+    404: "The requested record is unavailable in the current workspace.",
+    409: "The requested state or retained evidence conflicts with the operation.",
+    413: "The request exceeds the 64 KiB limit.",
+    422: "The request could not be accepted under its declared contract.",
+    500: "The local service could not complete the request.",
+}
+_ERROR_SCHEMA = {
+    "type": "object",
+    "required": ["code", "message"],
+    "properties": {"code": {"type": "string"}, "message": {"type": "string"}},
+    "additionalProperties": False,
+}
+_STRICT_JSON_SCHEMA = {
+    "type": "object",
+    "required": ["detail"],
+    "properties": {"detail": {"const": "invalid_request"}},
+    "additionalProperties": False,
+}
+_DYNAMIC = {
+    "/api/catalog": "Each operation includes its own request and response JSON Schema. The advertised synthetic operation endpoints are metadata and are not HTTP routes.",
+    "/api/operations": "Example and fixture values follow the operation's input and output field declarations.",
+    "/api/connectors": "Nested operation fixtures follow their individual field declarations.",
+    "/api/imports": "The document string contains portable workflow or bundle JSON, parsed separately under the 64 KiB boundary.",
+    "/api/imports/preview": "The document string is parsed separately. Workflow examples, operation fixtures, and scenarios follow their embedded field declarations.",
+    "/api/workflows": "Workflow example values follow each draft's input declarations.",
+    "/api/workflows/{workflow_id}": "Workflow example values follow the draft's input declarations.",
+    "/api/workflows/{workflow_id}/bundle": "Examples, fixtures, and scenarios follow the bundled declarations; the bundle digest covers canonical content.",
+    "/api/workflows/{workflow_id}/publish": "Pinned operation fixtures and workflow examples follow the embedded declarations; the release digest covers canonical material.",
+    "/api/releases/{release_id}/contract": "Pinned operation fixtures and workflow examples follow the embedded declarations; the release digest covers canonical material. The compact canonical envelope is limited to 5 MiB.",
+    "/api/releases/{release_id}/integration": "File names and text depend on the release and chosen language. The manifest matches consumer-lock.json.",
+    "/api/validate": "Workflow validation resolves node and operation references against the current workspace catalog.",
+    "/api/runs": "Submission inputs and result fields follow the selected release. Run history contains summaries only.",
+    "/api/submissions": "Submission inputs and result fields follow the selected release and are subject to the 16 KB payload limit.",
+    "/api/runs/{run_id}": "Inputs and result fields follow the run's pinned release; result and review states also require verified evidence.",
+    "/api/runs/{run_id}/evidence/{receipt_id}": "Evidence payload and lineage are operation-dependent and checked against their stored digests.",
+    "/api/reviews": "Proposal fields follow the pinned review bindings and are checked against the packet digest.",
+    "/api/reviews/{review_id}": "Proposal fields follow the pinned review bindings and are checked against the packet digest.",
+    "/api/reviews/{review_id}/decisions": "Proposal fields follow the pinned review bindings. Decisions require the current packet digest and an independent reviewer.",
+    "/api/operations/{operation_id}/approve": "Example and fixture values follow the operation's input and output declarations.",
+}
+
+
+def _request_examples() -> dict[str, Any]:
+    workflow = template().model_dump(mode="json")
+    operation = (
+        operations()[0]
+        .model_copy(
+            update={
+                "id": "example.lookup.v1",
+                "schema_version": 2,
+                "connection": "synthetic-fixture",
+            }
+        )
+        .model_dump(mode="json")
+    )
+    draft = template().model_copy(update={"id": "example-service-brief"})
+    submission = {
+        "release_id": "rel_" + "a" * 24,
+        "inputs": workflow["example_input"],
+        "idempotency_key": "example-request-key",
+    }
+    return {
+        "/api/session/identity": {"access_code": "replace-with-local-fixture-code"},
+        "/api/reviews/{review_id}/decisions": {
+            "packet_digest": "a" * 64,
+            "decision": "approve",
+            "reason": "Checked the synthetic proposal and source evidence.",
+            "idempotency_key": "example-review-key",
+        },
+        "/api/operations": operation,
+        "/api/connectors": {"id": "example-pack", "version": "1.0.0", "operations": [operation]},
+        "/api/imports/preview": {"document": draft.model_dump_json()},
+        "/api/imports": {"document": draft.model_dump_json()},
+        "/api/workflows/{workflow_id}": {"spec": workflow, "revision": 1},
+        "/api/workflows/{workflow_id}/publish": {"revision": 1},
+        "/api/validate": workflow,
+        "/api/runs": submission,
+        "/api/submissions": submission,
+    }
+
+
+def _audit_operation(
+    method: str, path: str, operation: dict[str, Any], request_example: Any
+) -> dict[str, Any]:
+    request = operation.get("requestBody", {}).get("content", {}).get("application/json")
+    if request is not None and request_example is not None:
+        request["example"] = request_example
+    responses = operation["responses"]
+    has_example = request is not None and request_example is not None
+    if path == "/api/capabilities":
+        responses["200"]["content"]["application/json"]["example"] = {
+            "schema_version": 1,
+            "runtime_version": __version__,
+            "mode": "offline",
+            "workflow_schema_versions": [1, 2, 3],
+            "release_contract_versions": [1],
+            "event_envelope_versions": [],
+        }
+        has_example = True
+    statuses = {403, 413, 500}
+    if path != "/api/session":
+        statuses.add(401)
+        security: dict[str, list[str]] = {"StudioSession": []}
+        if method != "get":
+            security["StudioCsrf"] = []
+        operation["security"] = [security]
+    if "{" in path:
+        statuses.add(404)
+    if request is not None or operation.get("parameters"):
+        statuses.add(422)
+    if path not in {"/api/session", "/api/session/identity", "/api/capabilities"}:
+        statuses.add(409)
+    for status in sorted(statuses):
+        schema = _ERROR_SCHEMA
+        if status == 422 and request is not None:
+            schema = {"oneOf": [_ERROR_SCHEMA, _STRICT_JSON_SCHEMA]}
+        responses[str(status)] = {
+            "description": _ERRORS[status],
+            "content": {"application/json": {"schema": schema}},
+        }
+    notes = [_DYNAMIC[path]] if path in _DYNAMIC else []
+    if request is not None:
+        notes.append(
+            "Legacy strict JSON failures use a detail field; other validation errors use code and message."
+        )
+    dynamic_response = path in _DYNAMIC and path not in {"/api/validate", "/api/connectors"}
+    if method == "get" and path == "/api/runs":
+        dynamic_response = False
+    return {
+        "method": method.upper(),
+        "path": path,
+        "request": "typed" if request is not None or operation.get("parameters") else "none",
+        "response": "workflow_dependent" if dynamic_response else "typed",
+        "example": "synthetic" if has_example else "none",
+        "notes": notes,
+    }
+
+
+class AuditedAPI(FastAPI):
+    """FastAPI application with offline documentation for the actual runtime routes."""
+
+    def openapi(self) -> dict[str, Any]:
+        document = super().openapi()
+        if "x-eva-schema-audit" in document:
+            return document
+        examples = _request_examples()
+        document.setdefault("components", {})["securitySchemes"] = {
+            "StudioSession": {"type": "apiKey", "in": "cookie", "name": "studio_session"},
+            "StudioCsrf": {"type": "apiKey", "in": "header", "name": "x-studio-csrf"},
+        }
+        document["x-eva-schema-audit"] = {
+            "schema_version": 1,
+            "operations": [
+                _audit_operation(method, path, operation, examples.get(path))
+                for path, methods in sorted(document["paths"].items())
+                for method, operation in sorted(methods.items())
+                if method in _METHODS
+            ],
+        }
+        return document

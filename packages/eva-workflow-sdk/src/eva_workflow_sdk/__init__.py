@@ -5,6 +5,7 @@ from .bound_workflow import BoundWorkflow, RunHandle, RunOutcome
 from .bundles import ConnectorPack, Scenario, WorkflowBundle, compatibility
 from .client import Client, StudioRequestError, StudioWaitTimeout
 from .codegen import generate_client, generate_types
+from .consumer_lock import check_consumer_lock, load_consumer_lock
 from .contracts import (
     Binding,
     Edge,
@@ -19,6 +20,7 @@ from .contracts import (
 )
 from .errors import RequestOutcome
 from .observation import EvidenceTrace
+from .release_comparison import ReleaseChange, ReleaseComparison, compare_releases
 from .release_contract import ReleaseContract, ReleaseManifest
 from .response_models import (
     CatalogResponse,
@@ -36,15 +38,20 @@ from .transports import LoopbackTransport
 from .validation import validate
 from .workflow_diff import WorkflowChange, WorkflowDiff, compare_workflows, format_workflow_diff
 
-__version__ = "0.6.0"
+__version__ = "0.7.0"
 __all__ = [
     "AsyncClient",
     "BoundWorkflow",
+    "ReleaseChange",
+    "ReleaseComparison",
     "ReleaseContract",
     "ReleaseManifest",
     "RunHandle",
     "RunOutcome",
+    "check_consumer_lock",
+    "compare_releases",
     "generate_client",
+    "load_consumer_lock",
     "CatalogResponse",
     "ConnectorResponse",
     "DraftResponse",

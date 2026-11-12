@@ -296,6 +296,11 @@ def main() -> None:
     parser.add_argument("--artifacts", required=True, type=Path)
     parser.add_argument("--port", default=8822, type=int)
     parser.add_argument(
+        "--offline-only",
+        action="store_true",
+        help="Run independent installed checks; explicitly skip listener-dependent checks",
+    )
+    parser.add_argument(
         "--version",
         default=VERSION,
         help="Explicit local package version; default preserves the SDK 0.5 rehearsal",
@@ -394,17 +399,18 @@ def main() -> None:
                 "workflow_types.ts",
             ],
         )
-        run(
-            "check Studio SDK examples",
-            [
-                "node",
-                str(ROOT / "scripts/sdk_examples_check.mjs"),
-                "--python",
-                str(python),
-                "--client-package",
-                str(package),
-            ],
-        )
+        if not args.offline_only:
+            run(
+                "check Studio SDK examples",
+                [
+                    "node",
+                    str(ROOT / "scripts/sdk_examples_check.mjs"),
+                    "--python",
+                    str(python),
+                    "--client-package",
+                    str(package),
+                ],
+            )
 
         run("install optional runtime wheel", install + [str(dev)])
         dev_dependencies = copy_dependencies(python_env, wheel_requirements(dev), provided)
@@ -414,6 +420,29 @@ def main() -> None:
         assert rehearsal["passed"] and rehearsal["forbidden_attempts"] == 0
         exercises = {item["exercise"] for item in rehearsal["review_cases"] if item["passed"]}
         assert exercises == {"approve", "reject", "stale_evidence", "restart", "lost_response"}
+
+        if args.offline_only:
+            print(
+                json.dumps(
+                    {
+                        "version": version,
+                        "isolated_core": True,
+                        "dependency_counts": {
+                            "core": len(core_dependencies),
+                            "runtime": len(dev_dependencies),
+                        },
+                        "generated_types": ["python", "typescript"],
+                        "review_exercises": sorted(exercises),
+                        "skipped": [
+                            "exact Studio snippets requiring a listener",
+                            "live loopback clients and UI",
+                        ],
+                        "loopback_released": None,
+                    },
+                    indent=2,
+                )
+            )
+            return
 
         with studio(cli, args.port, project, environment) as (origin, codes):
             run(

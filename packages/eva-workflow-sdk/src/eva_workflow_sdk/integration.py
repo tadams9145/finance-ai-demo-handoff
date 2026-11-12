@@ -19,6 +19,7 @@ _TEMPLATES = {
         "worker.mjs": "worker.mjs",
         "store.mjs": "store.mjs",
         "worker.test.mjs": "worker.test.mjs",
+        "check-release.mjs": "check-release.mjs",
         "package.json": "package.json",
         "BACKEND.md": "BACKEND.md",
     },

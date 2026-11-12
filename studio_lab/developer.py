@@ -48,6 +48,7 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
                 workflow = bundle.content.workflow
                 release = publish_test_bundle(client, bundle)
                 for case in bundle.content.tests:
+                    publish_node = None
                     if any(n.kind == "review" for n in workflow.nodes):
                         run = client.submit_run(release, case.inputs, uuid4().hex)
                         service.work_next()
@@ -82,7 +83,11 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
                         if run.result:
                             receipt = client.get_evidence(run.id, run.result.receipt_id)
                             good = good and digest(receipt.payload) == digest(run.result.fields)
-                    reports.append({"name": case.name, "passed": bool(good), "status": run.status})
+                            publish_node = receipt.node_id
+                    report = {"name": case.name, "passed": bool(good), "status": run.status}
+                    if publish_node is not None:
+                        report["publish_node"] = publish_node
+                    reports.append(report)
         finally:
             service.close()
     return {
