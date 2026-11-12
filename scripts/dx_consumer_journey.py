@@ -1,6 +1,7 @@
 """Installed-environment side of the release consumer rehearsal."""
 
 import json
+import re
 import shutil
 import sqlite3
 import subprocess
@@ -111,9 +112,18 @@ try {
 PY_BRIDGE = """
 import json, sys
 from io import StringIO
+from dataclasses import asdict
 from eva_workflow_sdk import Client
 from worker import main
 from workflow import bind
+
+telemetry = []
+def trace(event):
+    telemetry.append(asdict(event))
+    raise RuntimeError('Simulated instrumentation failure.')
+
+def open_client(_=None):
+    return Client(Transport(), instrumentation=trace)
 
 class Transport:
     def request(self, method, url, **kwargs):
@@ -124,10 +134,10 @@ class Transport:
         return type('Response', (), {'status_code': response['status'], 'json': lambda self: json.loads(response['text'])})()
 
 def run():
-    action, key, input_path, mode = sys.argv[1:]
+    action, key, input_path, consumer, limit = sys.argv[1:]
     code = input()
     if action == 'trace':
-        with Client(Transport()) as client:
+        with open_client() as client:
             client.sign_in_fixture(code)
             handle = bind(client).reopen(key)
             assert handle.inspect().status == 'completed'
@@ -136,11 +146,15 @@ def run():
     args = ['--origin', 'http://127.0.0.1:8788', '--database', 'worker.sqlite', action, '--key', key]
     if input_path:
         args.extend(['--input', input_path])
-    return main(args, identity=StringIO(code), open_client=lambda _: Client(Transport()))
+    if consumer:
+        args.extend(['--consumer', consumer])
+    if action == 'events':
+        args.extend(['--limit', limit])
+    return main(args, identity=StringIO(code), open_client=open_client)
 
 
 try:
-    print(json.dumps({'result': run()}), flush=True)
+    print(json.dumps({'result': run(), 'telemetry': telemetry}), flush=True)
 except Exception:
     raise SystemExit(1) from None
 """
@@ -154,7 +168,8 @@ import { bind } from './workflow.ts';
 
 const lines = createInterface({ input: process.stdin });
 const reader = lines[Symbol.asyncIterator]();
-const [action, key, inputPath] = process.argv.slice(2);
+const [action, key, inputPath, consumer, limit] = process.argv.slice(2);
+const telemetry = [];
 const transport = async (url, options) => {
   console.log(JSON.stringify({ method: options.method, url, body: options.body ? JSON.parse(options.body) : null, headers: options.headers }));
   const { value } = await reader.next();
@@ -162,25 +177,31 @@ const transport = async (url, options) => {
   if (response.timeout) throw new DOMException("Simulated acknowledgement deadline.", "TimeoutError");
   return { status: response.status, text: async () => response.text, json: async () => JSON.parse(response.text) };
 };
+const openClient = () => new Client(transport, { instrumentation: (event) => {
+  telemetry.push(event);
+  throw new Error("Simulated instrumentation failure.");
+}});
 try {
   const { value: code } = await reader.next();
   if (action === 'trace') {
-    const client = new Client(transport);
+    const client = openClient();
     try {
       await client.connect();
       await client.signInFixture(code);
       const handle = bind(client).reopen(key);
       assert.equal((await handle.inspect()).status, 'completed');
       assert.ok((await handle.trace()).receipts.length >= 2);
-      console.log(JSON.stringify({ result: {} }));
+      console.log(JSON.stringify({ result: {}, telemetry }));
     } finally {
       client.close();
     }
   } else {
     const args = ['--origin', 'http://127.0.0.1:8788', '--database', 'worker.sqlite', action, '--key', key];
     if (inputPath) args.push('--input', inputPath);
-    const result = await main(args, { readCode: async () => code, openTransport: () => transport });
-    console.log(JSON.stringify({ result }));
+    if (consumer) args.push('--consumer', consumer);
+    if (action === 'events') args.push('--limit', limit);
+    const result = await main(args, { readCode: async () => code, openClient });
+    console.log(JSON.stringify({ result, telemetry }));
   }
 } catch {
   process.exitCode = 1;
@@ -192,7 +213,23 @@ try {
 
 
 def run_bridge(
-    app, service, project, python, code, action, key, input_path="", *, mode="", expected=0
+    app,
+    service,
+    project,
+    python,
+    code,
+    action,
+    key,
+    input_path="",
+    *,
+    mode="",
+    expected=0,
+    consumer="",
+    limit=25,
+    event_pages=None,
+    event_override=None,
+    requests=None,
+    telemetry=None,
 ):
     from threading import Timer
 
@@ -206,7 +243,7 @@ def run_bridge(
     with (
         TestClient(app) as transport,
         subprocess.Popen(
-            [*launch, action, key, input_path, mode],
+            [*launch, action, key, input_path, consumer, str(limit)],
             cwd=project,
             stdin=subprocess.PIPE,
             stdout=subprocess.PIPE,
@@ -225,13 +262,22 @@ def run_bridge(
                 if "result" in message:
                     assert code not in line
                     result = message["result"]
+                    assert_safe_telemetry(message["telemetry"], code)
+                    if telemetry is not None:
+                        telemetry.extend(event["operation"] for event in message["telemetry"])
                     break
                 method, url = message["method"], message["url"]
                 assert url.startswith("/api/") and method in {"GET", "POST"}
+                path = url.split("?", 1)[0]
+                if requests is not None:
+                    requests.append((method, path))
+                reading_events = method == "GET" and path.endswith("/events")
                 if method == "GET" and url.startswith("/api/runs/"):
                     service.work_next()
                 submitting = method == "POST" and url == "/api/submissions"
-                if submitting and mode == "pre_dispatch_timeout":
+                if (submitting and mode == "pre_dispatch_timeout") or (
+                    reading_events and mode == "disconnect"
+                ):
                     reply = {"timeout": True}
                 else:
                     response = transport.request(
@@ -255,6 +301,24 @@ def run_bridge(
                             service.put(
                                 "operation", operation_id, "lab", {**operation, "status": "draft"}
                             )
+                    if reading_events and response.status_code == 200:
+                        if event_pages is not None:
+                            event_pages.append(response.json())
+                        if event_override is not None:
+                            reply["text"] = json.dumps(event_override)
+                        elif mode in {"out_of_order", "gap"}:
+                            page = response.json()
+                            if mode == "out_of_order":
+                                assert len(page["events"]) >= 2
+                                page["events"][0], page["events"][1] = (
+                                    page["events"][1],
+                                    page["events"][0],
+                                )
+                            else:
+                                assert page["events"]
+                                for event in page["events"]:
+                                    event["sequence"] += 1
+                            reply["text"] = json.dumps(page)
                 child.stdin.write(json.dumps(reply) + "\n")
                 child.stdin.flush()
             child.stdin.close()
@@ -268,6 +332,127 @@ def run_bridge(
                 f"Installed {project.name} {action} failed with {return_code}. Child output withheld."
             )
     return result
+
+
+def assert_safe_telemetry(events, code):
+    allowed = {
+        "operation",
+        "status",
+        "duration_ms",
+        "durationMs",
+        "run_id",
+        "runId",
+        "release_id",
+        "releaseId",
+        "step_id",
+        "stepId",
+    }
+    statuses = {
+        "ok",
+        "error",
+        "queued",
+        "running",
+        "recovering",
+        "awaiting_review",
+        "completed",
+        "blocked",
+        "rejected",
+    }
+    assert code not in json.dumps(events)
+    for event in events:
+        assert set(event) <= allowed
+        assert event["operation"] in {"submit_run", "get_run", "get_run_events", "get_evidence"}
+        assert event["status"] in statuses
+        assert 0 <= event.get("duration_ms", event.get("durationMs")) <= 300_000
+        for snake, camel, pattern in (
+            ("run_id", "runId", r"run_[a-f0-9]{24}"),
+            ("release_id", "releaseId", r"rel_[a-f0-9]{24}"),
+            ("step_id", "stepId", r"[a-z][a-z0-9_.-]{0,63}"),
+        ):
+            value = event.get(snake, event.get(camel))
+            assert value is None or re.fullmatch(pattern, value)
+
+
+def event_state(database, consumer):
+    with sqlite3.connect(database) as store:
+        checkpoint = store.execute(
+            "SELECT cursor, sequence, reconciled_status FROM event_checkpoints WHERE consumer = ?",
+            (consumer,),
+        ).fetchone()
+        effects = store.execute(
+            "SELECT event_id, sequence FROM event_effects WHERE consumer = ? ORDER BY sequence",
+            (consumer,),
+        ).fetchall()
+    return checkpoint, effects
+
+
+def check_event_reads(worker, database, key, run_id):
+    requests = []
+    captured = []
+    telemetry = []
+    first = worker(
+        "events",
+        key,
+        consumer="audit",
+        limit=1,
+        event_pages=captured,
+        requests=requests,
+        telemetry=telemetry,
+    )
+    assert telemetry == ["get_run_events"]
+    assert first == {
+        "state": "events",
+        "run_id": run_id,
+        "consumer": "audit",
+        "recorded": 1,
+        "has_more": True,
+    }
+    second = worker("events", key, consumer="audit", limit=1, requests=requests)
+    assert second["recorded"] == 1 and second["has_more"]
+    checkpoint = event_state(database, "audit")
+    assert [sequence for _, sequence in checkpoint[1]] == [1, 2]
+
+    duplicate = worker("events", key, consumer="audit", limit=1, event_override=captured[0])
+    assert duplicate["recorded"] == 0 and event_state(database, "audit") == checkpoint
+    worker("events", key, consumer="audit", limit=1, mode="gap", expected=1)
+    worker("events", key, consumer="audit", limit=1, mode="disconnect", expected=1)
+    assert event_state(database, "audit") == checkpoint
+    last = worker("events", key, consumer="audit", limit=1)
+    assert last["recorded"] == 1 and not last["has_more"]
+    assert worker("events", key, consumer="audit", limit=1)["recorded"] == 0
+
+    worker("events", key, consumer="independent", mode="out_of_order", expected=1)
+    assert event_state(database, "independent") == (None, [])
+    assert worker("events", key, consumer="independent")["recorded"] == 3
+    assert event_state(database, "independent")[1] == event_state(database, "audit")[1]
+
+    assert worker("events", key, consumer="retention", limit=1)["recorded"] == 1
+    assert worker("reconcile-events", key, consumer="retention")["state"] == "cursor_current"
+    assert all(method == "GET" or path == "/api/session/identity" for method, path in requests)
+    return ["restart", "duplicate", "gap", "disconnect", "out_of_order", "independent_consumers"]
+
+
+def check_expired_events(worker, database, key, run_id, report):
+    requests = []
+    old_checkpoint = event_state(database, "retention")
+    expired = worker("events", key, consumer="retention", requests=requests)
+    assert expired["state"] == "cursor_expired"
+    assert event_state(database, "retention") == old_checkpoint
+    reconciled = worker("reconcile-events", key, consumer="retention", requests=requests)
+    assert reconciled == {
+        "state": "reconciled",
+        "run_id": run_id,
+        "consumer": "retention",
+        "run_status": "completed",
+    }
+    assert event_state(database, "retention") == ((None, None, "completed"), old_checkpoint[1])
+    retained = worker("events", key, consumer="retention", requests=requests)
+    assert retained["recorded"] == 2 and not retained["has_more"]
+    checkpoint, effects = event_state(database, "retention")
+    assert checkpoint[2] == "completed" and len(effects) == 3 and effects[0] == old_checkpoint[1][0]
+    assert ("GET", f"/api/runs/{run_id}") in requests
+    assert all(method == "GET" or path == "/api/session/identity" for method, path in requests)
+    report.extend(["expiry_reconciliation", "instrumentation_privacy_and_failure_isolation"])
 
 
 def check_language(
@@ -368,8 +553,19 @@ def check_language(
     assert worker("consume", key)["effect_recorded"] is False
     assert worker("submit", key, example) == paused
     assert len({run["id"] for run in author.history()} - before) == 1
-    decide(paused, "approve")
-    completed = worker("inspect", key)
+    event_report = None
+    if app is None:
+        decide(paused, "approve")
+        completed = worker("inspect", key)
+    else:
+        event_worker = partial(run_bridge, app, service, project, python, codes["author"])
+        event_report = check_event_reads(event_worker, database, key, paused["run_id"])
+        from unittest.mock import patch
+
+        with patch("studio_lab.run_events.MAX_RETAINED_EVENTS", 2):
+            decide(paused, "approve")
+            completed = worker("inspect", key)
+        check_expired_events(event_worker, database, key, paused["run_id"], event_report)
     assert completed["state"] == "completed" and completed["approved"] is True
     assert completed["run_id"] == paused["run_id"] and completed["effect_recorded"] is False
     consumed = parallel("consume", key)
@@ -442,7 +638,7 @@ def check_language(
     expanded = []
     if app is not None:
 
-        def submit_fault(case):
+        def submit_fault(case, telemetry=None):
             return run_bridge(
                 app,
                 service,
@@ -453,13 +649,16 @@ def check_language(
                 f"{language}-{case}",
                 example,
                 mode=case,
+                telemetry=telemetry,
             )
 
         for case in ("malformed_ack", "pre_dispatch_timeout", "post_dispatch_timeout"):
             fault_key = f"{language}-{case}"
             history = {run["id"] for run in author.history()}
             unknown = {"state": "unknown", "request_key": fault_key}
-            assert submit_fault(case) == unknown
+            telemetry = []
+            assert submit_fault(case, telemetry=telemetry) == unknown
+            assert telemetry == ["submit_run"]
             assert worker("inspect", fault_key) == unknown
             assert worker("submit", fault_key, example) == unknown
             admitted = {run["id"] for run in author.history()} - history
@@ -513,6 +712,7 @@ def check_language(
     return {
         "admitted_runs": intents,
         "application_effects": len(effects),
+        **({"event_scenarios": event_report} if event_report is not None else {}),
         "scenarios": [
             "approve",
             "reject",

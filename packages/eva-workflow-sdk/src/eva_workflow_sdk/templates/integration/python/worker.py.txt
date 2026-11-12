@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import TextIO
 
 from eva_workflow_sdk import Client, StudioRequestError, StudioWaitTimeout
+from events import read_events
 from store import Store
 from workflow import bind
 
@@ -22,6 +23,9 @@ def execute(
     action: str,
     key: str,
     inputs: object = None,
+    *,
+    consumer: str = "",
+    limit: int = 25,
 ) -> dict[str, object]:
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", key):
         raise ValueError(
@@ -49,6 +53,8 @@ def execute(
     if run_id is None:
         return {"state": "unknown", "request_key": key}
     handle = workflow.reopen(run_id)
+    if action in {"events", "reconcile-events"}:
+        return read_events(handle, store, action, consumer, limit)
     try:
         outcome = handle.observe(timeout=10)
     except StudioWaitTimeout:
@@ -83,11 +89,15 @@ def main(
     parser.add_argument("--origin", required=True, help="Explicit Studio HTTP loopback origin")
     parser.add_argument("--database", type=Path, required=True)
     subcommands = parser.add_subparsers(dest="action", required=True)
-    for action in ("submit", "inspect", "replay", "consume"):
+    for action in ("submit", "inspect", "replay", "consume", "events", "reconcile-events"):
         subcommand = subcommands.add_parser(action)
         subcommand.add_argument("--key", required=True)
         if action == "submit":
             subcommand.add_argument("--input", type=Path, required=True)
+        if action in {"events", "reconcile-events"}:
+            subcommand.add_argument("--consumer", required=True)
+        if action == "events":
+            subcommand.add_argument("--limit", type=int, choices=range(1, 101), metavar="1..100")
     args = parser.parse_args(argv)
     inputs = json.loads(args.input.read_text(encoding="utf-8")) if args.action == "submit" else None
     code = (identity if identity is not None else sys.stdin).readline(513).strip()
@@ -97,7 +107,15 @@ def main(
     try:
         with open_client(args.origin) as client:
             client.sign_in_fixture(code)
-            return execute(bind(client), store, args.action, args.key, inputs)
+            return execute(
+                bind(client),
+                store,
+                args.action,
+                args.key,
+                inputs,
+                consumer=getattr(args, "consumer", ""),
+                limit=getattr(args, "limit", None) or 25,
+            )
     finally:
         store.close()
 

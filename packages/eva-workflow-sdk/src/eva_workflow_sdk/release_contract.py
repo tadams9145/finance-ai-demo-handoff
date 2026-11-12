@@ -16,6 +16,15 @@ RELEASE_CONTRACT_MAX_BYTES = 5 * 1024 * 1024
 ReleaseId = Annotated[str, Field(pattern=r"^rel_[a-f0-9]{24}$")]
 ReleaseDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 ReleaseVersion = Annotated[int, Field(ge=1)]
+WireTimestamp = Annotated[
+    str,
+    Field(
+        pattern=(
+            r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+            r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])$"
+        )
+    ),
+]
 
 
 class ReleaseManifest(TypedDict):
@@ -51,15 +60,7 @@ class ReleaseRecord(Wire):
     version: ReleaseVersion
     digest: ReleaseDigest
     material: ReleaseMaterial
-    created_at: Annotated[
-        str,
-        Field(
-            pattern=(
-                r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
-                r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])$"
-            )
-        ),
-    ]
+    created_at: WireTimestamp
 
     @field_validator("created_at")
     @classmethod

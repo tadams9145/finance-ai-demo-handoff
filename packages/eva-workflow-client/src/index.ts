@@ -49,7 +49,7 @@ import {
 } from "./observation.js";
 import type { Transport } from "./transport.js";
 import { walkEvidence } from "./trace.js";
-import { jsonData, reviewTime } from "./wire.js";
+import { jsonData, reviewTime, runStatus } from "./wire.js";
 import {
   checkReleaseContract,
   matches,
@@ -58,8 +58,38 @@ import {
 } from "./release-contract.js";
 import type { ReleaseContract } from "./release-contract.js";
 
-export { createSimulationTransport, simulationResponse } from "./simulation.js";
+import { checkEventPage, iterateEventPages, runEventsPath } from "./events.js";
+import type {
+  RunEventOptions,
+  RunEventPage,
+  RunEventPageOptions,
+} from "./events.js";
+import { instrument } from "./instrumentation.js";
+import type {
+  ClientOptions,
+  StudioInstrumentation,
+} from "./instrumentation.js";
+export { createOpenTelemetryInstrumentation } from "./instrumentation.js";
 export type {
+  ClientOptions,
+  StudioInstrumentation,
+  StudioInstrumentationEvent,
+  StudioOperation,
+  StudioTracer,
+} from "./instrumentation.js";
+export type {
+  RunEvent,
+  RunEventOptions,
+  RunEventPage,
+  RunEventPageOptions,
+} from "./events.js";
+export {
+  createSimulationTransport,
+  simulationResponse,
+  simulateEventDelivery,
+} from "./simulation.js";
+export type {
+  EventDeliveryFault,
   SimulationFault,
   SimulationStats,
   SimulationStep,
@@ -168,18 +198,6 @@ function digest(value: unknown) {
   if (!/^[a-f0-9]{64}$/.test(value))
     throw new StudioRequestError("Invalid Studio digest.");
 }
-function runStatus(status: unknown): status is Run["status"] {
-  return (
-    status === "queued" ||
-    status === "recovering" ||
-    status === "running" ||
-    status === "completed" ||
-    status === "blocked" ||
-    status === "awaiting_review" ||
-    status === "rejected"
-  );
-}
-
 function operationRecord(value: unknown): OperationRecord {
   const item = record(value);
   const operation = record(item.operation);
@@ -535,7 +553,13 @@ export class Client {
   private csrf = "";
   private closed = false;
   private updatingSession = false;
-  constructor(private transport: Transport & { close?(): void }) {}
+  private readonly instrumentation?: StudioInstrumentation;
+  constructor(
+    private transport: Transport & { close?(): void },
+    { instrumentation }: ClientOptions = {},
+  ) {
+    this.instrumentation = instrumentation;
+  }
 
   close(): void {
     if (this.closed) return;
@@ -1037,44 +1061,99 @@ export class Client {
     } catch {
       throw invalidRequest("Invalid Studio run inputs.", "inputs");
     }
-    try {
-      const expectedInputs = comparable(inputs);
-      const result = record(
-        await this.call(durable ? "/submissions" : "/runs", "POST", {
-          release_id: releaseId,
-          inputs,
-          idempotency_key: requestKey,
-        }),
-      );
-      identity(result, "release_id", releaseId);
-      const run = runRecord(result);
-      if (comparable(run.inputs) !== expectedInputs)
-        throw new StudioRequestError(
-          "The Studio run response did not match the request inputs.",
-        );
-      return run;
-    } catch (error) {
-      const safe =
-        error instanceof StudioRequestError
-          ? error
-          : new StudioRequestError("Invalid Studio run response.");
-      safe.requestKey = requestKey;
-      throw safe;
-    }
+    return instrument(
+      this.instrumentation,
+      "submit_run",
+      { releaseId },
+      async () => {
+        try {
+          const expectedInputs = comparable(inputs);
+          const result = record(
+            await this.call(durable ? "/submissions" : "/runs", "POST", {
+              release_id: releaseId,
+              inputs,
+              idempotency_key: requestKey,
+            }),
+          );
+          identity(result, "release_id", releaseId);
+          const run = runRecord(result);
+          if (comparable(run.inputs) !== expectedInputs)
+            throw new StudioRequestError(
+              "The Studio run response did not match the request inputs.",
+            );
+          return run;
+        } catch (error) {
+          const safe =
+            error instanceof StudioRequestError
+              ? error
+              : new StudioRequestError("Invalid Studio run response.");
+          safe.requestKey = requestKey;
+          throw safe;
+        }
+      },
+      (run) => ({ runId: run.id, status: run.status }),
+    );
   }
+
   async inspect(runId: string, signal?: AbortSignal): Promise<Run> {
     requestId(runId, /^run_[a-f0-9]{24}$/);
-    return readResponse(async () => {
-      const result = record(
-        await this.call(`/runs/${runId}`, "GET", undefined, signal),
-      );
-      identity(result, "id", runId);
-      return runRecord(result);
-    });
+    return instrument(
+      this.instrumentation,
+      "get_run",
+      { runId },
+      () =>
+        readResponse(async () => {
+          const result = record(
+            await this.call(`/runs/${runId}`, "GET", undefined, signal),
+          );
+          identity(result, "id", runId);
+          return runRecord(result);
+        }),
+      (run) => ({ releaseId: run.release_id, status: run.status }),
+    );
   }
 
   async getRun(runId: string): Promise<Run> {
     return this.inspect(runId);
+  }
+
+  async getRunEvents(
+    runId: string,
+    { cursor, limit = 100, signal }: RunEventOptions = {},
+  ): Promise<RunEventPage> {
+    const path = runEventsPath(runId, cursor, limit);
+    return instrument(
+      this.instrumentation,
+      "get_run_events",
+      { runId },
+      () =>
+        observe(runId, signal, () =>
+          readResponse(async () =>
+            checkEventPage(
+              await this.call(path, "GET", undefined, signal, (body) =>
+                parseReleaseJson(body, 65536),
+              ),
+              runId,
+              limit,
+              cursor,
+            ),
+          ),
+        ),
+      (page) => ({
+        releaseId: page.release_id,
+        status: page.events.at(-1)?.status,
+      }),
+    );
+  }
+
+  eventPages(
+    runId: string,
+    options?: RunEventPageOptions,
+  ): AsyncGenerator<RunEventPage, void, void> {
+    return iterateEventPages(
+      (pageOptions) => this.getRunEvents(runId, pageOptions),
+      options,
+    );
   }
 
   async getEvidence(runId: string, receiptId: string): Promise<Receipt> {
@@ -1109,76 +1188,83 @@ export class Client {
   ): Promise<Receipt> {
     requestId(runId, /^run_[a-f0-9]{24}$/);
     requestId(receiptId, /^rcp_[a-f0-9]{24}$/);
-    return readResponse(async () => {
-      const result = record(
-        await this.call(
-          `/runs/${runId}/evidence/${receiptId}`,
-          "GET",
-          undefined,
-          signal,
-        ),
-        [
-          "id",
-          "run_id",
-          "node_id",
-          "invocation_id",
-          "operation_id",
-          "release_digest",
-          "request_digest",
-          "content_digest",
-          "origin",
-          "payload",
-          "lineage",
-          "captured_at",
-          "integrity",
-        ],
-      );
-      identity(result, "run_id", runId);
-      identity(result, "id", receiptId);
-      record(result.payload);
-      for (const item of Object.values(record(result.lineage))) {
-        const lineage = record(item, [
-          "receipt_id",
-          "source",
-          "field",
-          "path",
-          "value_digest",
-          "origin",
-        ]);
-        if (lineage.receipt_id !== null) {
-          text(lineage.receipt_id);
-          id(lineage.receipt_id, /^rcp_[a-f0-9]{24}$/);
-        }
-        text(lineage.source);
-        text(lineage.field);
-        text(lineage.origin);
-        digest(lineage.value_digest);
-        if (
-          lineage.path !== undefined &&
-          (!Array.isArray(lineage.path) ||
-            lineage.path.some((part) => typeof part !== "string"))
-        )
-          throw new StudioRequestError("Invalid Studio lineage path.");
-      }
-      digest(result.content_digest);
-      digest(result.request_digest);
-      digest(result.release_digest);
-      text(result.operation_id);
-      text(result.node_id);
-      text(result.invocation_id);
-      text(result.origin);
-      text(result.captured_at);
-      if (result.integrity !== "verified")
-        throw new StudioRequestError("Invalid Studio evidence state.");
-      if ((await sha256(result.payload)) !== result.content_digest)
-        throw new StudioRequestError(
-          "Studio evidence digest mismatch.",
-          undefined,
-          undefined,
-          "receipt_digest_mismatch",
-          "read_only",
-        );
-      return result as unknown as Receipt;
-    });
+    return instrument(
+      this.instrumentation,
+      "get_evidence",
+      { runId },
+      () =>
+        readResponse(async () => {
+          const result = record(
+            await this.call(
+              `/runs/${runId}/evidence/${receiptId}`,
+              "GET",
+              undefined,
+              signal,
+            ),
+            [
+              "id",
+              "run_id",
+              "node_id",
+              "invocation_id",
+              "operation_id",
+              "release_digest",
+              "request_digest",
+              "content_digest",
+              "origin",
+              "payload",
+              "lineage",
+              "captured_at",
+              "integrity",
+            ],
+          );
+          identity(result, "run_id", runId);
+          identity(result, "id", receiptId);
+          record(result.payload);
+          for (const item of Object.values(record(result.lineage))) {
+            const lineage = record(item, [
+              "receipt_id",
+              "source",
+              "field",
+              "path",
+              "value_digest",
+              "origin",
+            ]);
+            if (lineage.receipt_id !== null) {
+              text(lineage.receipt_id);
+              id(lineage.receipt_id, /^rcp_[a-f0-9]{24}$/);
+            }
+            text(lineage.source);
+            text(lineage.field);
+            text(lineage.origin);
+            digest(lineage.value_digest);
+            if (
+              lineage.path !== undefined &&
+              (!Array.isArray(lineage.path) ||
+                lineage.path.some((part) => typeof part !== "string"))
+            )
+              throw new StudioRequestError("Invalid Studio lineage path.");
+          }
+          digest(result.content_digest);
+          digest(result.request_digest);
+          digest(result.release_digest);
+          text(result.operation_id);
+          text(result.node_id);
+          text(result.invocation_id);
+          text(result.origin);
+          text(result.captured_at);
+          if (result.integrity !== "verified")
+            throw new StudioRequestError("Invalid Studio evidence state.");
+          if ((await sha256(result.payload)) !== result.content_digest)
+            throw new StudioRequestError(
+              "Studio evidence digest mismatch.",
+              undefined,
+              undefined,
+              "receipt_digest_mismatch",
+              "read_only",
+            );
+          return result as unknown as Receipt;
+        }),
+      (receipt) => ({ stepId: receipt.node_id }),
+    );
   }
 }

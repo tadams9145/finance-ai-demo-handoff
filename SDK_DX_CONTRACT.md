@@ -110,9 +110,9 @@ Operational spans are never evidence receipts.
 
 ### M3 wire details settled at the M2 gate
 
-EventPage has schema_version1, events, next_cursor (always a string), has_more.
+EventPage has schema_version1, run_id, release_id, release_digest, events, next_cursor (always a string), has_more. Every event matches page identity; bound handles check the page release even when empty.
 Event IDs match evt_[a-f0-9]{24}; sequences are positive safe integers and time
-uses the existing strict UTC release timestamp. Types: submitted, worker_started,
+uses the existing strict offset-aware release timestamp. Types: submitted, worker_started,
 recovery_queued, retry_scheduled, review_waiting, review_decided, review_rejected,
 completed, blocked, reconciled. Each page is contiguous and ascending. Cursors
 are unpadded base64url up to128characters, signed with a durable workspace key

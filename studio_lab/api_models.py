@@ -12,6 +12,7 @@ from eva_workflow_sdk.release_contract import (
 )
 from pydantic import Field
 
+from . import __version__
 from .contracts import Issue, Name, Operation, Wire, Workflow
 
 
@@ -21,7 +22,18 @@ class Capabilities(Wire):
     mode: Literal["offline"]
     workflow_schema_versions: list[Literal[1, 2, 3]]
     release_contract_versions: list[Literal[1]]
-    event_envelope_versions: list[int]
+    event_envelope_versions: list[Literal[1]]
+
+
+def runtime_capabilities() -> Capabilities:
+    return Capabilities(
+        schema_version=1,
+        runtime_version=__version__,
+        mode="offline",
+        workflow_schema_versions=[1, 2, 3],
+        release_contract_versions=[1],
+        event_envelope_versions=[1],
+    )
 
 
 class IdentityResponse(Wire):

@@ -63,8 +63,10 @@ const statusCodes: Record<number, readonly string[]> = {
     "step_in_flight",
     "operation_conflict",
   ],
+  410: ["cursor_expired"],
   413: ["request_too_large"],
   422: [
+    "invalid_cursor",
     "invalid_request",
     "reserved_operation",
     "invalid_import",

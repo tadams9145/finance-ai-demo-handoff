@@ -1,4 +1,5 @@
 import { invalidRequest, StudioRequestError } from "./errors.js";
+import { isEventPath } from "./events.js";
 
 export type TransportOptions = {
   method: string;
@@ -80,10 +81,11 @@ export function createLoopbackTransport(
 
   const transport: Transport = async (path, options) => {
     if (closed) throw invalidRequest("The Studio transport is closed.");
-    if (
-      !/^\/api\/[A-Za-z0-9_.\/-]+$/.test(path) ||
-      path.split("/").some((segment) => segment === "." || segment === "..")
-    )
+    const ordinaryPath =
+      typeof path === "string" &&
+      /^\/api\/[A-Za-z0-9_.\/-]+$/.exec(path)?.[0] === path &&
+      !path.split("/").some((segment) => segment === "." || segment === "..");
+    if (!ordinaryPath && !(options.method === "GET" && isEventPath(path)))
       throw invalidRequest("Invalid Studio API path.");
     if (options.signal?.aborted)
       throw invalidRequest("Studio observation stopped.");

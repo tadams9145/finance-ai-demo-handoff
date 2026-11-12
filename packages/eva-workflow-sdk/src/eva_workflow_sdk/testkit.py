@@ -1,11 +1,13 @@
 """Portable review rehearsal declarations for the optional local runtime."""
 
+from collections.abc import Iterator
 from typing import Annotated, Any, Literal
 
 from pydantic import Field, model_validator
 
 from .bundles import WorkflowBundle
 from .contracts import Name, Wire, check_payload, encoded, loads_document
+from .event_models import EventPage, RunEvent
 
 ReviewExercise = Literal[
     "approve",
@@ -64,3 +66,24 @@ class ReviewSuite(Wire):
                     "Stale evidence requires an operation and an earlier evidence limit."
                 )
         return suite
+
+
+class SimulatedEventDisconnect(ConnectionError):
+    """A local delivery fault. The caller retains its last committed cursor."""
+
+
+EventDeliveryFault = Literal["duplicate", "out_of_order", "disconnect"]
+
+
+def simulate_event_delivery(page: EventPage, *, fault: EventDeliveryFault) -> Iterator[RunEvent]:
+    """Deliver synthetic faults from a valid page without transport or checkpoint writes."""
+    events = EventPage.model_validate(page).events
+    if fault == "duplicate" and events:
+        yield from [events[0], events[0].model_copy(), *events[1:]]
+    elif fault == "out_of_order" and len(events) >= 2:
+        yield from [events[1], events[0], *events[2:]]
+    elif fault == "disconnect" and events:
+        yield events[0]
+        raise SimulatedEventDisconnect("Simulated interruption during event delivery.")
+    else:
+        raise ValueError("Choose a delivery fault supported by the supplied event count.")

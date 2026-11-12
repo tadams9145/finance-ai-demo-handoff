@@ -126,3 +126,77 @@ test("unknown intent survives restart and effects are recorded once", async () =
     rmSync(directory, { recursive: true, force: true });
   }
 });
+
+test("event effects and checkpoints commit together", () => {
+  const directory = mkdtempSync(join(tmpdir(), "eva-event-test-"));
+  const store = new Store(join(directory, "worker.sqlite"));
+  try {
+    store.claim(key, inputs);
+    store.accept(key, runId);
+    const original = store.checkpoint("audit", runId);
+    const first = {
+      event_id: "event1",
+      sequence: 1,
+      type: "submitted",
+      status: "queued",
+    };
+    const second = {
+      event_id: "event2",
+      sequence: 2,
+      type: "worker_started",
+      status: "running",
+    };
+    const skipped = {
+      event_id: "event4",
+      sequence: 4,
+      type: "completed",
+      status: "completed",
+    };
+    assert.equal(
+      store.recordEventPage("audit", runId, original, [first], "cursor1"),
+      1,
+    );
+    const checkpoint = store.checkpoint("audit", runId);
+    assert.throws(() =>
+      store.recordEventPage(
+        "audit",
+        runId,
+        checkpoint,
+        [second, skipped],
+        "cursor4",
+      ),
+    );
+    assert.deepEqual(store.checkpoint("audit", runId), checkpoint);
+    assert.equal(
+      store.db.prepare("SELECT COUNT(*) AS count FROM event_effects").get()
+        .count,
+      1,
+    );
+    assert.equal(
+      store.recordEventPage("audit", runId, original, [first], "cursor1"),
+      null,
+    );
+    assert.equal(
+      store.reconcileEvents("audit", runId, checkpoint, "running"),
+      true,
+    );
+    assert.equal(
+      store.recordEventPage(
+        "audit",
+        runId,
+        original,
+        [first, second],
+        "cursor2",
+      ),
+      1,
+    );
+    assert.equal(
+      store.db.prepare("SELECT COUNT(*) AS count FROM event_effects").get()
+        .count,
+      2,
+    );
+  } finally {
+    store.close();
+    rmSync(directory, { recursive: true, force: true });
+  }
+});

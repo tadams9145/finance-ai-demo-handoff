@@ -77,7 +77,7 @@ def test_capabilities_use_current_read_permission_and_match_openapi_example(work
         "mode": "offline",
         "workflow_schema_versions": [1, 2, 3],
         "release_contract_versions": [1],
-        "event_envelope_versions": [],
+        "event_envelope_versions": [1],
     }
     example = app.openapi()["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]
     assert example["example"] == response.json()

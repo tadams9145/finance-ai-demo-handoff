@@ -20,10 +20,12 @@ from eva_workflow_sdk.contracts import (
     fields_map,
     loads_document,
 )
+from eva_workflow_sdk.event_models import EventPage, EventType
 
 from . import reviews
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
+from .run_events import append_event, event_page, workspace_key
 from .validation import check_projection, validate
 
 BUILTIN_OPERATION_IDS = frozenset(op.id for op in operations())
@@ -80,6 +82,7 @@ class Studio:
             "CREATE TABLE IF NOT EXISTS documents (kind TEXT, id TEXT, team TEXT, body TEXT, digest TEXT, PRIMARY KEY(kind,id,team))"
         )
         self.db.commit()
+        self._event_key = workspace_key(self.db)
         for team in ("lab", "other"):
             for subject, permissions in {
                 "author": ["read", "author", "submit"],
@@ -512,7 +515,7 @@ class Studio:
                 }
                 if needs_review:
                     run["_execution"]["max_attempts"] = 6
-                self._event(run, "submitted")
+            self._event(run, "submitted")
             with self.db:
                 for kind, identifier, body in [
                     ("run", run_id, run),
@@ -561,10 +564,15 @@ class Studio:
 
     clock = staticmethod(now)
 
-    @staticmethod
-    def _event(run: dict[str, Any], code: str) -> None:
-        events = run["_execution"]["events"]
-        events.append({"sequence": len(events) + 1, "code": code, "time": now()})
+    def _event(self, run: dict[str, Any], code: EventType) -> None:
+        timestamp = now()
+        prior = None
+        if code != "submitted" and "_event_feed" not in run:
+            prior = self.get("run", run["id"], run["team"])
+        append_event(run, code, timestamp, prior)
+        if run.get("_execution"):
+            events = run["_execution"]["events"]
+            events.append({"sequence": len(events) + 1, "code": code, "time": timestamp})
 
     def _boundary(self, stage: str, run_id: str, node_id: str = "") -> None:
         """Local test seam; no request, workflow or SDK can configure fault injection."""
@@ -703,13 +711,12 @@ class Studio:
             run = self.get("run", run_id, team)
             if run["status"] != "running":
                 return
-            if run.get("_execution"):
-                self._event(run, "blocked")
             run["status"], run["reason"], run["finished_at"] = (
                 "blocked",
                 {"code": code, "message": message},
                 now(),
             )
+            self._event(run, "blocked")
             run["steps"].append(
                 {
                     "sequence": len(run["steps"]) + 1,
@@ -954,8 +961,7 @@ class Studio:
                     "review": "approved" if run.get("_review_id") else "pending",
                 }
                 run["status"], run["next_node"], run["finished_at"] = "completed", None, now()
-                if execution:
-                    self._event(run, "completed")
+                self._event(run, "completed")
             else:
                 run["next_node"] = next(
                     e.target for e in spec.edges if e.source == node_id and e.port == outcome
@@ -1030,6 +1036,11 @@ class Studio:
                 f"Draft for {values['customer_name']}: {values['description']} Confirm the service window with the account team. No external action has been taken."
             )
         return response
+
+    def events(self, team: str, run_id: str, cursor: str | None, limit: int) -> EventPage:
+        with self.lock:
+            run = self.get("run", run_id, team)
+            return event_page(self._event_key, run, team, run_id, cursor, limit)
 
     def view(self, team: str, run_id: str) -> dict[str, Any]:
         with self.lock:

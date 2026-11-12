@@ -11,6 +11,7 @@ const [
     compareReleases,
     parseReleaseContract,
     StudioRequestError,
+    simulationResponse,
     validateReleaseLock,
   },
   { canonicalJson, parseWireJson },
@@ -22,7 +23,58 @@ const [
 ]);
 
 const document = parseWireJson(readFileSync(0, "utf8"));
-if (document.comparisons) {
+if (document.event_cases) {
+  const results = Object.create(null);
+  const contract = await parseReleaseContract(document.contract);
+  for (const {
+    name,
+    mode,
+    cursor,
+    limit,
+    maxPages,
+    replies,
+  } of document.event_cases) {
+    const paths = [];
+    const client = new Client(async (path, options) => {
+      if (options.method !== "GET")
+        throw new Error("The event reader attempted a write.");
+      paths.push(path);
+      const reply = replies[paths.length - 1];
+      return simulationResponse(canonicalJson(reply.body), reply.status);
+    });
+    const options = { cursor: cursor ?? undefined, limit };
+    let pages = [];
+    let accepted = true;
+    let code = null;
+    try {
+      if (mode === "bound") {
+        pages = [
+          await bindWorkflow(client, contract)
+            .reopen(document.run_id)
+            .getEvents(options),
+        ];
+      } else if (mode === "iterate") {
+        const observed = [];
+        for await (const page of client.eventPages(document.run_id, {
+          ...options,
+          maxPages,
+        }))
+          observed.push(page);
+        pages = observed;
+      } else {
+        pages = [await client.getRunEvents(document.run_id, options)];
+      }
+    } catch (error) {
+      if (!(error instanceof StudioRequestError)) throw error;
+      accepted = false;
+      if (replies.some(({ status }) => status !== 200)) code = error.code;
+    } finally {
+      client.close();
+    }
+    results[name] = { accepted, paths, pages, code };
+  }
+  console.log(JSON.stringify(results));
+} else if (document.comparisons) {
   const comparisons = Object.fromEntries(
     await Promise.all(
       document.comparisons.map(async ({ name, before, after }) => [

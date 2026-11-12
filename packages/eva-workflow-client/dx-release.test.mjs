@@ -631,3 +631,28 @@ test("blocked handles can trace the latest receipt or return an empty trace", as
     outcome: "not_sent",
   });
 });
+
+test("release-bound event reads validate pinned identity even on an empty page", async () => {
+  const { wire, digest } = makeRelease();
+  let current = {
+    schema_version: 1,
+    run_id: runId,
+    release_id: rel,
+    release_digest: digest,
+    events: [],
+    next_cursor: "retained_boundary",
+    has_more: false,
+  };
+  const { client, calls } = fixture(() => current);
+  const handle = bindWorkflow(client, wire).reopen(runId);
+  assert.deepEqual(await handle.getEvents(), current);
+  current = { ...current, release_digest: "9".repeat(64) };
+  await assert.rejects(handle.eventPages().next(), { outcome: "read_only" });
+  assert.equal(calls.length, 2);
+  assert.ok(
+    calls.every(
+      (call) =>
+        call.method === "GET" && call.path.endsWith("/events?limit=100"),
+    ),
+  );
+});

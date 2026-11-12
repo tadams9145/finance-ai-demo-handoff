@@ -70,10 +70,12 @@ def live_readiness(
             report["session"] = "read_authorized"
             report["runtime_version"] = capabilities.runtime_version
             report["release_contract_versions"] = capabilities.release_contract_versions
+            report["event_envelope_versions"] = capabilities.event_envelope_versions
             compatible = (
                 capabilities.runtime_version == sdk_version
                 and {1, 2, 3}.issubset(capabilities.workflow_schema_versions)
                 and 1 in capabilities.release_contract_versions
+                and 1 in capabilities.event_envelope_versions
             )
             report["capabilities"] = "compatible" if compatible else "incompatible"
             if release_id is not None and 1 in capabilities.release_contract_versions:

@@ -13,6 +13,9 @@ from .bundles import ConnectorPack, WorkflowBundle
 from .client import Client, Transport, _identifier
 from .contracts import Operation, Workflow
 from .errors import StudioRequestError, StudioWaitTimeout
+from .event_models import EventPage
+from .event_observation import _event_query, _EventPages
+from .instrumentation import Instrumentation
 from .models import Evidence, RunView
 from .observation import EvidenceTrace, _EvidenceWalk, _Observation
 from .release_contract import ReleaseContract
@@ -40,14 +43,20 @@ class AsyncClient:
         self._cleanup: asyncio.Task[None] | None = None
 
     @classmethod
-    async def connect(cls, transport: Transport) -> Self:
+    async def connect(
+        cls, transport: Transport, *, instrumentation: Instrumentation | None = None
+    ) -> Self:
         """Open a session on an injected, caller-owned synchronous transport."""
-        return await cls._open(partial(Client, transport))
+        return await cls._open(partial(Client, transport, instrumentation=instrumentation))
 
     @classmethod
-    async def loopback(cls, base_url: str, *, timeout: float = 5) -> Self:
+    async def loopback(
+        cls, base_url: str, *, timeout: float = 5, instrumentation: Instrumentation | None = None
+    ) -> Self:
         """Open a session on an SDK-owned loopback transport."""
-        return await cls._open(partial(Client.loopback, base_url, timeout=timeout))
+        return await cls._open(
+            partial(Client.loopback, base_url, timeout=timeout, instrumentation=instrumentation)
+        )
 
     @classmethod
     async def _open(cls, factory: Callable[[], Client]) -> Self:
@@ -186,6 +195,32 @@ class AsyncClient:
 
     async def get_run(self, run_id: str) -> RunView:
         return await self._execute(partial(self._client.get_run, run_id))
+
+    async def get_run_events(
+        self, run_id: str, *, cursor: str | None = None, limit: int = 100
+    ) -> EventPage:
+        return await self._execute(
+            partial(self._client.get_run_events, run_id, cursor=cursor, limit=limit)
+        )
+
+    async def event_pages(
+        self,
+        run_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 100,
+        max_pages: int = 10,
+    ) -> AsyncIterator[EventPage]:
+        """Yield bounded pages. Cancellation only stops local reading."""
+        _event_query(cursor, limit)
+        progress = _EventPages(cursor, max_pages)
+        for _ in range(max_pages):
+            page = await self.get_run_events(run_id, cursor=progress.cursor, limit=limit)
+            progress.accept(page)
+            has_more = page.has_more
+            yield page
+            if not has_more:
+                return
 
     async def evidence(self, run_id: str, receipt_id: str) -> dict[str, Any]:
         return await self._execute(partial(self._client.evidence, run_id, receipt_id))

@@ -11,6 +11,7 @@ _TEMPLATES = {
     "python": {
         "worker.py": "worker.py.txt",
         "store.py": "store.py.txt",
+        "events.py": "events.py.txt",
         "test_worker.py": "test_worker.py.txt",
         "requirements.txt": "requirements.txt",
         "BACKEND.md": "BACKEND.md",
@@ -18,6 +19,7 @@ _TEMPLATES = {
     "typescript": {
         "worker.mjs": "worker.mjs",
         "store.mjs": "store.mjs",
+        "events.mjs": "events.mjs",
         "worker.test.mjs": "worker.test.mjs",
         "check-release.mjs": "check-release.mjs",
         "package.json": "package.json",

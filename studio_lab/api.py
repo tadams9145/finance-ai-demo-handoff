@@ -8,10 +8,11 @@ from collections.abc import Awaitable, Callable
 from typing import Annotated, Any, Literal
 
 from eva_workflow_sdk.bundles import ConnectorPack, WorkflowBundle
+from eva_workflow_sdk.event_models import EVENT_CURSOR_PATTERN, EventPage
 from eva_workflow_sdk.models import Evidence, RunView
 from eva_workflow_sdk.release_contract import ReleaseContract, ReleaseRecord
 from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
-from fastapi import Depends, FastAPI, Request
+from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field
@@ -31,6 +32,7 @@ from .api_models import (
     RunSummary,
     SessionResponse,
     ValidationRecord,
+    runtime_capabilities,
 )
 from .contracts import Denied, Operation, RunRequest, Wire, Workflow, json_schema
 from .runtime import Studio
@@ -220,14 +222,7 @@ def create_app(
 
     @app.get("/api/capabilities")
     def capabilities(team: Team) -> Capabilities:
-        return Capabilities(
-            schema_version=1,
-            runtime_version=__version__,
-            mode="offline",
-            workflow_schema_versions=[1, 2, 3],
-            release_contract_versions=[1],
-            event_envelope_versions=[],
-        )
+        return runtime_capabilities()
 
     @app.get("/api/reviews", response_model=list[ReviewRecord], response_model_exclude_unset=True)
     def review_inbox(request: Request, team: Team) -> list[dict[str, Any]]:
@@ -394,6 +389,25 @@ def create_app(
     @app.get("/api/runs/{run_id}", response_model=RunView, response_model_exclude_unset=True)
     def view(run_id: str, team: Team) -> dict[str, Any]:
         return service.view(team, run_id)
+
+    @app.get("/api/runs/{run_id}/events")
+    def run_events(
+        run_id: str,
+        request: Request,
+        team: Team,
+        cursor: Annotated[
+            str | None,
+            Query(
+                description="An opaque next_cursor from this run. Omit to start at retained events.",
+                json_schema_extra={"pattern": EVENT_CURSOR_PATTERN},
+            ),
+        ] = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 100,
+    ) -> EventPage:
+        with service.lock:
+            actor = sessions.lookup(request.cookies.get("studio_session"))["subject"]
+            reviews.authorize(service, team, actor, "read")
+            return service.events(team, run_id, cursor, limit)
 
     @app.get(
         "/api/runs/{run_id}/evidence/{receipt_id}",

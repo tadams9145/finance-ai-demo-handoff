@@ -4,7 +4,7 @@ from typing import Any
 
 from fastapi import FastAPI
 
-from . import __version__
+from .api_models import runtime_capabilities
 from .fixtures import operations, template
 
 _METHODS = {"get", "post", "put", "delete", "patch"}
@@ -13,6 +13,7 @@ _ERRORS = {
     403: "The origin, fixture identity, permission, or CSRF token was denied.",
     404: "The requested record is unavailable in the current workspace.",
     409: "The requested state or retained evidence conflicts with the operation.",
+    410: "The cursor position is before the earliest retained event boundary.",
     413: "The request exceeds the 64 KiB limit.",
     422: "The request could not be accepted under its declared contract.",
     500: "The local service could not complete the request.",
@@ -101,16 +102,37 @@ def _audit_operation(
     responses = operation["responses"]
     has_example = request is not None and request_example is not None
     if path == "/api/capabilities":
+        responses["200"]["content"]["application/json"]["example"] = (
+            runtime_capabilities().model_dump(mode="json")
+        )
+        has_example = True
+    event_feed = path == "/api/runs/{run_id}/events"
+    if event_feed:
+        identity = {
+            "run_id": "run_" + "a" * 24,
+            "release_id": "rel_" + "b" * 24,
+            "release_digest": "c" * 64,
+        }
         responses["200"]["content"]["application/json"]["example"] = {
             "schema_version": 1,
-            "runtime_version": __version__,
-            "mode": "offline",
-            "workflow_schema_versions": [1, 2, 3],
-            "release_contract_versions": [1],
-            "event_envelope_versions": [],
+            **identity,
+            "events": [
+                {
+                    **identity,
+                    "event_id": "evt_" + "d" * 24,
+                    "sequence": 1,
+                    "time": "2026-11-12T00:00:00+00:00",
+                    "type": "submitted",
+                    "status": "queued",
+                }
+            ],
+            "next_cursor": "example-cursor-issued-by-runtime",
+            "has_more": False,
         }
         has_example = True
     statuses = {403, 413, 500}
+    if event_feed:
+        statuses.add(410)
     if path != "/api/session":
         statuses.add(401)
         security: dict[str, list[str]] = {"StudioSession": []}
@@ -131,7 +153,16 @@ def _audit_operation(
             "description": _ERRORS[status],
             "content": {"application/json": {"schema": schema}},
         }
+    if event_feed:
+        responses["410"]["content"]["application/json"]["example"] = {
+            "code": "cursor_expired",
+            "message": "Read the current run, then restart at the retained events.",
+        }
     notes = [_DYNAMIC[path]] if path in _DYNAMIC else []
+    if event_feed:
+        notes.append(
+            "The runtime retains 1000 events per run. Persist next_cursor after processing the full page. On HTTP 410, read the current snapshot and explicitly restart without a cursor."
+        )
     if request is not None:
         notes.append(
             "Legacy strict JSON failures use a detail field; other validation errors use code and message."

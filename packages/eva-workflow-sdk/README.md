@@ -1,4 +1,4 @@
-# EVA Workflow SDK 0.7.0
+# EVA Workflow SDK 0.8.0
 
 Developer preview for synthetic EVA workflows. The Python 3.12 core depends on
 Pydantic. It provides local authoring, validation, type generation, bundle
@@ -204,6 +204,50 @@ operations. The latter runs two different publish branches.
 eva-workflow test workflow.bundle.json --review-cases fault-cases.json
 eva-workflow test branch-workflow.bundle.json
 ```
+
+## Read retained run events
+
+Use `client.get_run_events(run_id, cursor=last_cursor)` to read a page, or
+`client.event_pages(run_id, cursor=last_cursor, max_pages=10)` to read bounded
+pages that are already available. `AsyncClient` offers the same methods.
+A generated run handle exposes `get_events` and `event_pages` with release
+identity checks. Omit the cursor to start with the earliest retained event.
+Each page carries run and release identity, ordered events, and a
+`next_cursor`. An empty page returns the last position.
+
+Store a separate cursor for each consumer and run. In the generated project,
+the transaction records event IDs, applies its local effects, and saves the
+cursor after processing the full page. If processing stops mid-page, read the
+page again from the previous cursor and use saved event IDs to suppress
+duplicate effects. Events are ordered within a run.
+
+HTTP 410 surfaces as `StudioRequestError.code == "cursor_expired"`. Read the
+current run snapshot, explicitly reconcile application state, and restart
+from the earliest retained events with no cursor. Retention can remove
+history. Cursor expiry never submits another run. The local
+`simulate_event_delivery(page, fault=...)` test helper can deliver a duplicate,
+out-of-order events, or a simulated interruption without a connection.
+
+## Enable optional operational tracing
+
+Pass `instrumentation=callback` to `Client`, `Client.loopback`, or the
+`AsyncClient` factories. It receives a frozen `InstrumentationEvent` for
+durable submission, snapshot reads, event reads and evidence reads. The
+metadata is limited to operation, status, bounded duration, and available
+validated run, release and step IDs. Callback failures leave the SDK result
+and request outcome intact.
+
+```python
+from eva_workflow_sdk import Client, create_opentelemetry_instrumentation
+
+# tracer is configured and owned by the application.
+with Client.loopback(origin, instrumentation=create_opentelemetry_instrumentation(tracer)) as studio:
+    page = studio.get_run_events(run_id)
+```
+
+The adapter uses the caller's tracer. The SDK configures no provider or
+exporter and requires no OpenTelemetry dependency. Evidence is available
+through the separate receipt APIs.
 
 ## Compatibility and migration from 0.4.1
 

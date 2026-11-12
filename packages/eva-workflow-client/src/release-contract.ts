@@ -5,7 +5,7 @@ import {
   wireFloat,
 } from "./canonical.js";
 import { StudioRequestError } from "./errors.js";
-import { jsonData, reviewTime } from "./wire.js";
+import { isWireTimestamp, jsonData } from "./wire.js";
 import type {
   Binding,
   FieldSpec,
@@ -40,8 +40,7 @@ export type ReleaseManifest = {
 export const releaseIdPattern = /^rel_[a-f0-9]{24}$/;
 const namePattern = /^[a-z][a-z0-9_.-]{0,63}$/;
 const outputPattern = /^[a-z][a-z0-9_]{0,63}$/;
-const timestampPattern =
-  /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])$/;
+/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])$/;
 const maxReleaseBytes = 5 * 1024 * 1024;
 const encoder = new TextEncoder();
 type Data = Record<string, unknown>;
@@ -117,10 +116,12 @@ function scalar(value: unknown): boolean {
 }
 
 // JSON.parse preserves number tokens through its reviver but cannot detect duplicate keys.
-export function parseReleaseJson(source: string): unknown {
+export function parseReleaseJson(
+  source: string,
+  maxBytes = maxReleaseBytes,
+): unknown {
   requireValid(
-    typeof source === "string" &&
-      encoder.encode(source).length <= maxReleaseBytes,
+    typeof source === "string" && encoder.encode(source).length <= maxBytes,
   );
   const token =
     /"(?:[^"\\\u0000-\u001f]|\\(?:["\\/bfnrt]|u[0-9a-fA-F]{4}))*"|[-+0-9.eE]+|true|false|null|[{}\[\],:]|[ \t\r\n]+/y;
@@ -715,8 +716,7 @@ export function prepareReleaseContract(value: unknown): {
           1,
           Number.MAX_SAFE_INTEGER,
         ) &&
-        matches(release.created_at, timestampPattern) &&
-        reviewTime(release.created_at) !== undefined,
+        isWireTimestamp(release.created_at),
     );
     const material = object(release.material, "spec operations team");
     requireValid(boundedText(material.team, 128, 1));

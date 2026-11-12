@@ -1,4 +1,4 @@
-# @eva/workflow-client 0.7.0
+# @eva/workflow-client 0.8.0
 
 Dependency-free TypeScript client for the synthetic EVA Studio API. The Node
 package supports Node 22 and later. Install
@@ -103,6 +103,34 @@ an `after_dispatch_timeout` or `malformed_acknowledgement` hides the response.
 and bounded refusal paths. Use `simulationResponse(rawJson, status)` for
 fixture replies and `simulation.assertComplete()` to verify the expected
 calls were consumed. The script runs entirely in memory.
+
+## Resume the run event feed
+
+Call `client.getRunEvents(runId, { cursor, limit })` for a metadata-only page,
+or `client.eventPages(runId, { cursor, limit, maxPages })` to read consecutive
+pages within a finite bound. A generated workflow handle exposes the same
+reads as `getEvents(options)` and `eventPages(options)`, with its pinned
+release checked on each page. Pass an `AbortSignal` to stop the read locally.
+
+Persist `next_cursor` with the effects of processing the entire page. Use
+stable event IDs to deduplicate effects when a page is replayed. An empty page
+returns the current boundary. Stop when `has_more` is false and save the cursor
+for the next read. A `cursor_expired` response carries HTTP 410. Read the
+current run snapshot and explicitly restart from the earliest retained events
+by omitting the cursor.
+
+Use `simulateEventDelivery(page, { fault })` in tests to duplicate the first
+event, reorder the first two, or interrupt delivery after the first event.
+The available faults are `duplicate`, `out_of_order`, and `disconnect`.
+
+## Add optional operational tracing
+
+Pass `{ instrumentation: callback }` as the second argument to `new Client`.
+The callback receives the operation, status, bounded duration, and applicable
+run, release, or step IDs. A thrown exception or rejected promise leaves the
+original SDK operation unchanged. To use your own OpenTelemetry tracer, pass
+`{ instrumentation: createOpenTelemetryInstrumentation(tracer) }`. The
+adapter records operational spans separately from Studio's evidence receipts.
 
 ## Review and observe runs
 

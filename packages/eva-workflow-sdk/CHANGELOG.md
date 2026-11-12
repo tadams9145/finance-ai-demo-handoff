@@ -1,5 +1,15 @@
 # Changelog
 
+## 0.8.0 · Retained run events and optional tracing
+
+- Read strict event pages from synchronous, asynchronous, and release-bound
+  clients. Bounded iterators detect gaps and repeated IDs. Cursor expiry
+  requires an explicit snapshot and restart from retained history.
+- Simulate duplicate, reordered, and interrupted delivery without a connection.
+- Opt into metadata-only operational instrumentation or use the adapter with an
+  application-owned OpenTelemetry tracer. Callback failures preserve business
+  outcomes and execution evidence.
+
 ## 0.7.0 · Compatibility checks and offline rehearsal
 
 - Compare immutable release contracts with directional wire checks and separate

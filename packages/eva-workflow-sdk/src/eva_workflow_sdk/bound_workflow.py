@@ -1,5 +1,6 @@
 """Release-specific runtime shared by the generated Python modules."""
 
+from collections.abc import Iterator
 from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal, cast
@@ -8,6 +9,7 @@ from .client import Client, _identifier
 from .codegen import _published_fields
 from .contracts import FieldSpec, check_payload, check_value, digest
 from .errors import StudioRequestError
+from .event_models import EventPage
 from .models import RunView
 from .observation import EvidenceTrace
 from .release_contract import ReleaseContract
@@ -185,6 +187,26 @@ class RunHandle[Output]:
                 fields = cast(Output, run.result.fields) if run.result is not None else None
                 return RunOutcome(run.status, run, fields, approved)
         raise StudioRequestError("Studio observation ended without a settled run.")
+
+    def _check_event_release(self, page: EventPage) -> EventPage:
+        release = self._workflow._contract.release
+        if page.release_id != release.id or page.release_digest != release.digest:
+            raise StudioRequestError("The event page did not match the pinned release.")
+        return page
+
+    def get_events(self, *, cursor: str | None = None, limit: int = 100) -> EventPage:
+        """Read one retained event page and verify its pinned release."""
+        return self._check_event_release(
+            self._workflow._client.get_run_events(self.id, cursor=cursor, limit=limit)
+        )
+
+    def event_pages(
+        self, *, cursor: str | None = None, limit: int = 100, max_pages: int = 10
+    ) -> Iterator[EventPage]:
+        for page in self._workflow._client.event_pages(
+            self.id, cursor=cursor, limit=limit, max_pages=max_pages
+        ):
+            yield self._check_event_release(page)
 
     def trace(
         self, receipt_id: str | None = None, *, max_depth: int = 8, max_receipts: int = 64

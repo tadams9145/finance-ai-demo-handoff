@@ -74,4 +74,90 @@ export class Store {
         .run(runId, JSON.stringify(sorted(fields))).changes === 1
     );
   }
+
+  checkpoint(consumer, runId) {
+    const row = this.db
+      .prepare(
+        "SELECT cursor, sequence FROM event_checkpoints WHERE consumer = ? AND run_id = ?",
+      )
+      .get(consumer, runId);
+    return [row?.cursor ?? null, row?.sequence ?? null];
+  }
+
+  recordEventPage(consumer, runId, previous, events, nextCursor) {
+    this.db.exec("BEGIN IMMEDIATE");
+    try {
+      const [cursor, savedSequence] = this.checkpoint(consumer, runId);
+      if (cursor !== previous[0] || savedSequence !== previous[1]) {
+        this.db.exec("ROLLBACK");
+        return null;
+      }
+      let count = 0;
+      let sequence = savedSequence;
+      let lastInPage = null;
+      const find = this.db.prepare(
+        "SELECT sequence, event_type, status FROM event_effects WHERE consumer = ? AND run_id = ? AND event_id = ?",
+      );
+      const insert = this.db.prepare(
+        "INSERT INTO event_effects VALUES (?, ?, ?, ?, ?, ?)",
+      );
+      for (const event of events) {
+        if (lastInPage !== null && event.sequence !== lastInPage + 1) {
+          throw new Error("The event page is not contiguous.");
+        }
+        lastInPage = event.sequence;
+        const prior = find.get(consumer, runId, event.event_id);
+        if (prior) {
+          if (
+            prior.sequence !== event.sequence ||
+            prior.event_type !== event.type ||
+            prior.status !== event.status
+          ) {
+            throw new Error("The event ID disagrees with the saved event.");
+          }
+        } else {
+          if (sequence !== null && event.sequence <= sequence) {
+            throw new Error("A stale event disagrees with the saved sequence.");
+          }
+          insert.run(
+            consumer,
+            runId,
+            event.event_id,
+            event.sequence,
+            event.type,
+            event.status,
+          );
+          count += 1;
+        }
+        if (sequence === null || event.sequence > sequence) {
+          if (sequence !== null && event.sequence !== sequence + 1) {
+            throw new Error("The event stream has a gap.");
+          }
+          sequence = event.sequence;
+        }
+      }
+      if (cursor === null || sequence !== savedSequence) {
+        this.db
+          .prepare(
+            "INSERT INTO event_checkpoints (consumer, run_id, cursor, sequence) VALUES (?, ?, ?, ?) ON CONFLICT (consumer, run_id) DO UPDATE SET cursor = excluded.cursor, sequence = excluded.sequence",
+          )
+          .run(consumer, runId, nextCursor, sequence);
+      }
+      this.db.exec("COMMIT");
+      return count;
+    } catch (error) {
+      this.db.exec("ROLLBACK");
+      throw error;
+    }
+  }
+
+  reconcileEvents(consumer, runId, previous, status) {
+    return (
+      this.db
+        .prepare(
+          "UPDATE event_checkpoints SET cursor = NULL, sequence = NULL, reconciled_status = ? WHERE consumer = ? AND run_id = ? AND cursor = ? AND sequence IS ?",
+        )
+        .run(status, consumer, runId, ...previous).changes === 1
+    );
+  }
 }

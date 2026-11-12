@@ -1,6 +1,12 @@
 import { canonicalJson } from "./canonical.js";
 import { invalidRequest, StudioRequestError } from "./errors.js";
 import type { Client } from "./index.js";
+import { iterateEventPages } from "./events.js";
+import type {
+  RunEventOptions,
+  RunEventPage,
+  RunEventPageOptions,
+} from "./events.js";
 import {
   observe,
   settled,
@@ -55,6 +61,10 @@ export type WorkflowRunHandle<Outputs> = {
   readonly id: string;
   inspect(signal?: AbortSignal): Promise<Run>;
   observe(options?: WatchRunOptions): Promise<WorkflowOutcome<Outputs>>;
+  getEvents(options?: RunEventOptions): Promise<RunEventPage>;
+  eventPages(
+    options?: RunEventPageOptions,
+  ): AsyncGenerator<RunEventPage, void, void>;
   trace(options?: WorkflowTraceOptions): Promise<EvidenceTrace>;
 };
 
@@ -204,9 +214,24 @@ export function bindWorkflow<
       await verify();
       return verifyRun(await client.inspect(runId, signal), runId, signal);
     }
+    async function getEvents(options?: RunEventOptions): Promise<RunEventPage> {
+      await verify();
+      const page = await client.getRunEvents(runId, options);
+      if (
+        page.release_id !== release.id ||
+        page.release_digest !== release.digest
+      )
+        throw invalidRelease(
+          "The Studio events did not match the pinned release.",
+        );
+      return page;
+    }
     return Object.freeze({
       id: runId,
       inspect,
+      getEvents,
+      eventPages: (options?: RunEventPageOptions) =>
+        iterateEventPages(getEvents, options),
       async observe(
         options?: WatchRunOptions,
       ): Promise<WorkflowOutcome<Outputs>> {

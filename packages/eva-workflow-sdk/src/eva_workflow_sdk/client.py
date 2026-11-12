@@ -12,6 +12,9 @@ from uuid import uuid4
 from .bundles import ConnectorPack, WorkflowBundle
 from .contracts import Operation, Wire, Workflow, comparison_key, safe_field
 from .errors import StudioRequestError, StudioWaitTimeout, _diagnostic
+from .event_models import EventPage
+from .event_observation import _check_event_page, _event_query, _EventPages
+from .instrumentation import Instrumentation, _measure, _TraceFields
 from .models import Evidence, RunView
 from .observation import EvidenceTrace, _EvidenceWalk, _Observation
 from .release_contract import ReleaseContract
@@ -125,9 +128,17 @@ def _request_inputs_key(inputs: dict[str, Any]) -> str:
     )
 
 
+def _run_trace(run: RunView) -> _TraceFields:
+    fields: _TraceFields = {"run_id": run.id, "release_id": run.release_id, "status": run.status}
+    if run.steps:
+        fields["step_id"] = run.steps[-1].node_id
+    return fields
+
+
 class Client:
-    def __init__(self, transport: Transport):
+    def __init__(self, transport: Transport, *, instrumentation: Instrumentation | None = None):
         self.transport = transport
+        self._instrumentation = instrumentation
         self._owned_transport: LoopbackTransport | None = None
         self._closed = False
         self.csrf = self._object("GET", "/api/session", {"csrf": str})["csrf"]
@@ -135,10 +146,16 @@ class Client:
             raise StudioRequestError("Invalid Studio session response.")
 
     @classmethod
-    def loopback(cls, base_url: str, *, timeout: float = 5) -> Self:
+    def loopback(
+        cls, base_url: str, *, timeout: float = 5, instrumentation: Instrumentation | None = None
+    ) -> Self:
         transport = LoopbackTransport(base_url, timeout=timeout)
         try:
-            client = cls(transport)
+            client = (
+                cls(transport)
+                if instrumentation is None
+                else cls(transport, instrumentation=instrumentation)
+            )
         except BaseException:
             transport.close()
             raise
@@ -397,15 +414,77 @@ class Client:
         return self._start_run(release_id, inputs, key)[1]
 
     def get_run(self, run_id: str) -> RunView:
-        return self._inspect(run_id)[1]
+        run_id = _identifier(run_id, r"run_[a-f0-9]{24}")
+        return _measure(
+            self._instrumentation,
+            "get_run",
+            lambda: self._inspect(run_id)[1],
+            {"run_id": run_id},
+            _run_trace,
+        )
 
     def get_evidence(self, run_id: str, receipt_id: str) -> Evidence:
-        return self._evidence(run_id, receipt_id)[1]
+        run_id = _identifier(run_id, r"run_[a-f0-9]{24}")
+        return _measure(
+            self._instrumentation,
+            "get_evidence",
+            lambda: self._evidence(run_id, receipt_id)[1],
+            {"run_id": run_id},
+            lambda evidence: {"step_id": evidence.node_id},
+        )
 
     def submit_run(self, release_id: str, inputs: dict[str, Any], key: str) -> RunView:
         """Accept durably and return without waiting for execution. Explicit replay key required."""
         _identifier(key, r"[A-Za-z0-9_-]{8,80}")
-        return self._start_run(release_id, inputs, key, durable=True)[1]
+        release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
+        return _measure(
+            self._instrumentation,
+            "submit_run",
+            lambda: self._start_run(release_id, inputs, key, durable=True)[1],
+            {"release_id": release_id},
+            _run_trace,
+        )
+
+    def get_run_events(
+        self, run_id: str, *, cursor: str | None = None, limit: int = 100
+    ) -> EventPage:
+        """Read one page of retained events without checkpointing or polling."""
+        run_id = _identifier(run_id, r"run_[a-f0-9]{24}")
+        query = _event_query(cursor, limit)
+        return _measure(
+            self._instrumentation,
+            "get_run_events",
+            lambda: self._read_events(run_id, cursor, limit, query),
+            {"run_id": run_id},
+            lambda page: {
+                "release_id": page.release_id,
+                "status": page.events[-1].status if page.events else "ok",
+            },
+        )
+
+    def _read_events(self, run_id: str, cursor: str | None, limit: int, query: str) -> EventPage:
+        page = _read_model(EventPage, self._call("GET", f"/api/runs/{run_id}/events?{query}"))
+        _check_event_page(page, run_id, cursor, limit)
+        return page
+
+    def event_pages(
+        self,
+        run_id: str,
+        *,
+        cursor: str | None = None,
+        limit: int = 100,
+        max_pages: int = 10,
+    ) -> Iterator[EventPage]:
+        """Yield bounded, contiguous pages. The application decides when to save a cursor."""
+        _event_query(cursor, limit)
+        progress = _EventPages(cursor, max_pages)
+        for _ in range(max_pages):
+            page = self.get_run_events(run_id, cursor=progress.cursor, limit=limit)
+            progress.accept(page)
+            has_more = page.has_more
+            yield page
+            if not has_more:
+                return
 
     def watch_run(
         self,

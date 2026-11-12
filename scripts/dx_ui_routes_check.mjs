@@ -221,6 +221,50 @@ try {
     "Retained draft text",
   );
 
+  async function remainsFocused(control) {
+    return control.evaluate(async (element) => {
+      await new Promise((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(resolve)),
+      );
+      return document.activeElement === element;
+    });
+  }
+
+  const historyFocusPage = await context.newPage();
+  await historyFocusPage.goto(`${origin}/#/reviews/${reviewId}`);
+  const historyLink = historyFocusPage.getByRole("button", {
+    name: "Open run history",
+  });
+  await historyLink.waitFor();
+  // Hold the direct record read until Back leaves its history route.
+  let completeRunRead;
+  const blockedRunRead = new Promise((resolve) => {
+    completeRunRead = resolve;
+  });
+  await historyFocusPage.route(`${origin}/api/runs/${runId}`, async (route) => {
+    await blockedRunRead;
+    await route.abort("timedout").catch(() => {});
+  });
+  try {
+    await historyLink.click();
+    await historyFocusPage.getByText("Opening run…").waitFor();
+    await historyFocusPage.goBack();
+    await historyLink.waitFor();
+  } finally {
+    completeRunRead();
+  }
+  const historyRail = historyFocusPage.getByRole("button", {
+    name: "Run history",
+    exact: true,
+  });
+  await historyRail.focus();
+  await historyRail.press("Enter");
+  await historyFocusPage
+    .getByRole("heading", { name: "Run history", exact: true })
+    .waitFor();
+  assert.ok(await remainsFocused(historyRail));
+  await historyFocusPage.close();
+
   const direct = await context.newPage();
   await direct.goto(`${origin}/#/runs/${runId}?step=${step.node_id}`);
   await direct.getByRole("heading", { name: receipt.operation_id }).waitFor();
@@ -410,6 +454,53 @@ try {
   assert.ok(await search.evaluate((input) => document.activeElement === input));
   assert.equal(docsLoads, 2);
   assert.equal(submissions.length, 2);
+
+  const retryFocusPage = await context.newPage();
+  let pendingRetry;
+  const blockedRetry = new Promise((resolve) => {
+    pendingRetry = resolve;
+  });
+  const docsAsset = `${origin}/api-docs/openapi.json`;
+  let retryReads = 0;
+  await retryFocusPage.route(docsAsset, async (route) => {
+    retryReads++;
+    if (retryReads === 1) return route.fulfill({ status: 503 });
+    if (retryReads === 2) await blockedRetry;
+    return route
+      .fulfill({ contentType: "application/json", body: openApi })
+      .catch(() => {});
+  });
+  const apiRail = retryFocusPage.getByRole("button", {
+    name: "API & SDK",
+    exact: true,
+  });
+  try {
+    await retryFocusPage.goto(`${origin}/#/api`);
+    await retryFocusPage
+      .getByText("Browse and search API endpoints", { exact: true })
+      .click();
+    const retry = retryFocusPage.getByRole("button", {
+      name: "Retry reference",
+    });
+    await retry.waitFor();
+    const retryStarted = retryFocusPage.waitForRequest(docsAsset);
+    await retry.click();
+    await retryStarted;
+    await retryFocusPage.getByText("Loading API reference…").waitFor();
+    await retryFocusPage
+      .getByRole("button", { name: "Builder", exact: true })
+      .click();
+    await apiRail.focus();
+    await apiRail.press("Enter");
+    await retryFocusPage
+      .getByRole("searchbox", { name: "Search API endpoints" })
+      .waitFor();
+    assert.ok(await remainsFocused(apiRail));
+  } finally {
+    pendingRetry();
+  }
+  await retryFocusPage.close();
+
   console.log(
     "PASS Studio API reference retries its local source, filters schemas, preserves query and fits 390px",
   );

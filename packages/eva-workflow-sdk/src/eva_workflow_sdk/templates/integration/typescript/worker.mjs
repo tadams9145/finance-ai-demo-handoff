@@ -8,12 +8,20 @@ import {
   StudioWaitTimeout,
   createLoopbackTransport,
 } from "@eva/workflow-client";
+import { readEvents } from "./events.mjs";
 import { Store } from "./store.mjs";
 import { bind } from "./workflow.ts";
 
 const requiresReview = false;
 
-export async function execute(workflow, store, action, key, inputs) {
+export async function execute(
+  workflow,
+  store,
+  action,
+  key,
+  inputs,
+  { consumer = "", limit = 25 } = {},
+) {
   if (key.trim() !== key || !/^[A-Za-z0-9_-]{8,80}$/.test(key)) {
     throw new Error(
       "Use an application request key of 8 to 80 letters, digits, underscores or hyphens.",
@@ -47,6 +55,9 @@ export async function execute(workflow, store, action, key, inputs) {
 
   if (runId === null) return { state: "unknown", request_key: key };
   const handle = workflow.reopen(runId);
+  if (action === "events" || action === "reconcile-events") {
+    return readEvents(handle, store, action, consumer, limit);
+  }
   let outcome;
   try {
     outcome = await handle.observe({ timeoutMs: 10_000 });
@@ -84,7 +95,10 @@ async function readStdinCode() {
 
 export async function main(
   args = process.argv.slice(2),
-  { readCode = readStdinCode, openTransport = createLoopbackTransport } = {},
+  {
+    readCode = readStdinCode,
+    openClient = (origin) => new Client(createLoopbackTransport(origin)),
+  } = {},
 ) {
   const { values, positionals } = parseArgs({
     args,
@@ -93,6 +107,8 @@ export async function main(
       database: { type: "string" },
       key: { type: "string" },
       input: { type: "string" },
+      consumer: { type: "string" },
+      limit: { type: "string" },
       help: { type: "boolean" },
     },
     allowPositionals: true,
@@ -100,17 +116,22 @@ export async function main(
   const [action] = positionals;
   if (values.help) {
     console.log(
-      "node worker.mjs --origin LOOPBACK --database FILE submit|inspect|replay|consume --key KEY [--input FILE]",
+      "node worker.mjs --origin LOOPBACK --database FILE submit|inspect|replay|consume|events|reconcile-events --key KEY [--input FILE] [--consumer NAME] [--limit 1..100]",
     );
     return;
   }
+  const eventAction = action === "events" || action === "reconcile-events";
   if (
     positionals.length !== 1 ||
-    !["submit", "inspect", "replay", "consume"].includes(action) ||
+    (!eventAction &&
+      !["submit", "inspect", "replay", "consume"].includes(action)) ||
     !values.origin ||
     !values.database ||
     !values.key ||
-    (action === "submit") !== Boolean(values.input)
+    (action === "submit") !== Boolean(values.input) ||
+    eventAction !== Boolean(values.consumer) ||
+    (values.limit !== undefined &&
+      (action !== "events" || !/^(?:[1-9][0-9]?|100)$/.test(values.limit)))
   ) {
     throw new Error("Use --help for the worker arguments.");
   }
@@ -120,13 +141,16 @@ export async function main(
   const inputs = values.input
     ? JSON.parse(readFileSync(values.input, "utf8"))
     : undefined;
-  const client = new Client(openTransport(values.origin));
+  const client = openClient(values.origin);
   try {
     await client.connect();
     await client.signInFixture(code);
     const store = new Store(values.database);
     try {
-      return await execute(bind(client), store, action, values.key, inputs);
+      return await execute(bind(client), store, action, values.key, inputs, {
+        consumer: values.consumer,
+        limit: values.limit === undefined ? 25 : Number(values.limit),
+      });
     } finally {
       store.close();
     }

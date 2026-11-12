@@ -14,9 +14,12 @@ from typing import Any, Self
 from urllib.parse import urlsplit
 
 from .errors import StudioRequestError
+from .event_models import EVENT_CURSOR_PATTERN
 
 _MAX_RESPONSE = 8 * 1024 * 1024
 _SESSION_PATHS = {"/api/session", "/api/session/identity"}
+_EVENT_PATH = r"/api/runs/run_[a-f0-9]{24}/events"
+_EVENT_QUERY = rf"limit=(?:[1-9][0-9]?|100)(?:&cursor={EVENT_CURSOR_PATTERN[1:-1]})?"
 
 
 @dataclass(frozen=True)
@@ -133,11 +136,20 @@ class LoopbackTransport:
         headers: dict[str, str],
         follow_redirects: bool = False,
     ) -> _Response:
+        path, marker, query = url.partition("?")
         if (
             follow_redirects
             or method not in {"GET", "POST", "PUT"}
-            or re.fullmatch(r"/api/[a-zA-Z0-9_./-]+", url) is None
-            or any(part in {"", ".", ".."} for part in url[1:].split("/"))
+            or re.fullmatch(r"/api/[a-zA-Z0-9_./-]+", path) is None
+            or any(part in {"", ".", ".."} for part in path[1:].split("/"))
+            or (
+                marker
+                and (
+                    method != "GET"
+                    or re.fullmatch(_EVENT_PATH, path) is None
+                    or re.fullmatch(_EVENT_QUERY, query) is None
+                )
+            )
         ):
             raise ValueError("Use a local Studio API path without redirects.")
         timeout = self._timeout

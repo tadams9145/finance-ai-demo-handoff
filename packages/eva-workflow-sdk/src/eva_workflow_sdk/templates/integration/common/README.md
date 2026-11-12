@@ -37,3 +37,19 @@ effect is a local SQLite insert keyed by run ID. Repeated or concurrent
 consumption leaves one row. EVA deduplicates submission. For external writes
 or notifications, use a durable application effect key and a destination
 that supports idempotency or transactional delivery.
+
+## Read run events
+
+Use `events --key KEY --consumer NAME [--limit 1..100]` to record one page of
+safe event metadata. Keep a stable consumer name for each independent job.
+Run again while `has_more` is true. The event effects and cursor share one
+SQLite transaction, so a rejected or interrupted page can be read again.
+The cursor and event IDs are scoped to the accepted run. Event processing
+never submits work or writes the separate result effect.
+
+If a read returns `cursor_expired`, run `reconcile-events --key KEY --consumer
+NAME` explicitly. It verifies the expiry, reads the current run snapshot and
+records its status while resetting that consumer's cursor. Review the snapshot
+status and then run `events` again to read the retained boundary. Prior event
+effects stay in the store. A reported gap or `checkpoint_changed` calls for a
+fresh read from the saved checkpoint.

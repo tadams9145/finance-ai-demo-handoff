@@ -1,4 +1,4 @@
-# EVA workflow developer runtime 0.7.0
+# EVA workflow developer runtime 0.8.0
 
 Optional synthetic runtime for `eva-workflow test` and `eva-workflow dev`.
 The wheel includes Studio and its locally built UI. The lightweight
@@ -17,7 +17,7 @@ codes into source control. Approvals remain explicit and independently authorize
 All connector operations use synthetic fixtures. This does not provide production
 authentication, live cloud integrations, distributed workers or Windows support.
 The qualified environment is Python 3.12 on macOS. No network is used by the test
-command; dev serves only the explicit loopback port. Tracing is disabled.
+command; dev serves only the explicit loopback port. Remote tracing export is disabled; SDK instrumentation is opt-in.
 
 Maintainers build this distribution from the repository's `studio_lab` sources and
 an isolated UI build with `scripts/build_sdk.py`. The staged source distribution
@@ -38,3 +38,15 @@ Maintainers first build into a new UI directory, generate its `api-docs` with
 `scripts/build_api_docs.py --output UI_DIRECTORY/api-docs`, and then package it.
 Packaging rejects documentation drift. Doctor live checks are explicitly opted
 into and read-only; they never start this runtime or discover identity codes.
+
+Version 0.8 persists metadata-only run events in the same transaction as their
+execution/review transitions. Each run retains the latest 1000 events with stable
+IDs, per-run sequence and an opaque workspace/run-scoped resume cursor. Cursor
+expiry is explicit (HTTP410); clients must read the snapshot and deliberately
+restart at retained events. Historical runs expose a marked reconciled snapshot,
+not invented history. Event reads require the same server-owned read permission
+and team scope as run inspection. No webhook sender or distributed worker exists.
+
+The optional SDK OpenTelemetry adapter accepts a caller-owned tracer. It does not
+import or configure an exporter/provider, capture payloads or create evidence
+receipts. Callback failures do not repeat or approve execution.

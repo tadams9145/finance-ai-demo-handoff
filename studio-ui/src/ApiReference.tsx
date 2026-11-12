@@ -104,7 +104,11 @@ export function ApiReference({ active }: { active: boolean }) {
     };
   }, [active, open, operations, attempt]);
   useEffect(() => {
-    if (!active || !open || !retryFocus.current) return;
+    if (!active || !open) {
+      retryFocus.current = false;
+      return;
+    }
+    if (!retryFocus.current) return;
     const target = operations
       ? searchRef.current
       : failure

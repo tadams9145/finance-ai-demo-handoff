@@ -1,4 +1,5 @@
 import { invalidRequest } from "./errors.js";
+import type { RunEvent, RunEventPage } from "./events.js";
 import type {
   Transport,
   TransportOptions,
@@ -109,4 +110,32 @@ export function createSimulationTransport(
         );
     },
   });
+}
+
+export type EventDeliveryFault = "duplicate" | "out_of_order" | "disconnect";
+
+/** Deliver metadata locally with a controlled fault for consumer tests. */
+export function* simulateEventDelivery(
+  page: RunEventPage,
+  { fault }: { fault: EventDeliveryFault },
+): Generator<RunEvent, void, void> {
+  const events = page.events;
+  switch (fault) {
+    case "duplicate":
+      if (events[0]) yield events[0];
+      yield* events;
+      return;
+    case "out_of_order":
+      if (events.length < 2)
+        throw new Error("Two events are required to reorder delivery.");
+      yield events[1];
+      yield events[0];
+      yield* events.slice(2);
+      return;
+    case "disconnect":
+      if (events[0]) yield events[0];
+      throw new Error("The simulated event delivery disconnected.");
+    default:
+      throw new Error("Unknown simulated event delivery fault.");
+  }
 }

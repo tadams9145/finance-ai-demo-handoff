@@ -19,10 +19,32 @@
 
 ## Milestone state
 
-M0: baseline 304 Python tests and 31 TypeScript tests passed; contract reviewed with implementation owners. Release envelope bound settled at 5 MiB to support existing published workflows without weakening ordinary request limits.
-M1: implementation complete, final qualification in progress. 328 Python tests; 39 TS before parity; strict typing/lint/build and exact generated installed ASGI worker rehearsals pass. Native mocked UI: explicit replay, retained intent, direct inspector; zero overflow and axe violations at1440/1024/390 (1manual rule). Live HTTP, full automated browser, pixel screenshots and human usability remain blocked/unmeasured. Final packages in provenance/developer-experience/m1/packages-final.
-M2: implemented and final package verification running. 342Python/43TS, strict42moduletyping/lint/build/docs pass. Comparison parity17releasepairs+9locks. Installed legacy offline isolation and5review scenarios pass. Expanded consumer fixture failed due noncanonical newlyadded fields; harness normalized/validated fixture beforehash; final-r2 PASSED bothlanguages14scenarios plusbranches+CI. .7 packages-final sourcehashes match.
-M3: starting after M2 installedgate; runtime eventwire and wholepagecheckpoint semantics settled in sharedcontract.
+- M0 committed as 506b92b. Baseline: 304 Python and 31 TypeScript tests passed.
+  Shared release envelopes use a 5 MiB bound; ordinary request limits are unchanged.
+- M1 committed as 34820b5 and 376b1a6 (SDK 0.6.0). Release-bound clients,
+  complete durable projects, inspector, routing and workbench implemented.
+  328 Python / 39 TypeScript tests and installed ASGI projects passed.
+  Native mocked workbench checks reported zero overflow and targeted axe violations
+  at 1440/1024/390 pixels, with one manual-review rule. Full browser qualification
+  remains incomplete. Artifacts: m1/packages-final.
+- M2 committed as 94955d7 (SDK 0.7.0). Compatibility, locks, simulation, doctor
+  and offline reference implemented. 342 Python / 43 TypeScript tests passed;
+  parity covers 17 release pairs and nine locks. Installed CLI failure scenarios,
+  branches and CI checks passed after correcting candidate-fixture normalization.
+  Artifacts: m2/packages-final.
+- M3 implemented (SDK 0.8.0). Final source: 373 Python / 52 TypeScript tests,
+  strict typing for 46 source files, lint/format/build and docs drift pass.
+  Event parity: 58 cases, zero disagreement. Both final installed projects passed
+  14 worker scenarios and eight event/privacy scenarios, two branches and CI.
+  Core isolation and all five original review scenarios pass offline. Guarded
+  real process-crash recovery and approval demos also pass. Final artifacts:
+  m3/packages-final and m3/ui-final. All recorded package source hashes match.
 
-Each milestone will record test/build/package evidence and commit; incomplete
-browser qualification remains explicitly separate from implementation completion.
+GPT-6 Astra high independent review found no additional must-fix source defects.
+The lead-owned P2 doctor capability gap was independently reproduced and fixed;
+focused final artifact re-review passed and closed the finding. No confirmed engineering finding remains open. M3 is ready for its authorized local delivery commit.
+
+Live HTTP/new-listener checks remain blocked by EPERM. Full automated browser,
+current visual pixels and new focus-regression browser paths remain incomplete.
+Human first-time-developer usability/timing is unmeasured. These are qualification
+limits, not claims of completed acceptance. No existing service was changed.

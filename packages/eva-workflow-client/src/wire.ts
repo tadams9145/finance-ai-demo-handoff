@@ -1,4 +1,5 @@
 import { StudioRequestError } from "./errors.js";
+import type { Run } from "./types.js";
 
 export function jsonData(value: unknown, depth = 0): void {
   if (depth > 24)
@@ -71,5 +72,27 @@ export function reviewTime(value: string): bigint | undefined {
   return (
     BigInt(utcMilliseconds - offset * 60000) * 1000n +
     BigInt(fraction.slice(0, 6).padEnd(6, "0"))
+  );
+}
+
+export function runStatus(status: unknown): status is Run["status"] {
+  return (
+    status === "queued" ||
+    status === "recovering" ||
+    status === "running" ||
+    status === "completed" ||
+    status === "blocked" ||
+    status === "awaiting_review" ||
+    status === "rejected"
+  );
+}
+
+export function isWireTimestamp(value: unknown): value is string {
+  const timestamp =
+    /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])$/;
+  return (
+    typeof value === "string" &&
+    timestamp.exec(value)?.[0] === value &&
+    reviewTime(value) !== undefined
   );
 }

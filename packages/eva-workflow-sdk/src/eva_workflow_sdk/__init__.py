@@ -19,6 +19,12 @@ from .contracts import (
     Workflow,
 )
 from .errors import RequestOutcome
+from .event_models import EventPage, RunEvent
+from .instrumentation import (
+    Instrumentation,
+    InstrumentationEvent,
+    create_opentelemetry_instrumentation,
+)
 from .observation import EvidenceTrace
 from .release_comparison import ReleaseChange, ReleaseComparison, compare_releases
 from .release_contract import ReleaseContract, ReleaseManifest
@@ -33,12 +39,18 @@ from .response_models import (
     ValidationResponse,
 )
 from .reviews import DecisionRequest, ReviewRecord
-from .testkit import ReviewCase, ReviewSuite
+from .testkit import (
+    EventDeliveryFault,
+    ReviewCase,
+    ReviewSuite,
+    SimulatedEventDisconnect,
+    simulate_event_delivery,
+)
 from .transports import LoopbackTransport
 from .validation import validate
 from .workflow_diff import WorkflowChange, WorkflowDiff, compare_workflows, format_workflow_diff
 
-__version__ = "0.7.0"
+__version__ = "0.8.0"
 __all__ = [
     "AsyncClient",
     "BoundWorkflow",
@@ -55,6 +67,14 @@ __all__ = [
     "CatalogResponse",
     "ConnectorResponse",
     "DraftResponse",
+    "EventPage",
+    "EventDeliveryFault",
+    "SimulatedEventDisconnect",
+    "simulate_event_delivery",
+    "Instrumentation",
+    "InstrumentationEvent",
+    "create_opentelemetry_instrumentation",
+    "RunEvent",
     "EvidenceTrace",
     "HistoryResponse",
     "ImportPreviewResponse",

@@ -7,9 +7,12 @@ from copy import deepcopy
 from pathlib import Path
 from typing import Any
 
+from eva_workflow_sdk.bound_workflow import BoundWorkflow
+from eva_workflow_sdk.client import Client
 from eva_workflow_sdk.codegen import _published_fields
 from eva_workflow_sdk.consumer_lock import check_consumer_lock, load_consumer_lock
 from eva_workflow_sdk.contracts import FieldSpec, ValueSchema, Workflow, digest, encoded
+from eva_workflow_sdk.errors import StudioRequestError
 from eva_workflow_sdk.release_comparison import compare_releases
 from eva_workflow_sdk.release_contract import ReleaseContract
 
@@ -84,6 +87,7 @@ def main() -> None:
     parser.add_argument(
         "--compatibility", action="store_true", help="Compare release and lock reports."
     )
+    parser.add_argument("--events", action="store_true", help="Compare run event page validation.")
     args = parser.parse_args()
     rich = [
         FieldSpec(name="route", enum=["fast", "slow"]),
@@ -110,6 +114,9 @@ def main() -> None:
     contract = branch_contract(rich, inputs)
     if args.compatibility:
         compare_contracts(contract, args.dist)
+        return
+    if args.events:
+        compare_events(contract, args.dist)
         return
     published = _published_fields(contract.bundle())
     properties = [FieldSpec(name=f"field_{number}", required=False) for number in range(12)]
@@ -429,6 +436,227 @@ def compare_contracts(base: ReleaseContract, dist: Path) -> None:
                 "lock_cases": len(locks),
                 "disagreements": [],
                 "results": expected,
+            },
+            indent=2,
+            sort_keys=True,
+        )
+    )
+
+
+class FixtureResponse:
+    def __init__(self, body: dict[str, Any], status: int):
+        self.status_code = status
+        self._wire = encoded(body)
+
+    def json(self) -> Any:
+        return json.loads(self._wire)
+
+
+class FixtureTransport:
+    def __init__(self, replies: list[dict[str, Any]]):
+        self._replies = iter(replies)
+        self.paths: list[str] = []
+
+    def request(self, method: str, url: str, **_kwargs: Any) -> FixtureResponse:
+        if method != "GET":
+            raise AssertionError("The event reader attempted a write.")
+        if url == "/api/session":
+            return FixtureResponse({"csrf": "fixture"}, 200)
+        self.paths.append(url)
+        reply = next(self._replies)
+        return FixtureResponse(reply["body"], reply["status"])
+
+
+def compare_events(contract: ReleaseContract, dist: Path) -> None:
+    run_id = "run_" + "2" * 24
+    release_record = contract.release
+    identity = {
+        "run_id": run_id,
+        "release_id": release_record.id,
+        "release_digest": release_record.digest,
+    }
+
+    def event(sequence: int, **overrides: Any) -> dict[str, Any]:
+        return {
+            **identity,
+            "event_id": f"evt_{sequence:024x}",
+            "sequence": sequence,
+            "time": "2026-11-12T01:02:03.456789+00:00",
+            "type": "worker_started",
+            "status": "running",
+            **overrides,
+        }
+
+    def page(
+        events: list[dict[str, Any]], cursor: str = "next", **overrides: Any
+    ) -> dict[str, Any]:
+        return {
+            **identity,
+            "schema_version": 1,
+            "events": events,
+            "next_cursor": cursor,
+            "has_more": False,
+            **overrides,
+        }
+
+    cases: list[dict[str, Any]] = []
+    expected: dict[str, Any] = {}
+
+    def add(
+        name: str,
+        pages: list[dict[str, Any]],
+        valid: bool,
+        *,
+        mode: str = "read",
+        cursor: str | None = None,
+        limit: int = 100,
+        max_pages: int = 10,
+        status: int = 200,
+    ) -> None:
+        replies = [{"status": status, "body": item} for item in pages]
+        transport = FixtureTransport(replies)
+        output = []
+        code = None
+        accepted = True
+        try:
+            with Client(transport) as client:
+                if mode == "bound":
+                    observed = [
+                        BoundWorkflow[Any, Any](client, contract)
+                        .reopen(run_id)
+                        .get_events(cursor=cursor, limit=limit)
+                    ]
+                elif mode == "iterate":
+                    observed = client.event_pages(
+                        run_id, cursor=cursor, limit=limit, max_pages=max_pages
+                    )
+                else:
+                    observed = [client.get_run_events(run_id, cursor=cursor, limit=limit)]
+                output = [item.model_dump(mode="json") for item in observed]
+        except (StudioRequestError, ValueError) as error:
+            accepted = False
+            if status != 200 and isinstance(error, StudioRequestError):
+                code = error.code
+        if accepted != valid:
+            raise AssertionError(f"Unexpected Python event validation result for {name}.")
+        cases.append(
+            {
+                "name": name,
+                "mode": mode,
+                "cursor": cursor,
+                "limit": limit,
+                "maxPages": max_pages,
+                "replies": replies,
+            }
+        )
+        expected[name] = {
+            "accepted": accepted,
+            "paths": transport.paths,
+            "pages": output,
+            "code": code,
+        }
+
+    first = page([event(7), event(8)], "next_8", has_more=True)
+    last = page([event(9, status="completed", type="completed")], "next_9")
+    valid = page([event(1), event(2)])
+    add("contiguous-page", [valid], True)
+    add("earliest-retained-sequence", [page([event(1500)])], True)
+    add("safe-sequence-limit", [page([event(2**53 - 1)])], True)
+    add("reconciled-snapshot", [page([event(9, type="reconciled", status="completed")])], True)
+    add("empty-tail-unchanged", [page([], "stable")], True, cursor="stable")
+    add("empty-retained-boundary", [page([])], True)
+    add("empty-tail-changed", [page([], "new")], False, cursor="stable")
+    add("empty-has-more", [page([], has_more=True)], False)
+    add("nonempty-cursor-unchanged", [valid], False, cursor="next")
+    add("bound-empty-valid", [page([])], True, mode="bound")
+    add("bound-empty-wrong-release", [page([], release_id="rel_" + "a" * 24)], False, mode="bound")
+    add("bound-empty-wrong-digest", [page([], release_digest="a" * 64)], False, mode="bound")
+    add("wrong-request-run", [page([], run_id="run_" + "a" * 24)], False)
+    add("malformed-envelope-release-id", [page([], release_id="release")], False)
+    add("malformed-envelope-digest", [page([], release_digest="A" * 64)], False)
+    add(
+        "missing-envelope-identity",
+        [{key: value for key, value in valid.items() if key != "release_id"}],
+        False,
+    )
+    add("envelope-payload-field", [{**valid, "payload": {}}], False)
+    add("event-payload-field", [page([event(1, payload={})])], False)
+    add("event-mismatched-run", [page([event(1, run_id="run_" + "a" * 24)])], False)
+    add("event-mismatched-release", [page([event(1, release_id="rel_" + "a" * 24)])], False)
+    add("event-mismatched-digest", [page([event(1, release_digest="a" * 64)])], False)
+    add("event-malformed-id", [page([event(1, event_id="evt_bad")])], False)
+    add("event-type-unknown", [page([event(1, type="new_state")])], False)
+    add("event-status-unknown", [page([event(1, status="new_state")])], False)
+    add("schema-unsupported", [{**valid, "schema_version": 2}], False)
+    add("schema-float-token", [{**valid, "schema_version": 1.0}], False)
+    add("schema-boolean", [{**valid, "schema_version": True}], False)
+    add("boolean-has-more", [{**valid, "has_more": 1}], False)
+    add("sequence-float-token", [page([{**event(1), "sequence": 1.0}])], False)
+    add("sequence-boolean", [page([{**event(1), "sequence": True}])], False)
+    add("sequence-zero", [page([event(0)])], False)
+    add("sequence-overflow", [page([event(2**53)])], False)
+    add("date-valid-leap", [page([event(1, time="2024-02-29T01:02:03Z")])], True)
+    add("date-invalid-calendar", [page([event(1, time="2026-02-29T01:02:03Z")])], False)
+    add("date-invalid-offset", [page([event(1, time="2026-01-01T01:02:03+24:00")])], False)
+    add("date-missing-timezone", [page([event(1, time="2026-01-01T01:02:03")])], False)
+    add("date-excess-precision", [page([event(1, time="2026-01-01T01:02:03.1234567Z")])], False)
+    add("response-limit-exceeded", [valid], False, limit=1)
+    add("request-limit-outside", [], False, limit=101)
+    add("request-limit-boolean", [], False, limit=True)
+    add("request-cursor-outside", [], False, cursor="a" * 129)
+    add("response-cursor-outside", [page([], "a" * 129)], False)
+    add("response-cursor-unsafe", [page([], "a&limit=1")], False)
+    add("duplicate-event-id", [page([event(1), event(2, event_id=event(1)["event_id"])])], False)
+    add("in-page-sequence-gap", [page([event(1), event(3)])], False)
+    add(
+        "in-page-sequence-duplicate",
+        [page([event(1), event(1, event_id=event(2)["event_id"])])],
+        False,
+    )
+    add("in-page-out-of-order", [page([event(2), event(1)])], False)
+    add("iterate-continue", [first, last], True, mode="iterate", limit=2)
+    add("iterate-page-bound", [first], True, mode="iterate", max_pages=1)
+    add("iterate-invalid-page-bound", [], False, mode="iterate", max_pages=101)
+    add("iterate-resume-saved-boundary", [last], True, mode="iterate", cursor="next_8")
+    add("iterate-gap", [first, page([event(10)], "next_10")], False, mode="iterate")
+    add(
+        "iterate-duplicate-event",
+        [first, page([event(9, event_id=event(7)["event_id"])], "next_9")],
+        False,
+        mode="iterate",
+    )
+    add(
+        "iterate-cursor-cycle",
+        [first, page([event(9)], "initial")],
+        False,
+        mode="iterate",
+        cursor="initial",
+    )
+    add("iterate-empty-after-has-more", [first, page([], "next_8")], False, mode="iterate")
+    other = "rel_" + "a" * 24
+    add(
+        "iterate-release-changed",
+        [first, page([event(9, release_id=other)], "next_9", release_id=other)],
+        False,
+        mode="iterate",
+    )
+    add("cursor-expired", [{"code": "cursor_expired"}], False, cursor="old", status=410)
+    add("cursor-invalid-scope", [{"code": "invalid_cursor"}], False, cursor="wrong", status=422)
+
+    actual = run_node({"event_cases": cases, "contract": contract.dumps(), "run_id": run_id}, dist)
+    if actual != expected:
+        disagreements = sorted(name for name in expected if expected[name] != actual.get(name))
+        raise AssertionError(f"Cross-language event disagreement: {', '.join(disagreements)}")
+    accepted = sum(result["accepted"] for result in expected.values())
+    print(
+        json.dumps(
+            {
+                "schema_version": 1,
+                "cases": len(cases),
+                "accepted": accepted,
+                "rejected": len(cases) - accepted,
+                "disagreements": [],
+                "results": {name: result["accepted"] for name, result in expected.items()},
             },
             indent=2,
             sort_keys=True,

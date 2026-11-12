@@ -303,7 +303,9 @@ function StudioApp() {
     window.scrollTo(0, 0);
   }, [view]);
   const historyHeading = useRef<HTMLHeadingElement>(null);
-  const [focusHistoryOnOpen, setFocusHistoryOnOpen] = useState(false);
+  const [historyFocusTarget, setHistoryFocusTarget] = useState<string | null>(
+    null,
+  );
   const [visitedReviewIdentity, setVisitedReviewIdentity] = useState("");
   const reviewIdentity = `${identity.team}:${identity.subject}`;
   useEffect(() => {
@@ -667,14 +669,18 @@ function StudioApp() {
   }, [api, loading, routeRunId]);
 
   useEffect(() => {
-    if (!focusHistoryOnOpen || view !== "history") return;
+    if (historyFocusTarget === null) return;
+    if (view !== "history" || historyFocusTarget !== (routeRunId ?? "")) {
+      setHistoryFocusTarget(null);
+      return;
+    }
     if (routeRunId && run?.id !== routeRunId && unavailableRun !== routeRunId)
       return;
-    setFocusHistoryOnOpen(false);
+    setHistoryFocusTarget(null);
     historyHeading.current?.focus({ preventScroll: true });
-  }, [focusHistoryOnOpen, view, routeRunId, run?.id, unavailableRun]);
+  }, [historyFocusTarget, view, routeRunId, run?.id, unavailableRun]);
   const openRunHistory = (id?: string) => {
-    setFocusHistoryOnOpen(true);
+    setHistoryFocusTarget(id ?? "");
     navigate({ view: "history", runId: id });
   };
 
