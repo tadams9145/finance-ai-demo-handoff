@@ -2,12 +2,29 @@
 
 ## Redesigned workspace navigation
 
-The Stack AI-inspired interface uses compact workflow actions, a labeled icon rail,
+The precision workspace uses compact workflow actions, a labeled icon rail,
 a collapsible step library and step inspector, and an expandable Test run panel.
 These are presentation controls: collapsing a panel does not publish, submit a run,
-discard inputs or alter server authority. Selecting or adding a step opens its
+discard inputs or alter server authority. Clicking or adding a step opens its
 configuration. The narrow-screen editor stacks its panels while review and result
 content remains reachable in normal document flow.
+
+The visual system applies immediate press feedback without submitting on pointer
+down, consistent spatial grouping and local system typography. React Flow owns
+graph manipulation; visual feedback does not delay or lock input. Reduced motion,
+reduced transparency and increased contrast are independent user preferences.
+Solid panel surfaces preserve legibility. No preference changes workflow state,
+permissions, entered text, request keys or the selected published version.
+Workspace navigation returns to the top of the selected view. Opening a run from
+Review inbox focuses the Run history heading after that requested run loads.
+Ordinary refresh and polling do not move focus. Crossing the 480px canvas-width
+threshold fits the graph to the available workspace; ordinary dragging and zooming
+remain under React Flow's control. This reframing does not edit node positions.
+Dragging selects a step without opening a hidden inspector or changing panel
+geometry. Pointer-rate positions live inside WorkflowCanvas; release commits all
+moved positions as one local edit and one Undo entry. Keyboard movement commits
+through the same edit guard. A concurrent status update retains an active drag's
+position. Finished positions, Undo and loaded workflows reconcile from the draft.
 
 The review inbox stays mounted after its first visit for the current fixture
 identity. Switching workspace views retains the selected packet, reason and pending
@@ -97,3 +114,24 @@ Verification: `studio_tests/test_reviews.py`, installed consumers in
 proposal/source evidence, author/observer denial, lost acknowledgements, failed
 refresh, reason validation, keyboard rejection and 390px layout with local axe scans.
 The existing Studio/foundation/durable browser rehearsals remain regression gates.
+
+## Provider identity and connection inspection
+
+`provider-identity.tsx` owns presentation of exact connection identifiers from the
+operation catalog. Azure Functions and Snowflake identities represent local fixture
+adapters, not external sessions. Scripted models and synthetic APIs remain local.
+Unknown identifiers never inherit a cloud provider. Filters include only providers
+present in the current catalog and remain local presentation state; filtering never
+changes the workflow. Clearing filters/search restores the library immediately.
+
+Execution-edge inspection is read-only and available through canvas selection and
+an authored Select in the inspector. Highlighting/inspecting does not edit the
+workflow or change Undo history. Details derive source, destination, branch and
+field mappings from the current draft. A field binding may reference a different
+upstream step or run input; absence of a direct mapping on an execution edge is
+shown honestly. Existing connection creation/removal retains its edit guards.
+
+Receipt/provider identity must be backed by immutable recorded data. Existing
+receipts contain origin categories but no historical connection identifier; keep
+generic source-origin presentation rather than inferring a provider from mutable
+catalog entries, operation names or current workflow selection.

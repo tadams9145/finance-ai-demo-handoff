@@ -24,6 +24,15 @@ const ui = path.resolve(
 );
 const executablePath = process.env.STUDIO_BROWSER_EXECUTABLE;
 const checkRedesign = process.env.STUDIO_BROWSER_CHECK_REDESIGN === "1";
+const checkApplePolish = process.env.STUDIO_BROWSER_CHECK_APPLE_POLISH === "1";
+assert(
+  ![8808, 8812].includes(+port),
+  "User-owned demonstration ports are reserved",
+);
+assert(
+  !checkApplePolish || checkRedesign,
+  "Apple polish requires redesign coverage",
+);
 fs.mkdirSync(output, { recursive: true });
 assert.equal(
   fs.readdirSync(output).length,
@@ -69,6 +78,11 @@ const report = {
     closedPorts: 0,
   },
 };
+if (checkApplePolish) {
+  report.applePolishChecks = [];
+  report.applePolishViewports = [];
+  report.applePolishAuditCount = 0;
+}
 let server, browserLaunch, page;
 let phase = "configuration";
 let codes = {};
@@ -249,6 +263,27 @@ const approveReason =
   "Checked the synthetic source receipts and exact proposal.";
 const rejectReason = "Needs a revised synthetic proposal.";
 const mobile = { width: 390, height: 844 };
+
+async function exerciseApplePolish(stage) {
+  if (!checkApplePolish) return;
+  const { runApplePolishChecks } =
+    await import("./apple_polish_browser_check.mjs");
+  await runApplePolishChecks({
+    stage,
+    page,
+    output,
+    audit: async (name) => {
+      await audit(name);
+      report.applePolishAuditCount++;
+    },
+    focused,
+    phase: (name) => {
+      phase = name;
+    },
+    checks: report.applePolishChecks,
+    viewports: report.applePolishViewports,
+  });
+}
 
 async function disabledButtons(...names) {
   for (const name of names) assert(await button(name).isDisabled(), name);
@@ -474,11 +509,12 @@ async function exercise() {
   page = await context.newPage();
   page.setDefaultTimeout(15000);
   await verifyBuild(await page.goto(base));
+  await exerciseApplePolish("workspace");
   if (checkRedesign) {
     const { exerciseRedesignedBuilder } =
       await import("./redesign_browser_check.mjs");
     report.redesignChecks = [];
-    await exerciseRedesignedBuilder({
+    report.providerChecks = await exerciseRedesignedBuilder({
       page,
       base,
       output,
@@ -494,7 +530,8 @@ async function exercise() {
     });
     phase = "load and scan empty inbox";
   }
-  const redesignAudits = report.accessibility.length;
+  const redesignAudits =
+    report.accessibility.length - (report.applePolishAuditCount ?? 0);
   await button("Review inbox").click();
   await page.getByText("No review packets yet", { exact: true }).waitFor();
   await audit("empty inbox");
@@ -532,6 +569,7 @@ async function exercise() {
     .getByRole("heading", { name: "case.lookup.v1", exact: true })
     .waitFor();
   await audit("author reads proposal and evidence");
+  await exerciseApplePolish("review");
   check(
     "Author can trace exact proposal and evidence while both decision controls are disabled",
   );
@@ -718,6 +756,7 @@ async function exercise() {
     resultReceiptId: savedReceipt.id,
   };
   await audit("approved history");
+  await exerciseApplePolish("history");
   check(
     "Dropped acknowledgement follows a real commit; same-key replay yields one decision and exact saved result",
   );
@@ -847,8 +886,17 @@ async function exercise() {
   );
 
   phase = "browser monitoring";
-  assert.equal(report.accessibility.length - redesignAudits, 7);
+  assert.equal(
+    report.accessibility.length -
+      redesignAudits -
+      (report.applePolishAuditCount ?? 0),
+    7,
+  );
   if (checkRedesign) assert.equal(redesignAudits, 5);
+  if (checkApplePolish) {
+    assert.equal(report.applePolishAuditCount, 6);
+    assert.equal(report.applePolishChecks.length, 7);
+  }
   assert(
     report.network.httpRequests > 0,
     "Page network monitoring must observe requests",

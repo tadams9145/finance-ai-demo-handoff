@@ -1,6 +1,8 @@
 /** Builder coverage for the redesigned build, using the approval run's monitored browser. */
 import assert from "node:assert/strict";
 import path from "node:path";
+import { exerciseCanvasDrag } from "./canvas_drag_browser_check.mjs";
+import { exerciseProviderBuilder } from "./provider_browser_check.mjs";
 
 export async function exerciseRedesignedBuilder({
   page,
@@ -151,9 +153,18 @@ export async function exerciseRedesignedBuilder({
   await button("Undo last edit").click();
   assert.equal(await name.inputValue(), original);
   await caseNode.getByText(original, { exact: true }).waitFor();
+  phase("redesign: direct canvas dragging and one-step undo");
+  await exerciseCanvasDrag({ page, output });
   await button("Save draft").click();
   await page.getByText("Draft saved locally.", { exact: true }).waitFor();
   checked("inspector");
+  const providerChecks = await exerciseProviderBuilder({
+    page,
+    output,
+    mobile,
+    focused,
+    phase,
+  });
 
   phase("redesign: narrow builder and expandable panels");
   const desktop = page.viewportSize();
@@ -233,4 +244,5 @@ export async function exerciseRedesignedBuilder({
     fullPage: true,
   });
   checked("test_run");
+  return providerChecks;
 }

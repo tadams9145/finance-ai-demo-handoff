@@ -13,6 +13,12 @@ separate, including its DSR/ACR approval semantics.
 
 ## Current entry points
 
+- [Unified Lucide icon system](ICON_SYSTEM_HANDOFF.md) — latest isolated build; offline/SDK checks passed, Chrome launch blocked
+
+- [Provider identities and connection inspection](PROVIDER_CONNECTIONS_HANDOFF.md) — latest implementation; offline and SDK checks passed, browser launch blocked
+
+- [Current drag-optimized preview and remaining gate](DRAG_PERFORMANCE_HANDOFF.md) — SDK HTTP passed; Chrome launch failed before browser checks
+- [Precision UI polish](APPLE_POLISH_HANDOFF.md) — prior build passed 22 browser checks and 18 axe scans
 - [Stack AI-inspired UI preview and verification](UI_REDESIGN_HANDOFF.md) — full live acceptance passed
 - [Passed automated Chrome and real HTTP SDK acceptance](provenance/automated-acceptance/20261111T214249Z-822bbf88/report.json)
 - [Latest manual Chrome acceptance, including restart and both business workflows](provenance/chrome-acceptance/post-restart/CHROME_ACCEPTANCE.md)

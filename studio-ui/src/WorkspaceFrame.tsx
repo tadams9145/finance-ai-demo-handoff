@@ -3,14 +3,14 @@ import {
   Code2,
   History,
   PanelLeft,
-  ShieldCheck,
+  UserRoundCheck,
   Workflow as WorkflowIcon,
 } from "lucide-react";
 
 export const workspaceViews = [
   { id: "build", label: "Builder", icon: WorkflowIcon },
   { id: "history", label: "Run history", icon: History },
-  { id: "reviews", label: "Review inbox", icon: ShieldCheck },
+  { id: "reviews", label: "Review inbox", icon: UserRoundCheck },
   { id: "contract", label: "API & SDK", icon: Code2 },
 ] as const;
 export type WorkspaceView = (typeof workspaceViews)[number]["id"];
@@ -38,6 +38,7 @@ export function WorkspaceFrame({
             className={view === id ? "active" : ""}
             aria-label={label}
             aria-current={view === id ? "page" : undefined}
+            aria-controls="studio-main"
             onClick={() => onNavigate(id)}
           >
             <Icon size={17} aria-hidden="true" />
@@ -52,7 +53,7 @@ export function WorkspaceFrame({
             <button
               type="button"
               data-panel-toggle
-              className={libraryOpen ? "active" : ""}
+              className={`workspace-nav-utility${libraryOpen ? " active" : ""}`}
               aria-label={
                 libraryOpen ? "Hide step library" : "Show step library"
               }

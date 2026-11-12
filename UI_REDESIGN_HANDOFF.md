@@ -1,5 +1,9 @@
 # EVA Studio interface redesign
 
+This is the preserved accepted baseline. The current source continues with the
+[precision UI polish](APPLE_POLISH_HANDOFF.md), which has a separate build and
+verification command. The acceptance results below describe the earlier checkpoint.
+
 The visual reference is the user's second Stack AI screenshot: compact application
 chrome, a large dotted workflow canvas, white panels, charcoal actions, subtle
 borders, and small category/status accents. EVA retains its own branding and
@@ -70,7 +74,7 @@ and [evidence review](provenance/automated-acceptance/20261111T222556Z-8a635248/
 All nine workflow/browser checks, six redesign checks and twelve axe scans passed
 with zero detected accessibility violations. The installed Python service,
 TypeScript service and Python supplier consumers passed over real HTTP.
-All 39 recorded source/build/package fingerprints match the current files.
+All 39 recorded source/build/package fingerprints matched files at that checkpoint.
 
 Four 390 × 844 viewport measurements stayed within the one-pixel rounding
 tolerance: three had zero overflow, the mobile review view had one pixel.

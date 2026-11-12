@@ -29,6 +29,7 @@ try {
     },
     alias: { "@": path.join(root, "studio-ui/src") },
     tsconfig: path.join(root, "studio-ui/tsconfig.json"),
+    loader: { ".svg": "dataurl" },
     bundle: true,
     platform: "node",
     format: "cjs",

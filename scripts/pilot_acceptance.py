@@ -31,6 +31,16 @@ REDESIGN_CHECKS = {
     "narrow_builder",
     "review_reason_retention",
 }
+APPLE_POLISH_CHECKS = {
+    "builder_viewports",
+    "keyboard_focus",
+    "appearance_preferences",
+    "sdk_and_empty_states",
+    "long_content",
+    "review_evidence_layout",
+    "history_evidence_layout",
+}
+APPLE_POLISH_AUDITS = 6
 CODE_LINE = re.compile(
     r"Synthetic (author|reviewer|observer) access code \(this process only\): ([A-Za-z0-9_-]{32})"
 )
@@ -132,8 +142,14 @@ def alternate_build_fingerprints(
 
 
 def preflight(
-    chrome: Path, ui: Path = UI, manifest: Path | None = None, check_redesign: bool = False
+    chrome: Path,
+    ui: Path = UI,
+    manifest: Path | None = None,
+    check_redesign: bool = False,
+    check_apple_polish: bool = False,
 ) -> dict:
+    if check_apple_polish and not check_redesign:
+        raise AcceptanceFailed("apple_polish_requires_redesign_coverage")
     if sys.version_info[:2] != (3, 12):
         raise AcceptanceFailed("python_3_12_required")
     for executable in ("node", "npm", "uv"):
@@ -180,7 +196,14 @@ def preflight(
     ):
         expected[relative] = digest(ROOT / relative)
     if check_redesign:
-        relative = "scripts/redesign_browser_check.mjs"
+        for relative in (
+            "scripts/redesign_browser_check.mjs",
+            "scripts/canvas_drag_browser_check.mjs",
+            "scripts/provider_browser_check.mjs",
+        ):
+            expected[relative] = digest(ROOT / relative)
+    if check_apple_polish:
+        relative = "scripts/apple_polish_browser_check.mjs"
         expected[relative] = digest(ROOT / relative)
     return expected
 
@@ -265,6 +288,9 @@ def accepted(report: dict) -> bool:
     sdk, browser = report.get("sdk", {}), report.get("browser", {})
     ui = report.get("ui")
     redesign_checks = browser.get("redesignChecks")
+    apple_checks = browser.get("applePolishChecks")
+    apple_viewports = browser.get("applePolishViewports")
+    apple_polish = report.get("check_apple_polish", False)
     return (
         sdk.get("passed") is True
         and sdk.get("live_http") == "passed"
@@ -284,7 +310,24 @@ def accepted(report: dict) -> bool:
                 and len(redesign_checks) == len(REDESIGN_CHECKS)
                 and all(check in redesign_checks for check in REDESIGN_CHECKS)
                 and len(browser.get("checks", [])) == 9
-                and len(browser.get("accessibility", [])) == 12
+                and len(browser.get("accessibility", []))
+                == 12 + (APPLE_POLISH_AUDITS if apple_polish else 0)
+            )
+        )
+        and (
+            not apple_polish
+            or (
+                report.get("check_redesign") is True
+                and isinstance(apple_checks, list)
+                and len(apple_checks) == len(APPLE_POLISH_CHECKS)
+                and all(check in apple_checks for check in APPLE_POLISH_CHECKS)
+                and browser.get("applePolishAuditCount") == APPLE_POLISH_AUDITS
+                and isinstance(apple_viewports, list)
+                and all(
+                    isinstance(item, dict) and isinstance(item.get("width"), int)
+                    for item in apple_viewports
+                )
+                and {item["width"] for item in apple_viewports} >= {390, 1280, 1440}
             )
         )
     )
@@ -297,6 +340,7 @@ def execute(
     chrome: Path,
     ui: Path = UI,
     check_redesign: bool = False,
+    check_apple_polish: bool = False,
 ) -> None:
     server = child = None
     codes: dict[str, str] = {}
@@ -348,6 +392,7 @@ def execute(
                     "STUDIO_BROWSER_OUTPUT_DIR": str(output / "chrome"),
                     "STUDIO_BROWSER_EXECUTABLE": str(chrome),
                     "STUDIO_BROWSER_CHECK_REDESIGN": "1" if check_redesign else "0",
+                    "STUDIO_BROWSER_CHECK_APPLE_POLISH": "1" if check_apple_polish else "0",
                 },
                 stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL,
@@ -393,15 +438,22 @@ def main() -> int:
         "--check-redesign", action="store_true", help="Also exercise the redesigned builder"
     )
     parser.add_argument(
+        "--check-apple-polish",
+        action="store_true",
+        help="Add the precision UI layout, keyboard and appearance checks",
+    )
+    parser.add_argument(
         "--preflight-only", action="store_true", help="No sockets, browsers or servers"
     )
     args = parser.parse_args()
-    if not 1024 <= args.port <= 65535 or args.port == 8808:
-        parser.error("Choose port 1024–65535 other than the user-owned demo port 8808.")
+    if not 1024 <= args.port <= 65535 or args.port in {8808, 8812}:
+        parser.error("Choose port 1024–65535 other than the user-owned demo ports 8808 and 8812.")
     if args.build_manifest and not args.ui_directory:
         parser.error("--build-manifest requires --ui-directory.")
     if args.check_redesign and not (args.ui_directory and args.build_manifest):
         parser.error("--check-redesign requires --ui-directory and --build-manifest.")
+    if args.check_apple_polish and not args.check_redesign:
+        parser.error("--check-apple-polish requires --check-redesign.")
     ui = args.ui_directory.resolve() if args.ui_directory else UI
     stamp = datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ") + "-" + uuid4().hex[:8]
     output = ROOT / "provenance/automated-acceptance" / stamp
@@ -423,17 +475,32 @@ def main() -> int:
     previous = signal.signal(signal.SIGTERM, interrupted)
     try:
         report["fingerprints"] = preflight(
-            args.chrome, ui, args.build_manifest, args.check_redesign
+            args.chrome, ui, args.build_manifest, args.check_redesign, args.check_apple_polish
         )
         index = ui / "index.html"
         index_key = str(index.relative_to(ROOT)) if index.is_relative_to(ROOT) else str(index)
         report["ui"] = {"directory": str(ui), "indexSha256": report["fingerprints"][index_key]}
         report["check_redesign"] = args.check_redesign
+        report["check_apple_polish"] = args.check_apple_polish
         report["preflight"] = "passed"
         if not args.preflight_only:
-            execute(report, output, args.port, args.chrome, ui, args.check_redesign)
+            execute(
+                report,
+                output,
+                args.port,
+                args.chrome,
+                ui,
+                args.check_redesign,
+                args.check_apple_polish,
+            )
             if ui != UI:
-                current = preflight(args.chrome, ui, args.build_manifest, args.check_redesign)
+                current = preflight(
+                    args.chrome,
+                    ui,
+                    args.build_manifest,
+                    args.check_redesign,
+                    args.check_apple_polish,
+                )
                 if current != report["fingerprints"]:
                     raise AcceptanceFailed("ui_fingerprints_changed_during_acceptance")
             report["passed"] = accepted(report)

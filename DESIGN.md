@@ -3,20 +3,26 @@ version: alpha
 name: EVA Studio
 description: A compact visual workflow editor with a readable trail from each run to its saved evidence.
 colors:
-  primary: "#25252a"
-  foreground: "#242428"
-  background: "#f6f6f8"
+  primary: "#252a32"
+  primary-hover: "#353c47"
+  primary-press: "#171c25"
+  foreground: "#202632"
+  background: "#f4f6f9"
   surface: "#ffffff"
-  muted: "#5e5e67"
-  border: "#e2e2e7"
-  input-border: "#909099"
-  subtle: "#f0f0f3"
-  hover: "#e8e8ed"
-  selected: "#ececf1"
-  focus: "#4059bd"
-  canvas: "#fafafc"
-  canvas-dot: "#d3d3dc"
-  graph-line: "#85858f"
+  chrome: "#f8f9fb"
+  muted: "#566071"
+  border: "#dce1e8"
+  input-border: "#798596"
+  subtle: "#edf0f4"
+  hover: "#e9edf3"
+  pressed: "#dce3ed"
+  selected: "#eaf2ff"
+  selected-border: "#a8c1ea"
+  selected-ink: "#214e95"
+  focus: "#2a60bc"
+  canvas: "#f1f4f8"
+  canvas-dot: "#c8d0dc"
+  graph-line: "#687588"
   success: "#226348"
   success-surface: "#eff8f2"
   danger: "#a42f3f"
@@ -46,18 +52,28 @@ typography:
     fontFamily: '"SFMono-Regular", Consolas, "Liberation Mono", monospace'
 rounded:
   DEFAULT: "0.5rem"
-  node: "0.75rem"
+  node: "0.8125rem"
+  panel: "1rem"
 spacing:
   control: "0.5rem"
-  product-bar: "3.5rem"
-  rail: "3.25rem"
-  library: "16.25rem"
-  inspector: "21rem"
+  product-bar: "3.75rem"
+  rail: "3.625rem"
+  library: "15rem"
+  inspector: "20rem"
 components:
   button:
     backgroundColor: "{colors.primary}"
     textColor: "{colors.surface}"
     rounded: "{rounded.DEFAULT}"
+  hovered-primary:
+    backgroundColor: "{colors.primary-hover}"
+    textColor: "{colors.surface}"
+  pressed-primary:
+    backgroundColor: "{colors.primary-press}"
+    textColor: "{colors.surface}"
+  pressed-control:
+    backgroundColor: "{colors.pressed}"
+    textColor: "{colors.foreground}"
   node:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.foreground}"
@@ -77,8 +93,16 @@ components:
     backgroundColor: "{colors.focus}"
   selected-row:
     backgroundColor: "{colors.selected}"
+    textColor: "{colors.selected-ink}"
+  selection-border:
+    backgroundColor: "{colors.selected-border}"
+  chrome:
+    backgroundColor: "{colors.chrome}"
     textColor: "{colors.foreground}"
   code-block:
+    backgroundColor: "{colors.chrome}"
+    textColor: "{colors.foreground}"
+  workspace:
     backgroundColor: "{colors.background}"
     textColor: "{colors.foreground}"
   secondary-control:
@@ -141,29 +165,52 @@ EVA Studio is an English-language, local workbench for composing workflows, test
 
 ## Colors
 
-Use white panels, a light neutral canvas, charcoal primary actions, and thin gray separators. Reserve blue for visible keyboard focus and small category accents. Data, API, scripted AI, condition, human review, and saved-result nodes use distinct glyphs and small labeled category accents. Use semantic colors with explicit text or icons for outcomes, warnings, and errors.
+White editing and reading surfaces sit against cool gray application chrome. The canvas uses a slightly darker tone and a low-contrast dot grid to establish the boundary of the workflow. Primary actions use charcoal. Navigation, the active node, selected runs and packets, and keyboard focus use a restrained blue. Category color lives in the icon tile and small category label. Outcome colors accompany explicit text or icons.
 
 ## Typography
 
-Use the local system sans-serif throughout, with local monospace for code, contracts, and evidence identifiers. Body and control labels are 14px. Use 12px metadata and 24px page headings. The compact product bar uses a 14px workflow name. Use sentence case for controls and headings.
+Use the local system sans-serif with automatic optical sizing and local monospace for code, contracts, and evidence identifiers. Page titles use a 26–32px scale with tighter tracking. Node titles and form labels carry medium or semibold weight, with normal tracking on body text and slightly more space on small category labels. IDs and timestamps sit at a quieter 12px scale. Use sentence case for controls and headings.
 
 ## Layout
 
-A 56px top bar carries EVA Studio, the current workflow context, and primary draft actions. A 52px rail gives persistent access to Builder, Run history, Review inbox, and API & SDK. In Builder the collapsible 260px library and 336px inspector flank the canvas. The canvas has a 20px dot grid, compact controls, and room to pan. The test run section follows the editor in document flow. Long configuration and evidence stay reachable through panel or document scrolling. At smaller widths the inspector moves below the canvas. At phone widths the rail moves above a single-column workspace.
+A 60px desktop product bar carries EVA Studio, the workflow context, and primary draft actions. A 58px rail gives access to Builder, Run history, Review inbox, and API & SDK. In Builder the 240px library and 320px inspector flank the canvas. The dot grid, compact zoom controls, and stable node frames keep the graph readable while panning and dragging. Test run follows the editor in document flow. At narrower widths the inspector moves below the canvas. At phone widths navigation uses visible labels above the single-column workspace. Long configuration and evidence remain reachable through panel or document scrolling.
 
-Review inbox uses a packet list and proposal detail. History uses compact run rows and the shared run inspector. API & SDK uses the same form controls, code blocks, and panel spacing. Long identifiers and JSON retain their full values in the detail view.
+Review inbox pairs the packet list with a proposal reading surface, source evidence disclosures, and a decision form. Run history puts workflow name and run state first and uses the same evidence inspector as Builder. API & SDK groups workflow controls, local code examples, and definition actions with the same form and surface styles. Keep full identifiers and JSON available in context, with wrapping metadata and keyboard-scrollable code blocks.
 
 ## Elevation & Depth
 
-Use borders to separate adjoining surfaces. Give nodes, floating controls, and dialogs a low neutral shadow. Avoid blur, gradients, and decorative motion.
+Separate adjoining surfaces through tone and a thin border. Reserve shadow for graph nodes, zoom controls, menus, and dialogs. Use solid surfaces for editing, chrome, and overlays with text. A modal uses a dimming scrim to preserve orientation, with a more opaque equivalent for reduced transparency.
 
 ## Shapes
 
-Use 8px controls, 12px nodes, and simple one-pixel borders. Use compact badges for status, versions, and categories.
+Use 8px control corners, 13px node corners, and 16px reading panel corners. Apply compact badges to consequential state and versions. Use a small glyph and text label for node categories.
 
 ## Components
 
-Button, Input, Textarea, Badge, Select, Tabs, and Dialog are shared primitives. Use accessible names for icon actions, visible keyboard focus, and a clear distinction between active and disabled controls. Preserve entered text through validation and request failures. Keep the keyboard and form alternatives to canvas dragging. Honor reduced motion and keep scrollbars visible.
+Button, Input, Textarea, Badge, Select, Tabs, and Dialog are shared primitives. Controls respond immediately to a press and return to their resting appearance with a short color transition. Menu and dialog entry uses brief opacity feedback. Keep React Flow's direct manipulation and the keyboard and form alternatives to canvas dragging. Use visible keyboard focus, stable control sizing, 44px touch targets for narrow review actions, and readable disabled controls. Reduced motion keeps static state feedback. Reduced transparency increases the modal scrim opacity. Increased contrast strengthens outlines and selection boundaries independently. Preserve entered text through validation and request failures.
+
+Provider identity uses the shared `provider-identity.tsx` registry and components.
+Official, locally stored Azure Functions and Snowflake SVG assets retain their
+proportions and brand colors on neutral icon tiles. Interface actions and workflow
+concepts use Lucide SVGs, never emoji. Business action names lead, service names
+follow, and synthetic/scripted execution is explicit. Unknown connections remain
+neutral APIs; logos never imply a live or available integration. Provider color
+must not replace execution status or selection colors.
+
+Execution paths stay quiet by default; selection strengthens the relevant path
+using the existing focus color. Connection inspection pairs source and destination
+with the branch condition and actual field mappings. It reveals detail without
+crowding every line. Keep labels readable, metadata wrap-safe and provider icons
+at fixed dimensions. Do not animate edge particles or node geometry.
+
+The interface icon library is the locally installed Lucide package. The shared
+`workflow-icons.tsx` vocabulary maps scripted AI to BrainCircuit, conditions to
+Split, saved results to Archive, human review to UserRoundCheck, local APIs to
+SquareCode and generic data to Database. Reuse these meanings across the library,
+canvas and inspectors. Node glyphs are 20px, library glyphs 18px and compact
+controls 14–16px; Lucide uses a consistent 1.75 stroke. Neutral bordered tiles
+separate semantic stroke colors from vendor logos. Icons beside visible text are
+decorative and do not change accessible names; essential labels remain visible.
 
 ## Do's and Don'ts
 

@@ -1,24 +1,27 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
-  Background,
-  BackgroundVariant,
-  Controls,
   Handle,
   MarkerType,
   Position,
-  ReactFlow,
   ReactFlowProvider,
-  useReactFlow,
   type Connection,
+  type Edge,
   type NodeProps,
   type Node as FlowNode,
 } from "@xyflow/react";
 import {
-  ArrowDown,
   ArrowRight,
+  Download,
+  Upload,
+  Save,
+  ScanSearch,
+  SlidersHorizontal,
+  FileJson,
+  Network,
+  UserRoundCog,
+  ListChecks,
+  ReceiptText,
   ArrowUpRight,
-  Braces,
-  Check,
   CheckCheck,
   ChevronDown,
   ChevronRight,
@@ -26,22 +29,20 @@ import {
   CircleHelp,
   Clock3,
   Code2,
+  Braces,
   Copy,
-  Database,
-  FileCheck2,
   FileText,
   Eye,
   EyeOff,
-  GitBranch,
   History,
   Layers,
   Loader2,
   PanelRight,
   Play,
   Plus,
+  RefreshCw,
   Search,
   ShieldCheck,
-  Sparkles,
   Trash2,
   Undo2,
   Unplug,
@@ -85,6 +86,23 @@ import type {
   WorkflowBundle,
 } from "./types";
 
+import { WorkflowCanvas } from "./WorkflowCanvas";
+import {
+  ConnectionDetails,
+  executionConnectionId,
+  executionExitLabels,
+} from "./ConnectionDetails";
+import {
+  ProviderIcon,
+  ProviderIdentity,
+  resolveProvider,
+} from "./provider-identity";
+import {
+  WorkflowGlyph,
+  workflowCategories as stepCategories,
+} from "./workflow-icons";
+import type { PositionUpdates } from "./canvas-state";
+
 import { ReviewInbox } from "./ReviewInbox";
 import {
   WorkspaceFrame,
@@ -102,20 +120,29 @@ const flowSteps = [
   { kind: "review", label: "Review" },
 ] as const;
 
+const runStates = {
+  completed: { title: "Run completed", label: "Completed", icon: CircleCheck },
+  blocked: { title: "Run blocked", label: "Blocked", icon: CircleHelp },
+  queued: { title: "Run queued", label: "Queued", icon: Clock3 },
+  running: { title: "Run running", label: "Running", icon: Play },
+  recovering: { title: "Run recovering", label: "Recovering", icon: History },
+  awaiting_review: {
+    title: "Awaiting review",
+    label: "Awaiting review",
+    icon: stepCategories.review.icon,
+  },
+  rejected: { title: "Review rejected", label: "Rejected", icon: X },
+} satisfies Record<
+  Run["status"],
+  { title: string; label: string; icon: typeof Play }
+>;
+
 type NodeData = {
   step: Step;
   connection?: string;
   status?: string;
   invalid?: boolean;
   [key: string]: unknown;
-};
-const stepCategories = {
-  api: { icon: Braces, label: "API fixture" },
-  data: { icon: Database, label: "Snowflake fixture" },
-  model: { icon: Sparkles, label: "Scripted AI" },
-  condition: { icon: GitBranch, label: "Condition" },
-  review: { icon: ShieldCheck, label: "Human review" },
-  publish: { icon: FileCheck2, label: "Saved result" },
 };
 
 function operationCategory(connection?: string): "api" | "data" | "model" {
@@ -124,82 +151,94 @@ function operationCategory(connection?: string): "api" | "data" | "model" {
   return "api";
 }
 
-function WorkflowNode({ data, selected }: NodeProps<FlowNode<NodeData>>) {
-  const { step, connection, status, invalid } = data;
-  const category =
-    step.kind === "operation" ? operationCategory(connection) : step.kind;
-  const { icon: Icon, label } = stepCategories[category];
-  const inputCount = Object.keys(step.bindings).length;
-  return (
-    <div
-      className={`workflow-node ${selected ? "is-selected" : ""} ${invalid ? "is-invalid" : ""} ${status === "completed" ? "is-complete" : ""}`}
-      data-category={category}
-    >
-      <Handle type="target" position={Position.Top} />
-      <div className="node-type">
-        <span className="node-category">{label}</span>
-        {status === "completed" ? (
-          <CircleCheck
-            className="node-status"
-            size={14}
-            aria-label="Completed"
-          />
-        ) : invalid ? (
-          <CircleHelp
-            className="node-status"
-            size={14}
-            aria-label="Needs attention"
+const WorkflowNode = memo(
+  function WorkflowNode({ data, selected }: NodeProps<FlowNode<NodeData>>) {
+    const { step, connection, status, invalid } = data;
+    const category =
+      step.kind === "operation" ? operationCategory(connection) : step.kind;
+    const { label } = stepCategories[category];
+    const provider =
+      step.kind === "operation" ? resolveProvider(connection) : null;
+    const inputCount = Object.keys(step.bindings).length;
+    return (
+      <div
+        className={`workflow-node ${selected ? "is-selected" : ""} ${invalid ? "is-invalid" : ""} ${status === "completed" ? "is-complete" : ""}`}
+        data-category={category}
+      >
+        <Handle type="target" position={Position.Top} />
+        <div className="node-title">
+          <span className="node-icon" data-category={category}>
+            {provider ? (
+              <ProviderIcon connection={connection} size={20} />
+            ) : (
+              <WorkflowGlyph kind={category} size={20} />
+            )}
+          </span>
+          <div className="node-heading">
+            <strong title={step.label}>{step.label}</strong>
+            <span className="node-category">
+              {provider ? `${provider.service} · ${provider.mode}` : label}
+            </span>
+          </div>
+          {status === "completed" ? (
+            <CircleCheck
+              className="node-status"
+              size={14}
+              aria-label="Completed"
+            />
+          ) : invalid ? (
+            <CircleHelp
+              className="node-status"
+              size={14}
+              aria-label="Needs attention"
+            />
+          ) : null}
+        </div>
+        <div className="node-meta">
+          <code>
+            {step.operation ||
+              (step.kind === "condition"
+                ? `equals ${String(step.equals ?? "…")}`
+                : step.kind === "review"
+                  ? "Approve → save · Reject → end"
+                  : "Saved result")}
+          </code>
+          <span>
+            {inputCount} {inputCount === 1 ? "input" : "inputs"}
+          </span>
+        </div>
+        {step.kind === "condition" ? (
+          <>
+            <Handle
+              id="yes"
+              type="source"
+              position={Position.Bottom}
+              style={{ left: "28%" }}
+            />
+            <Handle
+              id="no"
+              type="source"
+              position={Position.Bottom}
+              style={{ left: "75%" }}
+            />
+            <div className="branch-labels">
+              <span>Yes</span>
+              <span>No</span>
+            </div>
+          </>
+        ) : step.kind !== "publish" ? (
+          <Handle
+            id={step.kind === "review" ? "approved" : "next"}
+            type="source"
+            position={Position.Bottom}
           />
         ) : null}
       </div>
-      <div className="node-title">
-        <span className="node-icon" data-category={category}>
-          <Icon size={16} aria-hidden="true" />
-        </span>
-        <strong>{step.label}</strong>
-      </div>
-      <div className="node-meta">
-        <code>
-          {step.operation ||
-            (step.kind === "condition"
-              ? `equals ${String(step.equals ?? "…")}`
-              : step.kind === "review"
-                ? "Approve → save · Reject → end"
-                : "Saved result")}
-        </code>
-        <span>
-          {inputCount} {inputCount === 1 ? "input" : "inputs"}
-        </span>
-      </div>
-      {step.kind === "condition" ? (
-        <>
-          <Handle
-            id="yes"
-            type="source"
-            position={Position.Bottom}
-            style={{ left: "28%" }}
-          />
-          <Handle
-            id="no"
-            type="source"
-            position={Position.Bottom}
-            style={{ left: "75%" }}
-          />
-          <div className="branch-labels">
-            <span>Yes</span>
-            <span>No</span>
-          </div>
-        </>
-      ) : step.kind !== "publish" ? (
-        <Handle
-          id={step.kind === "review" ? "approved" : "next"}
-          type="source"
-          position={Position.Bottom}
-        />
-      ) : null}
-    </div>
-  );
-}
+    );
+  },
+  (previous, next) =>
+    previous.data === next.data && previous.selected === next.selected,
+);
 const nodeTypes = { workflow: WorkflowNode };
 const pretty = (value: unknown) => JSON.stringify(value, null, 2);
 function jsonObject(
@@ -279,7 +318,7 @@ function Choice({
   placeholder?: string;
 }) {
   return (
-    <SelectRoot value={value || undefined} onValueChange={onChange}>
+    <SelectRoot value={value} onValueChange={onChange}>
       <SelectTrigger aria-label={label}>
         <SelectValue placeholder={placeholder} />
       </SelectTrigger>
@@ -295,7 +334,6 @@ function Choice({
 }
 
 function StudioApp() {
-  const flow = useReactFlow();
   const [identity, setIdentity] = useState({
     subject: "author",
     team: "lab",
@@ -309,10 +347,7 @@ function StudioApp() {
   const canAuthor = identity.permissions.includes("author");
   const canSubmit = identity.permissions.includes("submit");
   const registerTrigger = useRef<HTMLButtonElement>(null);
-  const [workflows, setWorkflows] = useState<Draft[]>([]),
-    [dragPositions, setDragPositions] = useState<
-      Record<string, { x: number; y: number }>
-    >({});
+  const [workflows, setWorkflows] = useState<Draft[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null),
     [catalog, setCatalog] = useState<CatalogItem[]>([]),
     [selected, setSelected] = useState("case");
@@ -328,6 +363,15 @@ function StudioApp() {
     [receipt, setReceipt] = useState<Receipt | null>(null);
   const [history, setHistory] = useState<Run[]>([]),
     [view, setView] = useState<WorkspaceView>("build");
+  const historyHeading = useRef<HTMLHeadingElement>(null);
+  const [focusHistoryOnOpen, setFocusHistoryOnOpen] = useState(false);
+  useEffect(() => {
+    if (view === "history" && focusHistoryOnOpen) {
+      setFocusHistoryOnOpen(false);
+      window.scrollTo(0, 0);
+      historyHeading.current?.focus({ preventScroll: true });
+    }
+  }, [view, focusHistoryOnOpen]);
   const [visitedReviewIdentity, setVisitedReviewIdentity] = useState("");
   const reviewIdentity = `${identity.team}:${identity.subject}`;
   useEffect(() => {
@@ -335,6 +379,11 @@ function StudioApp() {
       setVisitedReviewIdentity(reviewIdentity);
   }, [view, loading, reviewIdentity]);
   const [search, setSearch] = useState("");
+  const [providerFilter, setProviderFilter] = useState("all");
+  const [connectionSelection, setConnectionSelection] = useState<{
+    workflow: string;
+    edge: string;
+  } | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(true);
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [runOpen, setRunOpen] = useState(true);
@@ -368,13 +417,6 @@ function StudioApp() {
   const spec = draft?.spec;
   const nodeCount = spec?.nodes.length;
   useEffect(() => {
-    if (view !== "build") return;
-    const frame = requestAnimationFrame(() => {
-      void flow.fitView({ padding: 0.12 });
-    });
-    return () => cancelAnimationFrame(frame);
-  }, [view, spec?.id, nodeCount, flow]);
-  useEffect(() => {
     const page = loading
       ? "Opening workspace"
       : !spec
@@ -395,8 +437,43 @@ function StudioApp() {
   );
   const step = spec?.nodes.find((n) => n.id === selected),
     op = step?.operation ? operations[step.operation] : undefined;
-  const selectStep = (id: string) => {
+  const stepCategory =
+    step &&
+    stepCategories[
+      step.kind === "operation" ? operationCategory(op?.connection) : step.kind
+    ];
+  const stepsById = useMemo(
+    () => new Map(spec?.nodes.map((node) => [node.id, node])),
+    [spec?.nodes],
+  );
+  const selectedConnection =
+    spec && connectionSelection?.workflow === spec.id
+      ? spec.edges.find(
+          (edge) => executionConnectionId(edge) === connectionSelection.edge,
+        )
+      : undefined;
+  const selectedEdgeId = selectedConnection
+    ? executionConnectionId(selectedConnection)
+    : undefined;
+  const connectionSource =
+    selectedConnection && stepsById.get(selectedConnection.source);
+  const connectionDestination =
+    selectedConnection && stepsById.get(selectedConnection.target);
+  const markStepSelected = useCallback((id: string) => {
     setSelected(id);
+    setConnectionSelection(null);
+  }, []);
+  const selectStep = (id: string) => {
+    markStepSelected(id);
+    setInspectorOpen(true);
+  };
+  const selectConnection = (edge: string) => {
+    if (!spec) return;
+    setConnectionSelection((current) =>
+      current?.workflow === spec.id && current.edge === edge
+        ? current
+        : { workflow: spec.id, edge },
+    );
     setInspectorOpen(true);
   };
 
@@ -573,6 +650,24 @@ function StudioApp() {
     setIssues([]);
     setError("");
     setRelease(null);
+  };
+  const commitPositions = (positions: PositionUpdates) => {
+    if (
+      !spec ||
+      !spec.nodes.some((node) => {
+        const position = positions[node.id];
+        return (
+          position &&
+          (position.x !== node.position.x || position.y !== node.position.y)
+        );
+      })
+    )
+      return;
+    edit((copy) => {
+      for (const node of copy.nodes) {
+        if (positions[node.id]) node.position = positions[node.id];
+      }
+    });
   };
   const updateNode = (change: Partial<Step>) =>
     edit((copy) => {
@@ -764,7 +859,7 @@ function StudioApp() {
       spec?.nodes.map((n) => ({
         id: n.id,
         type: "workflow",
-        position: dragPositions[n.id] || n.position,
+        position: n.position,
         data: {
           step: n,
           connection: n.operation
@@ -776,34 +871,42 @@ function StudioApp() {
               : undefined,
           invalid: issues.some((i) => i.node_id === n.id),
         },
-        selected: n.id === selected,
+        selected: n.id === selected && !selectedEdgeId,
       })) || [],
-    [spec, operations, dirty, release, run, issues, selected, dragPositions],
+    [spec, operations, dirty, release, run, issues, selected, selectedEdgeId],
   );
-  const edges = useMemo(
+  const edges = useMemo<Edge[]>(
     () =>
-      spec?.edges.map((e) => ({
-        id: `${e.source}-${e.port}-${e.target}`,
-        source: e.source,
-        target: e.target,
-        sourceHandle: e.port,
-        label:
-          e.port === "next"
-            ? undefined
-            : e.port === "approved"
-              ? "Approved"
-              : e.port === "yes"
-                ? "Yes"
-                : "No",
-        type: "smoothstep",
-        markerEnd: { type: MarkerType.ArrowClosed },
-        style: {
-          stroke: "var(--graph-line)",
-          strokeWidth: 1.6,
-        },
-        labelStyle: { fill: "var(--muted)", fontSize: 12 },
-      })) || [],
-    [spec],
+      spec?.edges.map((edge) => {
+        const id = executionConnectionId(edge);
+        const isSelected = selectedEdgeId === id;
+        const adjacent =
+          !selectedEdgeId &&
+          (edge.source === selected || edge.target === selected);
+        const color = isSelected
+          ? "var(--selected-ink)"
+          : adjacent
+            ? "var(--focus)"
+            : "var(--graph-line)";
+        const from = stepsById.get(edge.source)?.label ?? edge.source;
+        const to = stepsById.get(edge.target)?.label ?? edge.target;
+        const exit = executionExitLabels[edge.port];
+
+        return {
+          id,
+          source: edge.source,
+          target: edge.target,
+          sourceHandle: edge.port,
+          label: edge.port === "next" ? undefined : exit,
+          ariaLabel: `${from} to ${to}, ${exit} exit`,
+          className: adjacent ? "is-adjacent" : undefined,
+          selected: isSelected,
+          type: "smoothstep",
+          markerEnd: { type: MarkerType.ArrowClosed, color },
+          labelStyle: { fill: "var(--muted)", fontSize: 12 },
+        };
+      }) || [],
+    [spec?.edges, selected, selectedEdgeId, stepsById],
   );
   const register = async () => {
     const schema = (text: string) => {
@@ -861,28 +964,54 @@ function StudioApp() {
     );
   };
 
+  const catalogProviders = useMemo(() => {
+    const providers = new Set<string>();
+    const entries = catalog.map((item) => {
+      const identity = resolveProvider(item.operation.connection);
+      providers.add(identity.provider);
+      return { item, identity };
+    });
+    return {
+      entries,
+      options: [
+        { value: "all", label: "All providers" },
+        ...Array.from(providers)
+          .sort((a, b) => a.localeCompare(b))
+          .map((provider) => ({ value: provider, label: provider })),
+      ],
+    };
+  }, [catalog]);
+  const activeProvider = catalogProviders.options.some(
+    ({ value }) => value === providerFilter,
+  )
+    ? providerFilter
+    : "all";
   const query = search.trim().toLowerCase();
-  const visibleCatalog = catalog
-    .map((item) => {
-      const category = operationCategory(item.operation.connection);
-      const description =
-        category === "model"
-          ? "Scripted model"
-          : category === "data"
-            ? "Snowflake · fixture"
-            : "Azure Functions · fixture";
-      return { item, category, description };
-    })
-    .filter(({ item: { operation }, description }) =>
-      [operation.label, operation.id, operation.connection, description]
+  const visibleCatalog = catalogProviders.entries.filter(
+    ({ item: { operation }, identity }) =>
+      (activeProvider === "all" || identity.provider === activeProvider) &&
+      [
+        operation.label,
+        operation.id,
+        operation.connection,
+        identity.provider,
+        identity.service,
+        identity.mode,
+      ]
         .join(" ")
         .toLowerCase()
         .includes(query),
-    );
-  const visibleFlowSteps = flowSteps.filter(({ kind, label }) =>
-    `${label} ${stepCategories[kind].label}`.toLowerCase().includes(query),
   );
+  const visibleFlowSteps =
+    activeProvider === "all"
+      ? flowSteps.filter(({ kind, label }) =>
+          `${label} ${stepCategories[kind].label}`
+            .toLowerCase()
+            .includes(query),
+        )
+      : [];
   const cannotAdd = !!busy || !canAuthor || (nodeCount ?? 0) >= 20;
+  const showWorkflowContext = view === "build" || view === "contract";
 
   return (
     <div className="studio-shell">
@@ -891,14 +1020,25 @@ function StudioApp() {
           <span className="brand-mark">
             <WorkflowIcon size={17} aria-hidden="true" />
           </span>
-          <strong>EVA Studio</strong>
+          <strong className="brand-wordmark">EVA Studio</strong>
         </a>
         {!loading && spec && (
           <div className="product-context">
             <div className="title-line">
-              <h1>{view === "reviews" ? "Human reviews" : spec.name}</h1>
-              {view !== "reviews" && (
-                <Badge variant="outline">
+              {view === "history" ? (
+                <span className="product-context-label">Run history</span>
+              ) : (
+                <h1 title={showWorkflowContext ? spec.name : undefined}>
+                  {view === "reviews" ? "Human reviews" : spec.name}
+                </h1>
+              )}
+              {showWorkflowContext && (
+                <Badge
+                  variant="outline"
+                  data-draft-state={
+                    dirty ? "unsaved" : release ? "published" : "draft"
+                  }
+                >
                   {dirty
                     ? "Unsaved draft"
                     : release
@@ -909,8 +1049,12 @@ function StudioApp() {
             </div>
           </div>
         )}
-        {!loading && spec && view !== "reviews" && (
-          <fieldset className="heading-actions" disabled={!canAuthor}>
+        {!loading && spec && showWorkflowContext && (
+          <fieldset
+            className="heading-actions"
+            aria-label="Workflow actions"
+            disabled={!canAuthor}
+          >
             <Button
               variant="outline"
               size="sm"
@@ -946,7 +1090,7 @@ function StudioApp() {
                 })
               }
             >
-              <Check size={15} /> Save draft
+              <Save size={15} aria-hidden="true" /> Save draft
             </Button>
             <Button
               variant="outline"
@@ -996,7 +1140,8 @@ function StudioApp() {
               }
               onClick={() => setIdentityOpen(true)}
             >
-              Switch fixture identity
+              <UserRoundCog size={15} aria-hidden="true" /> Switch fixture
+              identity
             </Button>
           )}
         </div>
@@ -1101,12 +1246,19 @@ function StudioApp() {
           <Unplug />
           <h1>Workspace unavailable</h1>
           <p role="alert">{error}</p>
-          <Button onClick={() => void load()}>Try again</Button>
+          <Button onClick={() => void load()}>
+            <RefreshCw size={16} aria-hidden="true" />
+            Try again
+          </Button>
         </main>
       ) : (
         <WorkspaceFrame
           view={view}
-          onNavigate={setView}
+          onNavigate={(next) => {
+            if (next === view) return;
+            window.scrollTo(0, 0);
+            setView(next);
+          }}
           libraryOpen={libraryOpen}
           onToggleLibrary={() => setLibraryOpen((open) => !open)}
         >
@@ -1134,6 +1286,15 @@ function StudioApp() {
               </button>
             )}
           </div>
+          {!canAuthor && (
+            <p
+              id="authoring-permission-note"
+              className="section-description workspace-readonly"
+            >
+              Signed in as {identity.subject}. Authoring is read-only; current
+              permissions are checked by the server.
+            </p>
+          )}
           {(view === "reviews" || visitedReviewIdentity === reviewIdentity) && (
             <div hidden={view !== "reviews"}>
               <ReviewInbox
@@ -1148,19 +1309,11 @@ function StudioApp() {
                   setRun(await api<Run>(`/runs/${id}`));
                   setReceipt(null);
                   setHistory(await api<Run[]>("/runs"));
+                  setFocusHistoryOnOpen(true);
                   setView("history");
                 }}
               />
             </div>
-          )}
-          {!canAuthor && (
-            <p
-              id="authoring-permission-note"
-              className="section-description workspace-readonly"
-            >
-              Signed in as {identity.subject}. Authoring is read-only; current
-              permissions are checked by the server.
-            </p>
           )}
           {view === "build" ? (
             <>
@@ -1200,65 +1353,78 @@ function StudioApp() {
                       </button>
                     )}
                   </div>
+                  <div className="provider-filter">
+                    <Choice
+                      label="Filter by provider"
+                      value={activeProvider}
+                      onChange={setProviderFilter}
+                      items={catalogProviders.options}
+                    />
+                  </div>
                   {visibleCatalog.length > 0 && (
                     <>
                       <h3 className="section-label">
                         Operations <span>{visibleCatalog.length}</span>
                       </h3>
                       <div className="catalog-list">
-                        {visibleCatalog.map(
-                          ({ item, category, description }) => {
-                            const { operation } = item;
-                            const Icon = stepCategories[category].icon;
-                            return (
-                              <div key={operation.id} className="catalog-item">
-                                <button
-                                  type="button"
-                                  disabled={
-                                    cannotAdd || item.status !== "approved"
-                                  }
-                                  onClick={() => add(operation)}
+                        {visibleCatalog.map(({ item, identity }) => {
+                          const { operation } = item;
+                          const category = operationCategory(
+                            operation.connection,
+                          );
+                          return (
+                            <div key={operation.id} className="catalog-item">
+                              <button
+                                type="button"
+                                disabled={
+                                  cannotAdd || item.status !== "approved"
+                                }
+                                onClick={() => add(operation)}
+                              >
+                                <span
+                                  className="catalog-icon"
+                                  data-category={category}
                                 >
-                                  <span
-                                    className="catalog-icon"
-                                    data-category={category}
-                                  >
-                                    <Icon size={16} aria-hidden="true" />
-                                  </span>
-                                  <span>
-                                    <strong>{operation.label}</strong>
-                                    <small>{description}</small>
-                                  </span>
-                                  <Plus size={14} aria-hidden="true" />
-                                </button>
-                                {item.status === "draft" && (
-                                  <Button
-                                    size="sm"
-                                    variant="outline"
-                                    disabled={!!busy || !canAuthor}
-                                    onClick={() =>
-                                      void work("Approving", async () => {
-                                        await api(
-                                          `/operations/${operation.id}/approve`,
-                                          "POST",
-                                          {},
-                                        );
-                                        setCatalog(
-                                          await api<CatalogItem[]>("/catalog"),
-                                        );
-                                        setNotice(
-                                          "Synthetic endpoint approved for this workspace.",
-                                        );
-                                      })
-                                    }
-                                  >
-                                    Approve fixture
-                                  </Button>
-                                )}
-                              </div>
-                            );
-                          },
-                        )}
+                                  <ProviderIcon
+                                    connection={operation.connection}
+                                    size={18}
+                                  />
+                                </span>
+                                <span>
+                                  <strong>{operation.label}</strong>
+                                  <small>
+                                    {identity.service} · {identity.mode}
+                                  </small>
+                                </span>
+                                <Plus size={14} aria-hidden="true" />
+                              </button>
+                              {item.status === "draft" && (
+                                <Button
+                                  size="sm"
+                                  variant="outline"
+                                  disabled={!!busy || !canAuthor}
+                                  onClick={() =>
+                                    void work("Approving", async () => {
+                                      await api(
+                                        `/operations/${operation.id}/approve`,
+                                        "POST",
+                                        {},
+                                      );
+                                      setCatalog(
+                                        await api<CatalogItem[]>("/catalog"),
+                                      );
+                                      setNotice(
+                                        "Synthetic endpoint approved for this workspace.",
+                                      );
+                                    })
+                                  }
+                                >
+                                  Approve fixture
+                                </Button>
+                              )}
+                            </div>
+                          );
+                        })}
                       </div>
                     </>
                   )}
@@ -1267,7 +1433,6 @@ function StudioApp() {
                       <h3 className="section-label">Flow control</h3>
                       <div className="flow-step-list">
                         {visibleFlowSteps.map(({ kind, label }) => {
-                          const Icon = stepCategories[kind].icon;
                           return (
                             <button
                               type="button"
@@ -1280,7 +1445,7 @@ function StudioApp() {
                                 className="catalog-icon"
                                 data-category={kind}
                               >
-                                <Icon size={16} aria-hidden="true" />
+                                <WorkflowGlyph kind={kind} />
                               </span>
                               <span>{label}</span>
                               <Plus size={14} aria-hidden="true" />
@@ -1292,7 +1457,9 @@ function StudioApp() {
                   )}
                   {!visibleCatalog.length && !visibleFlowSteps.length && (
                     <p className="empty-copy" role="status">
-                      No matching steps. Clear the search to see the catalog.
+                      {activeProvider === "all"
+                        ? "No matching steps. Clear the search to see the catalog."
+                        : "No matching steps. Clear the search or change the provider filter."}
                     </p>
                   )}
                   {spec.nodes.length >= 20 && (
@@ -1318,9 +1485,15 @@ function StudioApp() {
                 >
                   <div className="canvas-toolbar">
                     <div className="canvas-counts">
-                      <strong>{spec.nodes.length} steps</strong>
-                      <span>·</span>
-                      <span>{spec.edges.length} connections</span>
+                      <strong>
+                        {spec.nodes.length}{" "}
+                        {spec.nodes.length === 1 ? "step" : "steps"}
+                      </strong>
+                      <span aria-hidden="true">·</span>
+                      <span>
+                        {spec.edges.length}{" "}
+                        {spec.edges.length === 1 ? "connection" : "connections"}
+                      </span>
                     </div>
                     <div className="canvas-actions">
                       <Button
@@ -1334,7 +1507,15 @@ function StudioApp() {
                           setDraft({ ...draft!, spec: previous });
                           setUndo(undo.slice(0, -1));
                           if (!previous.nodes.some((n) => n.id === selected))
-                            setSelected(previous.nodes[0].id);
+                            markStepSelected(previous.nodes[0].id);
+                          if (
+                            selectedEdgeId &&
+                            !previous.edges.some(
+                              (edge) =>
+                                executionConnectionId(edge) === selectedEdgeId,
+                            )
+                          )
+                            setConnectionSelection(null);
                           setError("");
                           setDirty(true);
                           setRelease(null);
@@ -1374,41 +1555,34 @@ function StudioApp() {
                     </div>
                   </div>
                   <div className="flow-canvas">
-                    <ReactFlow
+                    <WorkflowCanvas
+                      key={spec.id}
                       nodes={nodes}
                       edges={edges}
                       nodeTypes={nodeTypes}
                       onNodeClick={(_, n) => selectStep(n.id)}
-                      onNodesChange={(changes) =>
-                        changes.forEach((change) => {
-                          if (change.type === "select" && change.selected)
-                            selectStep(change.id);
-                          if (change.type === "position" && change.position) {
-                            if (change.dragging) {
-                              setDragPositions((old) => ({
-                                ...old,
-                                [change.id]: change.position!,
-                              }));
-                            } else {
-                              edit((copy) => {
-                                const n = copy.nodes.find(
-                                  (s) => s.id === change.id,
-                                );
-                                if (n) n.position = change.position!;
-                              });
-                              setDragPositions({});
-                            }
-                          }
-                        })
-                      }
+                      editable={!busy && canAuthor}
+                      onStepSelect={markStepSelected}
+                      onPositionsCommit={commitPositions}
                       onConnect={connect}
+                      onEdgeClick={(_, edge) => selectConnection(edge.id)}
+                      onEdgesChange={(changes) => {
+                        for (const change of changes) {
+                          if (change.type !== "select") continue;
+                          if (change.selected) selectConnection(change.id);
+                          else {
+                            setConnectionSelection((current) =>
+                              current?.edge === change.id ? null : current,
+                            );
+                          }
+                        }
+                      }}
                       onEdgesDelete={(deleted) =>
                         edit((copy) => {
                           copy.edges = copy.edges.filter(
                             (e) =>
                               !deleted.some(
-                                (d) =>
-                                  d.id === `${e.source}-${e.port}-${e.target}`,
+                                (d) => d.id === executionConnectionId(e),
                               ),
                           );
                         })
@@ -1422,27 +1596,7 @@ function StudioApp() {
                           );
                         })
                       }
-                      fitView
-                      fitViewOptions={{ padding: 0.12 }}
-                      minZoom={0.35}
-                      maxZoom={1.5}
-                      nodesDraggable={!busy && canAuthor}
-                      nodesConnectable={!busy && canAuthor}
-                      deleteKeyCode={null}
-                      ariaLabelConfig={{
-                        "controls.zoomIn.ariaLabel": "Zoom in",
-                        "controls.zoomOut.ariaLabel": "Zoom out",
-                        "controls.fitView.ariaLabel": "Fit workflow to canvas",
-                      }}
-                    >
-                      <Background
-                        variant={BackgroundVariant.Dots}
-                        gap={20}
-                        size={1.2}
-                        color="var(--canvas-dot)"
-                      />
-                      <Controls showInteractive={false} />
-                    </ReactFlow>
+                    />
                   </div>
                 </section>
                 <aside
@@ -1454,15 +1608,91 @@ function StudioApp() {
                 >
                   <div className="panel-heading">
                     <div>
-                      <span className="inspector-label">Step inspector</span>
-                      <h2>{step ? step.label : "Select a step"}</h2>
+                      <span className="inspector-label">
+                        {selectedConnection
+                          ? "Connection inspector"
+                          : "Step inspector"}
+                      </span>
+                      <h2>
+                        {selectedConnection
+                          ? "Execution connection"
+                          : step
+                            ? step.label
+                            : "Select a step"}
+                      </h2>
+                      {!selectedConnection && stepCategory && (
+                        <div className="inspector-step-category">
+                          {step?.kind === "operation" ? (
+                            <ProviderIdentity
+                              connection={op?.connection}
+                              compact
+                            />
+                          ) : (
+                            stepCategory.label
+                          )}
+                        </div>
+                      )}
                     </div>
                   </div>
-                  {step ? (
+                  {spec.edges.length > 0 && (
+                    <div className="inspector-edge-picker">
+                      <Choice
+                        label="Inspect execution connection"
+                        placeholder="Inspect a connection"
+                        value={selectedEdgeId ?? ""}
+                        onChange={(id) =>
+                          id === "back-to-step"
+                            ? setConnectionSelection(null)
+                            : selectConnection(id)
+                        }
+                        items={[
+                          ...(selectedConnection
+                            ? [
+                                {
+                                  value: "back-to-step",
+                                  label: "Back to step configuration",
+                                },
+                              ]
+                            : []),
+                          ...spec.edges.map((edge) => ({
+                            value: executionConnectionId(edge),
+                            label: `${stepsById.get(edge.source)?.label ?? edge.source} → ${stepsById.get(edge.target)?.label ?? edge.target} · ${executionExitLabels[edge.port]}`,
+                          })),
+                        ]}
+                      />
+                    </div>
+                  )}
+                  {selectedConnection ? (
+                    <ConnectionDetails
+                      edge={selectedConnection}
+                      source={connectionSource}
+                      destination={connectionDestination}
+                      sourceConnection={
+                        connectionSource?.operation
+                          ? operations[connectionSource.operation]?.connection
+                          : undefined
+                      }
+                      destinationConnection={
+                        connectionDestination?.operation
+                          ? operations[connectionDestination.operation]
+                              ?.connection
+                          : undefined
+                      }
+                    />
+                  ) : step ? (
                     <Tabs defaultValue="configure" key={selected}>
-                      <TabsList className="inspector-tabs">
-                        <TabsTrigger value="configure">Configure</TabsTrigger>
-                        <TabsTrigger value="contract">Contract</TabsTrigger>
+                      <TabsList
+                        className="inspector-tabs"
+                        aria-label="Step inspector views"
+                      >
+                        <TabsTrigger value="configure">
+                          <SlidersHorizontal size={14} aria-hidden="true" />
+                          Configure
+                        </TabsTrigger>
+                        <TabsTrigger value="contract">
+                          <FileJson size={14} aria-hidden="true" />
+                          Contract
+                        </TabsTrigger>
                       </TabsList>
                       <TabsContent value="configure">
                         <fieldset
@@ -1473,48 +1703,36 @@ function StudioApp() {
                           }
                           disabled={!canAuthor}
                         >
-                          <Field label="Step name">
-                            <Input
-                              aria-label="Step name"
-                              value={step.label}
-                              onChange={(e) =>
-                                updateNode({ label: e.target.value })
-                              }
-                            />
-                          </Field>
-                          <div className="meta-row">
-                            <span>Step ID</span>
-                            <code>{step.id}</code>
+                          <div className="inspector-identity">
+                            <Field label="Step name" htmlFor="step-name">
+                              <Input
+                                id="step-name"
+                                value={step.label}
+                                onChange={(e) =>
+                                  updateNode({ label: e.target.value })
+                                }
+                              />
+                            </Field>
+                            <div className="meta-row">
+                              <span>Step ID</span>
+                              <code>{step.id}</code>
+                            </div>
+                            {op && (
+                              <p className="operation-description">
+                                {op.description}
+                              </p>
+                            )}
                           </div>
-                          {op && (
-                            <p className="operation-description">
-                              {op.description}
-                            </p>
-                          )}
                           {step.kind === "review" && step.review && (
-                            <>
+                            <div className="inspector-section inspector-policy">
+                              <h3 className="inspector-section-title">
+                                <WorkflowGlyph kind="review" size={16} /> Review
+                                policy
+                              </h3>
                               <p className="section-description">
                                 One independent reviewer. Approval continues to
                                 the exact saved result; rejection ends the run.
                               </p>
-                              <Button
-                                variant="outline"
-                                size="sm"
-                                disabled={!!busy || !canAuthor}
-                                onClick={() => {
-                                  const target = spec.nodes.find(
-                                    (n) => n.kind === "publish",
-                                  );
-                                  if (target)
-                                    updateNode({
-                                      bindings: structuredClone(
-                                        target.bindings,
-                                      ),
-                                    });
-                                }}
-                              >
-                                Copy saved result fields
-                              </Button>
                               <Field
                                 label="Review expiry (seconds)"
                                 htmlFor="review-expiry"
@@ -1559,24 +1777,54 @@ function StudioApp() {
                                   }
                                 />
                               </Field>
-                            </>
+                            </div>
                           )}
                           {step.kind === "condition" && (
-                            <Field label="Equals">
-                              <Input
-                                aria-label="Condition equals"
-                                value={String(step.equals ?? "")}
-                                onChange={(e) =>
-                                  updateNode({ equals: e.target.value })
-                                }
-                              />
-                            </Field>
+                            <div className="inspector-section">
+                              <h3 className="inspector-section-title">
+                                <WorkflowGlyph kind="condition" size={16} />{" "}
+                                Condition
+                              </h3>
+                              <Field label="Equals">
+                                <Input
+                                  aria-label="Condition equals"
+                                  value={String(step.equals ?? "")}
+                                  onChange={(e) =>
+                                    updateNode({ equals: e.target.value })
+                                  }
+                                />
+                              </Field>
+                            </div>
                           )}
                           <div className="inspector-section">
-                            <span className="eyebrow">INPUT MAPPING</span>
+                            <h3 className="inspector-section-title">
+                              <Network size={16} aria-hidden="true" /> Input
+                              mapping
+                            </h3>
                             <p className="section-description">
                               Choose where each field comes from.
                             </p>
+                            {step.kind === "review" && step.review && (
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={!!busy || !canAuthor}
+                                onClick={() => {
+                                  const target = spec.nodes.find(
+                                    (n) => n.kind === "publish",
+                                  );
+                                  if (target)
+                                    updateNode({
+                                      bindings: structuredClone(
+                                        target.bindings,
+                                      ),
+                                    });
+                                }}
+                              >
+                                <Copy size={15} aria-hidden="true" /> Copy saved
+                                result fields
+                              </Button>
+                            )}
                             {(
                               op?.inputs.map((f) => f.name) ||
                               (step.kind === "condition"
@@ -1709,126 +1957,140 @@ function StudioApp() {
                               </p>
                             </div>
                           </div>
-                          <div className="inspector-section">
-                            <span className="eyebrow">CONNECTIONS</span>
+                          <div className="inspector-section inspector-connections">
+                            <h3 className="inspector-section-title">
+                              <Network size={16} aria-hidden="true" />{" "}
+                              Connections
+                            </h3>
                             <p className="section-description">
                               Connect steps without dragging.
                             </p>
-                            <Field label="From">
-                              <Choice
-                                label="Connection from"
-                                value={connectionFrom}
-                                onChange={(value) => {
-                                  setConnectionFrom(value);
-                                  setConnectionPort(
-                                    spec.nodes.find((n) => n.id === value)
-                                      ?.kind === "condition"
-                                      ? "yes"
-                                      : spec.nodes.find((n) => n.id === value)
-                                            ?.kind === "review"
-                                        ? "approved"
-                                        : "next",
-                                  );
-                                }}
-                                items={spec.nodes
-                                  .filter((n) => n.kind !== "publish")
-                                  .map((n) => ({
-                                    value: n.id,
-                                    label: n.label,
-                                  }))}
-                              />
-                            </Field>
-                            <Field label="Exit">
-                              <Choice
-                                label="Connection exit"
-                                value={connectionPort}
-                                onChange={setConnectionPort}
-                                items={
-                                  spec.nodes.find(
-                                    (n) => n.id === connectionFrom,
-                                  )?.kind === "condition"
-                                    ? [
-                                        { value: "yes", label: "Yes" },
-                                        { value: "no", label: "No" },
-                                      ]
-                                    : spec.nodes.find(
-                                          (n) => n.id === connectionFrom,
-                                        )?.kind === "review"
+                            <div className="connection-fields">
+                              <Field label="From">
+                                <Choice
+                                  label="Connection from"
+                                  value={connectionFrom}
+                                  onChange={(value) => {
+                                    setConnectionFrom(value);
+                                    setConnectionPort(
+                                      spec.nodes.find((n) => n.id === value)
+                                        ?.kind === "condition"
+                                        ? "yes"
+                                        : spec.nodes.find((n) => n.id === value)
+                                              ?.kind === "review"
+                                          ? "approved"
+                                          : "next",
+                                    );
+                                  }}
+                                  items={spec.nodes
+                                    .filter((n) => n.kind !== "publish")
+                                    .map((n) => ({
+                                      value: n.id,
+                                      label: n.label,
+                                    }))}
+                                />
+                              </Field>
+                              <Field label="Exit">
+                                <Choice
+                                  label="Connection exit"
+                                  value={connectionPort}
+                                  onChange={setConnectionPort}
+                                  items={
+                                    spec.nodes.find(
+                                      (n) => n.id === connectionFrom,
+                                    )?.kind === "condition"
                                       ? [
-                                          {
-                                            value: "approved",
-                                            label:
-                                              "Approved (rejection ends run)",
-                                          },
+                                          { value: "yes", label: "Yes" },
+                                          { value: "no", label: "No" },
                                         ]
-                                      : [{ value: "next", label: "Next" }]
+                                      : spec.nodes.find(
+                                            (n) => n.id === connectionFrom,
+                                          )?.kind === "review"
+                                        ? [
+                                            {
+                                              value: "approved",
+                                              label:
+                                                "Approved (rejection ends run)",
+                                            },
+                                          ]
+                                        : [{ value: "next", label: "Next" }]
+                                  }
+                                />
+                              </Field>
+                              <Field label="To">
+                                <Choice
+                                  label="Connection to"
+                                  value={connectionTo}
+                                  onChange={setConnectionTo}
+                                  items={spec.nodes
+                                    .filter((n) => n.id !== connectionFrom)
+                                    .map((n) => ({
+                                      value: n.id,
+                                      label: n.label,
+                                    }))}
+                                />
+                              </Field>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                disabled={
+                                  !connectionFrom || !connectionTo || !!busy
                                 }
-                              />
-                            </Field>
-                            <Field label="To">
-                              <Choice
-                                label="Connection to"
-                                value={connectionTo}
-                                onChange={setConnectionTo}
-                                items={spec.nodes
-                                  .filter((n) => n.id !== connectionFrom)
-                                  .map((n) => ({
-                                    value: n.id,
-                                    label: n.label,
-                                  }))}
-                              />
-                            </Field>
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={
-                                !connectionFrom || !connectionTo || !!busy
-                              }
-                              onClick={() =>
-                                connect({
-                                  source: connectionFrom,
-                                  target: connectionTo,
-                                  sourceHandle: connectionPort,
-                                  targetHandle: null,
-                                })
-                              }
-                            >
-                              <Plus size={14} /> Connect steps
-                            </Button>
-                            {spec.edges
-                              .filter(
-                                (e) =>
-                                  e.source === selected ||
-                                  e.target === selected,
-                              )
-                              .map((e) => (
-                                <div
-                                  className="edge-row"
-                                  key={`${e.source}${e.target}`}
-                                >
-                                  <code>
-                                    {e.source} → {e.target}
-                                  </code>
-                                  <button
-                                    aria-label={`Remove connection ${e.source} to ${e.target}`}
-                                    onClick={() =>
-                                      edit((copy) => {
-                                        copy.edges = copy.edges.filter(
-                                          (x) =>
-                                            x !== e &&
-                                            !(
-                                              x.source === e.source &&
-                                              x.target === e.target &&
-                                              x.port === e.port
-                                            ),
-                                        );
-                                      })
-                                    }
+                                onClick={() =>
+                                  connect({
+                                    source: connectionFrom,
+                                    target: connectionTo,
+                                    sourceHandle: connectionPort,
+                                    targetHandle: null,
+                                  })
+                                }
+                              >
+                                <Network size={14} aria-hidden="true" /> Connect
+                                steps
+                              </Button>
+                            </div>
+                            <ul className="connection-list">
+                              {spec.edges
+                                .filter(
+                                  (e) =>
+                                    e.source === selected ||
+                                    e.target === selected,
+                                )
+                                .map((e) => (
+                                  <li
+                                    className="edge-row"
+                                    key={executionConnectionId(e)}
                                   >
-                                    <X size={13} />
-                                  </button>
-                                </div>
-                              ))}
+                                    <span title={`${e.source} → ${e.target}`}>
+                                      {stepsById.get(e.source)?.label ??
+                                        e.source}{" "}
+                                      →{" "}
+                                      {stepsById.get(e.target)?.label ??
+                                        e.target}{" "}
+                                      · {executionExitLabels[e.port]}
+                                    </span>
+                                    <button
+                                      type="button"
+                                      aria-label={`Remove connection ${e.source} to ${e.target}, ${executionExitLabels[e.port]} exit`}
+                                      onClick={() =>
+                                        edit((copy) => {
+                                          copy.edges = copy.edges.filter(
+                                            (x) =>
+                                              x !== e &&
+                                              !(
+                                                x.source === e.source &&
+                                                x.target === e.target &&
+                                                x.port === e.port
+                                              ),
+                                          );
+                                        })
+                                      }
+                                    >
+                                      <X size={13} />
+                                    </button>
+                                  </li>
+                                ))}
+                            </ul>
                           </div>
                           <Button
                             variant="ghost"
@@ -1846,7 +2108,7 @@ function StudioApp() {
                                     e.target !== selected,
                                 );
                               });
-                              setSelected(
+                              markStepSelected(
                                 spec.nodes.find((n) => n.id !== selected)?.id ||
                                   "",
                               );
@@ -1933,21 +2195,17 @@ function StudioApp() {
                       <ChevronRight size={15} aria-hidden="true" />
                     )}
                   </Button>
+                  {!runOpen && run && (
+                    <span className={`run-dock-status ${run.status}`}>
+                      {runStates[run.status].label}
+                    </span>
+                  )}
                 </div>
                 <div id="run-panel-content" hidden={!runOpen}>
                   <div className="run-setup">
-                    <div>
-                      <h2>Run inputs</h2>
-                      <Button
-                        variant="outline"
-                        disabled={!!busy || !canSubmit}
-                        onClick={() =>
-                          void work("Submitting", () => execute(true))
-                        }
-                      >
-                        <Clock3 size={16} /> Queue durable run
-                      </Button>
-                      <p>
+                    <div className="run-setup-intro">
+                      <h2 id="test-run-inputs">Run inputs</h2>
+                      <p id="test-run-inputs-note">
                         Choose an example or edit the JSON to test the workflow
                         with synthetic inputs.
                       </p>
@@ -1985,11 +2243,13 @@ function StudioApp() {
                             setRunInput(pretty(spec.example_input))
                           }
                         >
-                          Use example inputs
+                          <FileJson size={16} aria-hidden="true" /> Use example
+                          inputs
                         </Button>
                       )}
                       <Textarea
-                        aria-label="Run inputs"
+                        aria-labelledby="test-run-inputs"
+                        aria-describedby="test-run-inputs-note"
                         className="resize-none run-json"
                         value={runInput}
                         onChange={(e) => {
@@ -1997,6 +2257,18 @@ function StudioApp() {
                         }}
                         rows={3}
                       />
+                    </div>
+                    <div className="run-setup-actions">
+                      <Button
+                        variant="outline"
+                        disabled={!!busy || !canSubmit}
+                        onClick={() =>
+                          void work("Submitting", () => execute(true))
+                        }
+                      >
+                        <Clock3 size={16} aria-hidden="true" /> Queue durable
+                        run
+                      </Button>
                     </div>
                   </div>
                   {issues.length > 0 && (
@@ -2059,10 +2331,12 @@ function StudioApp() {
               </section>
             </>
           ) : view === "history" ? (
-            <section className="history-page">
+            <section className="history-page" aria-labelledby="history-heading">
               <div className="page-section-heading">
                 <div>
-                  <h2>Run history</h2>
+                  <h1 id="history-heading" ref={historyHeading} tabIndex={-1}>
+                    Run history
+                  </h1>
                   <p>
                     Inspect a prior run without querying its sources again. Up
                     to 100 recent runs.
@@ -2077,41 +2351,47 @@ function StudioApp() {
                     )
                   }
                 >
-                  Refresh
+                  <RefreshCw size={15} aria-hidden="true" /> Refresh
                 </Button>
               </div>
               {history.length ? (
                 <div className="history-list">
-                  {history.map((item) => (
-                    <button
-                      className="history-row"
-                      key={item.id}
-                      disabled={!!busy}
-                      onClick={() =>
-                        void work("Opening run", async () => {
-                          receiptSequence.current++;
-                          setReceipt(null);
-                          setRun(await api<Run>(`/runs/${item.id}`));
-                        })
-                      }
-                    >
-                      <span className={`history-status ${item.status}`}>
-                        {item.status === "completed" ? (
-                          <CircleCheck size={18} />
-                        ) : (
-                          <CircleHelp size={18} />
-                        )}
-                      </span>
-                      <span>
-                        <strong>{item.workflow_name}</strong>
-                        <code>{item.id}</code>
-                      </span>
-                      <Badge variant="outline">v{item.version}</Badge>
-                      <span className="status-word">{item.status}</span>
-                      <time>{utc(item.created_at)}</time>
-                      <ChevronRight size={16} />
-                    </button>
-                  ))}
+                  {history.map((item) => {
+                    const current = run?.id === item.id;
+                    const { label, icon: StatusIcon } = runStates[item.status];
+                    return (
+                      <button
+                        type="button"
+                        className={`history-row${current ? " selected" : ""}`}
+                        key={item.id}
+                        disabled={!!busy}
+                        aria-current={current ? "true" : undefined}
+                        onClick={() =>
+                          void work("Opening run", async () => {
+                            receiptSequence.current++;
+                            setReceipt(null);
+                            setRun(await api<Run>(`/runs/${item.id}`));
+                          })
+                        }
+                      >
+                        <span className={`history-status ${item.status}`}>
+                          <StatusIcon size={17} aria-hidden="true" />
+                        </span>
+                        <span className="history-entry">
+                          <strong className="history-entry-title">
+                            {item.workflow_name}
+                          </strong>
+                          <code>{item.id}</code>
+                        </span>
+                        <Badge variant="outline">v{item.version}</Badge>
+                        <span className="status-word">{label}</span>
+                        <time dateTime={item.created_at}>
+                          {utc(item.created_at)}
+                        </time>
+                        <ChevronRight size={16} aria-hidden="true" />
+                      </button>
+                    );
+                  })}
                 </div>
               ) : (
                 <div className="run-empty">
@@ -2139,10 +2419,13 @@ function StudioApp() {
               )}
             </section>
           ) : view === "contract" ? (
-            <section className="contract-page">
+            <section
+              className="contract-page"
+              aria-labelledby="contract-heading"
+            >
               <div className="page-section-heading">
                 <div>
-                  <h2>API & Python SDK</h2>
+                  <h2 id="contract-heading">API & Python SDK</h2>
                   <p>
                     The editor and SDK call the same local API and execute the
                     same published definition.
@@ -2150,156 +2433,199 @@ function StudioApp() {
                 </div>
               </div>
               <div className="contract-grid">
-                <div>
-                  <Field label="Workflow name">
-                    <Input
-                      aria-label="Workflow name"
-                      readOnly={!canAuthor}
-                      value={spec.name}
-                      onChange={(e) =>
-                        edit((copy) => {
-                          copy.name = e.target.value;
-                        })
-                      }
-                    />
-                  </Field>
-                  <Field
-                    label="Saved workflows"
-                    hint="Save your current draft before switching workflows."
+                <div className="contract-column">
+                  <section
+                    className="contract-card"
+                    aria-labelledby="workflow-settings-heading"
                   >
-                    <Choice
-                      label="Saved workflows"
-                      value={
-                        workflows.some((w) => w.spec.id === spec.id)
-                          ? spec.id
-                          : ""
-                      }
-                      items={workflows.map((w) => ({
-                        value: w.spec.id,
-                        label: w.spec.name,
-                      }))}
-                      onChange={(id) => {
-                        if (dirty) {
-                          setError(
-                            "Save your current draft before switching workflows.",
-                          );
-                          return;
+                    <h3
+                      id="workflow-settings-heading"
+                      className="contract-card-heading"
+                    >
+                      <WorkflowIcon size={18} aria-hidden="true" /> Workflow
+                      settings
+                    </h3>
+                    <Field label="Workflow name" htmlFor="workflow-name">
+                      <Input
+                        id="workflow-name"
+                        readOnly={!canAuthor}
+                        value={spec.name}
+                        onChange={(e) =>
+                          edit((copy) => {
+                            copy.name = e.target.value;
+                          })
                         }
-                        const target = workflows.find((w) => w.spec.id === id)!;
-                        setDraft(target);
-                        setSelected(target.spec.nodes[0].id);
-                        setUndo([]);
-                        setRelease(null);
-                        setRun(null);
-                        setReceipt(null);
-                        setIssues([]);
-                        setRunInput(pretty(target.spec.example_input));
-                      }}
-                    />
-                  </Field>
-                  <h3>
-                    <Braces size={18} /> Workflow inputs
-                  </h3>
-                  <pre
-                    className="code-block"
-                    tabIndex={0}
-                    aria-label="Workflow inputs JSON"
+                      />
+                    </Field>
+                    <Field
+                      label="Saved workflows"
+                      hint="Save your current draft before switching workflows."
+                    >
+                      <Choice
+                        label="Saved workflows"
+                        value={
+                          workflows.some((w) => w.spec.id === spec.id)
+                            ? spec.id
+                            : ""
+                        }
+                        items={workflows.map((w) => ({
+                          value: w.spec.id,
+                          label: w.spec.name,
+                        }))}
+                        onChange={(id) => {
+                          if (dirty) {
+                            setError(
+                              "Save your current draft before switching workflows.",
+                            );
+                            return;
+                          }
+                          const target = workflows.find(
+                            (w) => w.spec.id === id,
+                          )!;
+                          setDraft(target);
+                          markStepSelected(target.spec.nodes[0].id);
+                          setUndo([]);
+                          setRelease(null);
+                          setRun(null);
+                          setReceipt(null);
+                          setIssues([]);
+                          setRunInput(pretty(target.spec.example_input));
+                        }}
+                      />
+                    </Field>
+                  </section>
+                  <section
+                    className="contract-card"
+                    aria-labelledby="workflow-inputs-heading"
                   >
-                    {pretty(spec.example_input)}
-                  </pre>
-                  <h3>
-                    <Code2 size={18} /> Python SDK
-                  </h3>
-                  <pre
-                    className="code-block"
-                    tabIndex={0}
-                    aria-label="Python SDK example"
+                    <h3
+                      id="workflow-inputs-heading"
+                      className="contract-card-heading"
+                    >
+                      <Braces size={18} aria-hidden="true" /> Workflow inputs
+                    </h3>
+                    <pre
+                      className="code-block"
+                      tabIndex={0}
+                      aria-label="Workflow inputs JSON"
+                    >
+                      {pretty(spec.example_input)}
+                    </pre>
+                  </section>
+                  <section
+                    className="contract-card"
+                    aria-labelledby="python-sdk-heading"
                   >
-                    {sdkSnippet(draft!, dirty)}
-                  </pre>
-                  <p className="section-description">
-                    Run the complete offline SDK rehearsal with{" "}
-                    <code>
-                      uv run --offline --frozen --extra trusted python
-                      scripts/studio_demo.py
-                    </code>{" "}
-                    from the experiment directory.
-                  </p>
+                    <h3
+                      id="python-sdk-heading"
+                      className="contract-card-heading"
+                    >
+                      <Code2 size={18} aria-hidden="true" /> Python SDK
+                    </h3>
+                    <pre
+                      className="code-block"
+                      tabIndex={0}
+                      aria-label="Python SDK example"
+                    >
+                      {sdkSnippet(draft!, dirty)}
+                    </pre>
+                    <p className="section-description">
+                      Run the complete offline SDK rehearsal with{" "}
+                      <code>
+                        uv run --offline --frozen --extra trusted python
+                        scripts/studio_demo.py
+                      </code>{" "}
+                      from the experiment directory.
+                    </p>
+                  </section>
                 </div>
-                <div>
-                  <h3>
-                    <Layers size={18} /> Workflow definition
-                  </h3>
-                  <p className="section-description">{spec.description}</p>
-                  <p className="section-description">
-                    Download this draft, edit it in code, and validate it
-                    through <code>POST /api/validate</code>.
-                  </p>
-                  <Button
-                    variant="outline"
-                    onClick={() => {
-                      const a = document.createElement("a");
-                      a.href = URL.createObjectURL(
-                        new Blob([pretty(spec)], {
-                          type: "application/json",
-                        }),
-                      );
-                      a.download = `${spec.id}.json`;
-                      a.click();
-                      URL.revokeObjectURL(a.href);
-                    }}
+                <div className="contract-column">
+                  <section
+                    className="contract-card"
+                    aria-labelledby="workflow-definition-heading"
                   >
-                    <ArrowDown size={15} /> Export workflow JSON
-                  </Button>
-                  <Button
-                    variant="outline"
-                    ref={importTrigger}
-                    disabled={!!busy || dirty || !canAuthor}
-                    onClick={() => {
-                      setImportOpen(true);
-                      setImportPreview(null);
-                      setError("");
-                    }}
-                  >
-                    <ArrowUpRight size={15} /> Import workflow
-                  </Button>
-                  <Button
-                    variant="outline"
-                    disabled={!!busy || dirty}
-                    onClick={() =>
-                      void work("Exporting", async () => {
-                        const bundle = await api<WorkflowBundle>(
-                          `/workflows/${spec.id}/bundle`,
-                        );
-                        const a = document.createElement("a");
-                        a.href = URL.createObjectURL(
-                          new Blob([JSON.stringify(bundle)], {
-                            type: "application/json",
-                          }),
-                        );
-                        a.download = `${spec.id}.bundle.json`;
-                        a.click();
-                        URL.revokeObjectURL(a.href);
-                        setNotice(
-                          "Bundle exported with operation fixtures and saved tests.",
-                        );
-                      })
-                    }
-                  >
-                    Export workflow bundle
-                  </Button>
-                  <p className="section-description">
-                    Save your draft before importing or exporting a bundle.
-                    Bundles include synthetic operations and tests; imported
-                    operations require fixture approval.
-                  </p>
-                  <pre
-                    className="code-block definition-preview"
-                    tabIndex={0}
-                    aria-label="Workflow definition JSON"
-                  >
-                    {pretty(spec)}
-                  </pre>
+                    <h3
+                      id="workflow-definition-heading"
+                      className="contract-card-heading"
+                    >
+                      <Layers size={18} aria-hidden="true" /> Workflow
+                      definition
+                    </h3>
+                    <p className="section-description">{spec.description}</p>
+                    <p className="section-description">
+                      Download this draft, edit it in code, and validate it
+                      through <code>POST /api/validate</code>.
+                    </p>
+                    <div className="contract-actions">
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          const a = document.createElement("a");
+                          a.href = URL.createObjectURL(
+                            new Blob([pretty(spec)], {
+                              type: "application/json",
+                            }),
+                          );
+                          a.download = `${spec.id}.json`;
+                          a.click();
+                          URL.revokeObjectURL(a.href);
+                        }}
+                      >
+                        <Download size={15} aria-hidden="true" /> Export
+                        workflow JSON
+                      </Button>
+                      <Button
+                        variant="outline"
+                        ref={importTrigger}
+                        disabled={!!busy || dirty || !canAuthor}
+                        onClick={() => {
+                          setImportOpen(true);
+                          setImportPreview(null);
+                          setError("");
+                        }}
+                      >
+                        <Upload size={15} aria-hidden="true" /> Import workflow
+                      </Button>
+                      <Button
+                        variant="outline"
+                        disabled={!!busy || dirty}
+                        onClick={() =>
+                          void work("Exporting", async () => {
+                            const bundle = await api<WorkflowBundle>(
+                              `/workflows/${spec.id}/bundle`,
+                            );
+                            const a = document.createElement("a");
+                            a.href = URL.createObjectURL(
+                              new Blob([JSON.stringify(bundle)], {
+                                type: "application/json",
+                              }),
+                            );
+                            a.download = `${spec.id}.bundle.json`;
+                            a.click();
+                            URL.revokeObjectURL(a.href);
+                            setNotice(
+                              "Bundle exported with operation fixtures and saved tests.",
+                            );
+                          })
+                        }
+                      >
+                        <Download size={15} aria-hidden="true" /> Export
+                        workflow bundle
+                      </Button>
+                    </div>
+                    <p className="section-description">
+                      Save your draft before importing or exporting a bundle.
+                      Bundles include synthetic operations and tests; imported
+                      operations require fixture approval.
+                    </p>
+                    <pre
+                      className="code-block definition-preview"
+                      tabIndex={0}
+                      aria-label="Workflow definition JSON"
+                    >
+                      {pretty(spec)}
+                    </pre>
+                  </section>
                 </div>
               </div>
             </section>
@@ -2396,7 +2722,7 @@ function StudioApp() {
                     variant="outline"
                     disabled={!!busy || !importText.trim()}
                   >
-                    Check import
+                    <ScanSearch size={16} aria-hidden="true" /> Check import
                   </Button>
                   <Button
                     type="button"
@@ -2408,7 +2734,7 @@ function StudioApp() {
                         });
                         setDraft(imported);
                         setWorkflows((old) => [imported, ...old]);
-                        setSelected(imported.spec.nodes[0].id);
+                        markStepSelected(imported.spec.nodes[0].id);
                         setDirty(false);
                         setUndo([]);
                         setIssues([]);
@@ -2561,85 +2887,83 @@ function RunInspector({
   const reviewStatus = run.approval?.status;
   const decisionRecorded =
     reviewStatus === "approved" || reviewStatus === "rejected";
+  const { title, icon: StatusIcon } = runStates[run.status];
+  const executionDetails = run.execution && (
+    <div className="execution-details">
+      <Clock3 size={19} aria-hidden="true" />
+      <div>
+        <strong>
+          Durable execution · attempt {run.execution.attempt} of{" "}
+          {run.execution.max_attempts}
+        </strong>
+        <p>
+          {active && run.execution.next_node
+            ? `Next step: ${run.execution.next_node}. `
+            : ""}
+          This run stays in history when you leave the page.
+          {active && " Restart recovery requires the same saved workspace."}
+        </p>
+        <Button variant="outline" disabled={!!busy} onClick={refresh}>
+          Refresh run status
+        </Button>
+        <details>
+          <summary>
+            <ListChecks size={15} aria-hidden="true" /> Execution events
+          </summary>
+          <ol>
+            {run.execution.events.map((event) => (
+              <li key={event.sequence}>
+                {event.code.replaceAll("_", " ")} ·{" "}
+                <time dateTime={event.time}>{utc(event.time)}</time>
+              </li>
+            ))}
+          </ol>
+        </details>
+      </div>
+    </div>
+  );
+  const approvalDetails = run.approval && (
+    <div className="execution-details">
+      <ShieldCheck size={19} aria-hidden="true" />
+      <div>
+        <strong>Review {run.approval.status}</strong>
+        <p>
+          {run.status === "awaiting_review"
+            ? "Open Review inbox to inspect this proposal and record an independent decision. No worker is occupied while waiting."
+            : decisionRecorded
+              ? "The decision remains in Review inbox. Approval does not override current permissions or evidence requirements."
+              : "The proposal and its evidence remain available in Review inbox."}
+        </p>
+        <code>{run.approval.review_id}</code>
+      </div>
+    </div>
+  );
   return (
-    <div className="run-inspector">
+    <section className="run-inspector" aria-labelledby="run-heading-title">
       <div className="run-header">
-        <div>
-          <span className={`run-status ${run.status}`}>
-            {run.status === "completed" ? (
-              <CircleCheck size={16} />
-            ) : (
-              <CircleHelp size={16} />
-            )}{" "}
-            {
-              {
-                completed: "Run completed",
-                blocked: "Run blocked",
-                queued: "Run queued",
-                running: "Run running",
-                recovering: "Run recovering",
-                awaiting_review: "Awaiting review",
-                rejected: "Review rejected",
-              }[run.status]
-            }
-          </span>
-          <code>{run.id}</code>
+        <div className="run-heading">
+          <div className="run-heading-line">
+            <h2 className="run-heading-title" id="run-heading-title">
+              {run.workflow_name}
+            </h2>
+            <span className={`run-status ${run.status}`}>
+              <StatusIcon size={16} aria-hidden="true" /> {title}
+            </span>
+          </div>
+          <code className="run-id">{run.id}</code>
         </div>
-        <span>
-          <Clock3 size={14} /> {utc(run.created_at)}{" "}
-          <span className="footer-separator">/</span> Version {run.version}
+        <span className="run-header-meta">
+          <Clock3 size={14} aria-hidden="true" />
+          <time dateTime={run.created_at}>{utc(run.created_at)}</time>
+          <span className="footer-separator" aria-hidden="true">
+            ·
+          </span>
+          <span>Version {run.version}</span>
         </span>
       </div>
-      {run.execution && (
-        <div className="execution-details">
-          <Clock3 size={22} />
-          <div>
-            <strong>
-              Durable execution · attempt {run.execution.attempt} of{" "}
-              {run.execution.max_attempts}
-            </strong>
-            <p>
-              {active && run.execution.next_node
-                ? `Next step: ${run.execution.next_node}. `
-                : ""}
-              This run stays in history when you leave the page.
-              {active && " Restart recovery requires the same saved workspace."}
-            </p>
-            <Button variant="outline" disabled={!!busy} onClick={refresh}>
-              Refresh run status
-            </Button>
-            <details>
-              <summary>Execution events</summary>
-              <ol>
-                {run.execution.events.map((event) => (
-                  <li key={event.sequence}>
-                    {event.code.replaceAll("_", " ")} · {utc(event.time)}
-                  </li>
-                ))}
-              </ol>
-            </details>
-          </div>
-        </div>
-      )}
-      {run.approval && (
-        <div className="execution-details">
-          <ShieldCheck size={22} />
-          <div>
-            <strong>Review {run.approval.status}</strong>
-            <p>
-              {run.status === "awaiting_review"
-                ? "Open Review inbox to inspect this proposal and record an independent decision. No worker is occupied while waiting."
-                : decisionRecorded
-                  ? "The decision remains in Review inbox. Approval does not override current permissions or evidence requirements."
-                  : "The proposal and its evidence remain available in Review inbox."}
-            </p>
-            <code>{run.approval.review_id}</code>
-          </div>
-        </div>
-      )}
       {run.reason && (
         <div className="blocked-reason">
-          <ShieldCheck size={22} />
+          <ShieldCheck size={19} aria-hidden="true" />
           <div>
             <strong>{run.reason.code.replaceAll("_", " ")}</strong>
             <p>{run.reason.message}</p>
@@ -2651,40 +2975,68 @@ function RunInspector({
           </div>
         </div>
       )}
-      <div className="evidence-trail" aria-label="Executed steps">
-        {completed.map((s, index) => (
-          <div className="trail-item" key={s.sequence}>
-            <button
-              disabled={!!busy}
-              className={receipt?.id === s.receipt_id ? "selected" : ""}
-              onClick={() => s.receipt_id && inspect(s.receipt_id)}
-            >
-              <CircleCheck size={15} />
-              <span>{s.label}</span>
-              <ArrowUpRight size={13} />
-            </button>
-            {index < completed.length - 1 && <ArrowRight size={16} />}
-          </div>
-        ))}
-        {!completed.length && (
-          <span className="section-description">
+      {active && executionDetails}
+      {run.status === "awaiting_review" && approvalDetails}
+      <section
+        className="evidence-section"
+        aria-labelledby="executed-steps-heading"
+      >
+        <h3 className="evidence-heading" id="executed-steps-heading">
+          <ListChecks size={16} aria-hidden="true" /> Executed steps
+        </h3>
+        {completed.length ? (
+          <ol
+            className="evidence-trail"
+            role="list"
+            aria-labelledby="executed-steps-heading"
+          >
+            {completed.map((s, index) => {
+              const current = !!s.receipt_id && receipt?.id === s.receipt_id;
+              return (
+                <li className="trail-item" key={s.sequence}>
+                  <button
+                    type="button"
+                    disabled={!!busy || !s.receipt_id}
+                    className={current ? "selected" : ""}
+                    aria-current={current ? "true" : undefined}
+                    onClick={() => s.receipt_id && inspect(s.receipt_id)}
+                  >
+                    <CircleCheck size={15} aria-hidden="true" />
+                    <span>{s.label}</span>
+                    <ArrowUpRight size={13} aria-hidden="true" />
+                  </button>
+                  {index < completed.length - 1 && (
+                    <ArrowRight size={16} aria-hidden="true" />
+                  )}
+                </li>
+              );
+            })}
+          </ol>
+        ) : (
+          <p className="section-description evidence-empty">
             No step completed; no result or receipt was published.
-          </span>
+          </p>
         )}
-      </div>
+      </section>
       <div className="run-detail-grid">
-        <div className="saved-result">
-          <span className="eyebrow">SAVED RESULT</span>
+        <section
+          className="saved-result"
+          aria-labelledby="saved-result-heading"
+        >
+          <div className="result-state">
+            <h3 className="eyebrow" id="saved-result-heading">
+              <WorkflowGlyph kind="publish" size={16} /> Saved result
+            </h3>
+            {run.result && (
+              <Badge variant="outline" data-review-state={run.result.review}>
+                {run.result.review === "approved"
+                  ? "Review approved"
+                  : "Review pending"}
+              </Badge>
+            )}
+          </div>
           {run.result ? (
             <>
-              <div className="result-state">
-                <h3>{run.workflow_name}</h3>
-                <Badge variant="outline">
-                  {run.result.review === "approved"
-                    ? "Review approved"
-                    : "Review pending"}
-                </Badge>
-              </div>
               {Object.entries(run.result.fields).map(([key, value]) => (
                 <div className="result-field" key={key}>
                   <div>
@@ -2713,7 +3065,7 @@ function RunInspector({
                 </div>
               ))}
               <p className="result-footnote">
-                <ShieldCheck size={14} />{" "}
+                <ShieldCheck size={14} aria-hidden="true" />{" "}
                 {run.result.review === "approved"
                   ? "Saved after independent review."
                   : "Saved for review."}{" "}
@@ -2731,15 +3083,20 @@ function RunInspector({
                     : "Execution has not finished. No result has been saved yet."}
             </p>
           )}
-        </div>
-        <div className="receipt-detail">
-          <span className="eyebrow">RECEIPT INSPECTOR</span>
+        </section>
+        <section
+          className="receipt-detail"
+          aria-labelledby="receipt-inspector-heading"
+        >
           {receipt ? (
             <>
+              <span className="eyebrow" id="receipt-inspector-heading">
+                <ReceiptText size={16} aria-hidden="true" /> Receipt inspector
+              </span>
               <div className="receipt-title">
                 <h3>{receipt.operation_id}</h3>
                 <span>
-                  <ShieldCheck size={14} /> Verified
+                  <ShieldCheck size={14} aria-hidden="true" /> Verified
                 </span>
               </div>
               <dl>
@@ -2761,11 +3118,18 @@ function RunInspector({
                 </div>
                 <div>
                   <dt>Captured</dt>
-                  <dd>{utc(receipt.captured_at)}</dd>
+                  <dd>
+                    <time dateTime={receipt.captured_at}>
+                      {utc(receipt.captured_at)}
+                    </time>
+                  </dd>
                 </div>
               </dl>
               <details>
-                <summary>Permitted output fields</summary>
+                <summary>
+                  <FileJson size={15} aria-hidden="true" /> Permitted output
+                  fields
+                </summary>
                 <pre
                   className="code-block"
                   tabIndex={0}
@@ -2775,7 +3139,9 @@ function RunInspector({
                 </pre>
               </details>
               <details>
-                <summary>Input provenance</summary>
+                <summary>
+                  <Network size={15} aria-hidden="true" /> Input provenance
+                </summary>
                 {Object.entries(receipt.lineage).map(([field, source]) => (
                   <div className="lineage-row" key={field}>
                     <code>{field}</code>
@@ -2788,10 +3154,12 @@ function RunInspector({
                     </span>
                     {source.receipt_id ? (
                       <button
+                        type="button"
                         disabled={!!busy}
                         onClick={() => inspect(source.receipt_id!)}
                       >
-                        Trace receipt <ArrowUpRight size={12} />
+                        Trace receipt{" "}
+                        <ArrowUpRight size={12} aria-hidden="true" />
                       </button>
                     ) : (
                       <span>Run input</span>
@@ -2801,14 +3169,21 @@ function RunInspector({
               </details>
             </>
           ) : (
-            <p className="empty-copy">
-              Select a completed step to inspect its receipt and field
-              provenance.
-            </p>
+            <>
+              <h3 className="eyebrow" id="receipt-inspector-heading">
+                <ReceiptText size={16} aria-hidden="true" /> Receipt inspector
+              </h3>
+              <p className="empty-copy">
+                Select a completed step to inspect its receipt and field
+                provenance.
+              </p>
+            </>
           )}
-        </div>
+        </section>
       </div>
-    </div>
+      {!active && executionDetails}
+      {run.status !== "awaiting_review" && approvalDetails}
+    </section>
   );
 }
 

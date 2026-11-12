@@ -74,6 +74,42 @@ def test_redesign_requires_bound_ui_and_browser_coverage():
         assert not acceptance.accepted(incomplete)
 
 
+def test_apple_polish_requires_original_and_extended_evidence():
+    report = successful_report()
+    report.update(check_redesign=True, check_apple_polish=True)
+    report["browser"].update(
+        redesignChecks=list(acceptance.REDESIGN_CHECKS),
+        applePolishChecks=list(acceptance.APPLE_POLISH_CHECKS),
+        applePolishAuditCount=acceptance.APPLE_POLISH_AUDITS,
+        applePolishViewports=[{"width": width} for width in (390, 1280, 1440)],
+        checks=["approval coverage"] * 9,
+        accessibility=["axe scan"] * 18,
+    )
+    assert acceptance.accepted(report)
+    for field, value in (
+        ("redesignChecks", ["navigation"]),
+        ("applePolishChecks", None),
+        ("applePolishChecks", ["builder_viewports"] * 7),
+        ("applePolishAuditCount", 5),
+        ("applePolishViewports", [{"width": 390}, {"width": 1440}]),
+        ("applePolishViewports", None),
+        ("applePolishViewports", [None]),
+        ("applePolishViewports", [{"width": []}]),
+        ("checks", ["approval coverage"] * 8),
+        ("accessibility", ["axe scan"] * 17),
+    ):
+        incomplete = deepcopy(report)
+        incomplete["browser"][field] = value
+        assert not acceptance.accepted(incomplete)
+    report["check_redesign"] = False
+    assert not acceptance.accepted(report)
+
+
+def test_apple_polish_preflight_requires_redesign():
+    with pytest.raises(acceptance.AcceptanceFailed, match="apple_polish_requires_redesign"):
+        acceptance.preflight(acceptance.CHROME, check_apple_polish=True)
+
+
 @pytest.fixture
 def alternate_ui(tmp_path, monkeypatch):
     monkeypatch.setattr(acceptance, "ROOT", tmp_path)

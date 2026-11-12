@@ -1,11 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import {
   ArrowUpRight,
+  ReceiptText,
+  FileJson,
+  ClipboardList,
   CheckCheck,
+  Clock3,
   RefreshCw,
-  ShieldCheck,
+  CircleCheck,
+  CircleX,
+  TimerOff,
   X,
 } from "lucide-react";
+import { WorkflowGlyph } from "./workflow-icons";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge, badgeVariants } from "@/components/ui/badge";
@@ -15,7 +22,7 @@ type Api = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
 
 const reviewTime = new Intl.DateTimeFormat("en-US", {
   dateStyle: "medium",
-  timeStyle: "short",
+  timeStyle: "medium",
   timeZone: "UTC",
 });
 
@@ -27,6 +34,12 @@ const reviewStatusLabels: Record<ReviewRecord["status"], string> = {
 };
 
 function ReviewStatus({ status }: { status: ReviewRecord["status"] }) {
+  const StatusIcon = {
+    pending: Clock3,
+    approved: CircleCheck,
+    rejected: CircleX,
+    expired: TimerOff,
+  }[status];
   return (
     <span
       className={badgeVariants({
@@ -36,6 +49,7 @@ function ReviewStatus({ status }: { status: ReviewRecord["status"] }) {
       data-slot="badge"
       data-status={status}
     >
+      <StatusIcon size={12} aria-hidden="true" />
       {reviewStatusLabels[status]}
     </span>
   );
@@ -205,7 +219,7 @@ export function ReviewInbox({
       ) : items.length === 0 ? (
         !failure && (
           <div className="review-empty">
-            <ShieldCheck size={24} aria-hidden="true" />
+            <WorkflowGlyph kind="review" size={24} />
             <h3>No review packets yet</h3>
             <p>
               Queue a workflow with a Review step. Its proposal will appear here
@@ -234,7 +248,13 @@ export function ReviewInbox({
                   <ReviewStatus status={item.status} />
                 </span>
                 <span className="review-list-item-meta">
-                  {item.packet.submitter}
+                  <span>{item.packet.submitter}</span>
+                  <time
+                    dateTime={item.packet.created_at}
+                    title={item.packet.created_at}
+                  >
+                    {reviewTime.format(new Date(item.packet.created_at))} UTC
+                  </time>
                 </span>
                 <code title={item.packet.id}>{item.packet.id}</code>
               </button>
@@ -267,7 +287,9 @@ export function ReviewInbox({
                 className="review-proposal"
                 aria-labelledby="proposal-title"
               >
-                <h4 id="proposal-title">Exact proposal</h4>
+                <h4 id="proposal-title">
+                  <ClipboardList size={16} aria-hidden="true" /> Exact proposal
+                </h4>
                 <div className="review-proposal-fields">
                   {Object.entries(active.packet.fields).map(([key, value]) => (
                     <div className="result-field" key={key}>
@@ -297,8 +319,8 @@ export function ReviewInbox({
               <div className="review-disclosures" key={active.packet.id}>
                 <details className="review-evidence">
                   <summary>
-                    Source receipts (
-                    {Object.keys(active.packet.receipt_digests).length})
+                    <ReceiptText size={15} aria-hidden="true" /> Source receipts
+                    ({Object.keys(active.packet.receipt_digests).length})
                   </summary>
                   {Object.entries(active.packet.receipt_digests).map(
                     ([id, hash]) => (
@@ -321,13 +343,26 @@ export function ReviewInbox({
                         >
                           {id}
                         </Button>
-                        <code>{hash}</code>
+                        <dl className="review-evidence-digest">
+                          <dt>Receipt digest</dt>
+                          <dd>
+                            <code>{hash}</code>
+                          </dd>
+                        </dl>
                       </div>
                     ),
                   )}
                   {evidence && (
                     <div className="review-evidence-body">
                       <h4>{evidence.operation_id}</h4>
+                      <p className="review-evidence-meta">
+                        <span>Verified</span>
+                        <time dateTime={evidence.captured_at}>
+                          Captured{" "}
+                          {reviewTime.format(new Date(evidence.captured_at))}{" "}
+                          UTC
+                        </time>
+                      </p>
                       <pre
                         className="code-block"
                         tabIndex={0}
@@ -339,7 +374,9 @@ export function ReviewInbox({
                   )}
                 </details>
                 <details className="review-packet-details">
-                  <summary>Packet details</summary>
+                  <summary>
+                    <FileJson size={15} aria-hidden="true" /> Packet details
+                  </summary>
                   <dl className="review-metadata">
                     <div>
                       <dt>Packet ID</dt>
@@ -357,6 +394,16 @@ export function ReviewInbox({
                       <dt>Review step</dt>
                       <dd>
                         <code>{active.packet.node_id}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Submitted (UTC)</dt>
+                      <dd>
+                        <time dateTime={active.packet.created_at}>
+                          {reviewTime.format(
+                            new Date(active.packet.created_at),
+                          )}
+                        </time>
                       </dd>
                     </div>
                     <div>
@@ -381,25 +428,53 @@ export function ReviewInbox({
                 </details>
               </div>
               {active.decision ? (
-                <div className="review-decision" role="status">
+                <div
+                  className="review-decision"
+                  data-status={active.status}
+                  role="status"
+                >
                   {active.status === "approved" ? (
                     <CheckCheck size={20} aria-hidden="true" />
                   ) : (
                     <X size={20} aria-hidden="true" />
                   )}
-                  <div>
+                  <div className="review-decision-body">
                     <h4 ref={recordedDecisionRef} tabIndex={-1}>
                       {active.status === "approved"
                         ? "Approval recorded"
                         : "Rejection recorded"}
                     </h4>
-                    <p>
-                      {active.decision.reviewer} ·{" "}
-                      {new Date(active.decision.decided_at).toISOString()}
+                    <dl className="review-decision-meta">
+                      <div>
+                        <dt>Reviewed by</dt>
+                        <dd>{active.decision.reviewer}</dd>
+                      </div>
+                      <div>
+                        <dt>Recorded (UTC)</dt>
+                        <dd>
+                          <time
+                            dateTime={active.decision.decided_at}
+                            title={active.decision.decided_at}
+                          >
+                            {reviewTime.format(
+                              new Date(active.decision.decided_at),
+                            )}
+                          </time>
+                        </dd>
+                      </div>
+                    </dl>
+                    <p className="review-decision-reason">
+                      {active.decision.reason}
                     </p>
-                    <p>{active.decision.reason}</p>
-                    <code>{active.decision.id}</code>
-                    <p>Check run history for the execution outcome.</p>
+                    <p className="section-description">
+                      Check run history for the execution outcome.
+                    </p>
+                    <dl className="review-decision-reference">
+                      <dt>Decision ID</dt>
+                      <dd>
+                        <code>{active.decision.id}</code>
+                      </dd>
+                    </dl>
                   </div>
                 </div>
               ) : active.status === "pending" ? (
@@ -416,11 +491,22 @@ export function ReviewInbox({
                     id="review-decision-title"
                     className="review-decision-heading"
                   >
-                    Record a decision
+                    <WorkflowGlyph kind="review" size={16} /> Record a decision
                   </h4>
-                  <label className="field-label" htmlFor="review-reason">
-                    Decision reason
-                  </label>
+                  {blockedReason && (
+                    <p
+                      id="review-decision-access"
+                      className="review-decision-description"
+                    >
+                      {blockedReason}
+                    </p>
+                  )}
+                  <div className="review-decision-label">
+                    <label className="field-label" htmlFor="review-reason">
+                      Decision reason
+                    </label>
+                    <span aria-hidden="true">Required</span>
+                  </div>
                   <Textarea
                     ref={reasonRef}
                     id="review-reason"
@@ -435,7 +521,11 @@ export function ReviewInbox({
                       setInvalid(false);
                     }}
                     aria-invalid={invalid}
-                    aria-describedby="review-decision-help"
+                    aria-describedby={
+                      blockedReason
+                        ? "review-decision-access review-decision-help"
+                        : "review-decision-help"
+                    }
                   />
                   <p
                     id="review-decision-help"
@@ -443,8 +533,7 @@ export function ReviewInbox({
                   >
                     {invalid
                       ? "Enter a reason before recording a decision."
-                      : blockedReason ||
-                        "Your decision applies to this exact proposal."}
+                      : "Your decision applies to this exact proposal."}
                   </p>
                   <div className="review-actions">
                     <Button type="submit" disabled={!!busy || !!blockedReason}>
@@ -461,8 +550,9 @@ export function ReviewInbox({
                   </div>
                 </form>
               ) : (
-                <div className="review-decision">
-                  <div>
+                <div className="review-decision" data-status="expired">
+                  <Clock3 size={20} aria-hidden="true" />
+                  <div className="review-decision-body">
                     <h4>Review expired</h4>
                     <p>
                       Start a new run with current evidence to request another

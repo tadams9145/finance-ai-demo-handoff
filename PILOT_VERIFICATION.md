@@ -1,11 +1,34 @@
 # Offline pilot verification — 11 November 2026
 
+## Current icon verification gate
+
+The latest build is `provenance/icon-system/ui`. The [icon handoff](ICON_SYSTEM_HANDOFF.md)
+records the shared Lucide vocabulary and extended action/evidence coverage. Type
+checking, formatting, build, component/provider/drag regressions and live SDK
+consumers passed. Chrome closed during launch, so no new visual or browser pass
+is claimed. Earlier results below belong to their specific builds.
+
+## Prior provider and connection verification gate
+
+The latest isolated build is `provenance/provider-connections/ui`. It includes
+provider identity and connection inspection plus the prior drag optimization.
+252 guarded Studio tests, component/provider/mapping regressions, canvas-state
+checks, typechecking, formatting and build passed. The [latest full attempt](provenance/automated-acceptance/20261112T153604Z-62e6f394/report.json)
+passed preflight and all three SDK consumers over loopback HTTP. Chrome closed
+during launch; zero browser assertions, accessibility scans or new screenshots
+ran. Aggregate acceptance remains failed with cleanup passed. See the
+[current handoff](PROVIDER_CONNECTIONS_HANDOFF.md) for preview and verification.
+
+The earlier precision UI build passed 22 browser checks and 18 axe scans in
+[its report](provenance/automated-acceptance/20261111T225834Z-e91d2554/report.json).
+That is historical evidence and does not validate the later drag/provider changes.
+
 ## Decision
 
 The subsequent Stack AI-inspired UI redesign also passed full live acceptance:
 9 workflow/browser checks, 6 redesign checks, 12 axe scans with no detected
 violations, and all 3 installed SDK consumers over real HTTP. See the
-[redesign handoff](UI_REDESIGN_HANDOFF.md) for the current preview, exact scope,
+[redesign handoff](UI_REDESIGN_HANDOFF.md) for that preview, exact scope,
 screenshots and retained correction history. The accepted original UI build and
 historical results below remain preserved.
 
