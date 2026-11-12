@@ -110,7 +110,13 @@ function safeMessage(error) {
   let message = error instanceof Error ? error.message : String(error);
   for (const code of accessCodes)
     message = message.replaceAll(code, "[fixture code]");
-  return message.slice(0, 2000);
+  // Launch command lines can consume the whole diagnostic budget. Preserve the
+  // end as well, where Chromium reports its exit signal and failure reason.
+  return message.length <= 4000
+    ? message
+    : message.slice(0, 1800) +
+        "\n… diagnostic truncated …\n" +
+        message.slice(-2200);
 }
 
 function deadline(promise, ms, message) {

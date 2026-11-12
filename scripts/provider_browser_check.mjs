@@ -1,5 +1,6 @@
 /** Provider and connection checks for the owned foreground acceptance browser. */
 import assert from "node:assert/strict";
+import fs from "node:fs";
 import path from "node:path";
 
 async function chooseWithKeyboard(page, trigger, name, focused) {
@@ -167,7 +168,30 @@ export async function exerciseProviderBuilder({
 
   phase("provider builder: narrow details and picker");
   try {
+    // Radix closes Select on window resize. Await that event and its layout
+    // frames before opening the picker, rather than racing the resize callback.
+    await page.evaluate(({ width, height }) => {
+      window.__evaProviderResizeReady =
+        innerWidth === width && innerHeight === height;
+      if (!window.__evaProviderResizeReady) {
+        window.addEventListener(
+          "resize",
+          () => {
+            requestAnimationFrame(() =>
+              requestAnimationFrame(() => {
+                window.__evaProviderResizeReady = true;
+              }),
+            );
+          },
+          { once: true },
+        );
+      }
+    }, mobile);
     await page.setViewportSize(mobile);
+    await page.waitForFunction(() => window.__evaProviderResizeReady === true);
+    await page.evaluate(() => {
+      delete window.__evaProviderResizeReady;
+    });
     await mappings.getByText("customer_id", { exact: true }).first().waitFor();
     const overflowPixels = await page.evaluate(
       () =>
@@ -178,6 +202,9 @@ export async function exerciseProviderBuilder({
       overflowPixels <= 2,
       `Narrow connection details overflow by ${overflowPixels}px`,
     );
+    await choice.scrollIntoViewIfNeeded();
+    await choice.focus();
+    await focused(choice);
     await choice.press("Enter");
     const listbox = page.getByRole("listbox");
     await listbox.waitFor();
@@ -193,6 +220,24 @@ export async function exerciseProviderBuilder({
       path: path.join(output, "provider-connections-mobile.png"),
       fullPage: true,
     });
+  } catch (error) {
+    await page.screenshot({
+      path: path.join(output, "provider-picker-failure.png"),
+      fullPage: true,
+    });
+    const state = await choice.evaluate((trigger) => ({
+      expanded: trigger.getAttribute("aria-expanded"),
+      focused: trigger === document.activeElement,
+      documentFocused: document.hasFocus(),
+      listboxes: document.querySelectorAll('[role="listbox"]').length,
+      viewport: { width: innerWidth, height: innerHeight },
+      trigger: trigger.getBoundingClientRect().toJSON(),
+    }));
+    fs.writeFileSync(
+      path.join(output, "provider-picker-failure.json"),
+      JSON.stringify(state, null, 2) + "\n",
+    );
+    throw error;
   } finally {
     await page.setViewportSize(originalViewport);
   }

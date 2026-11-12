@@ -1,38 +1,51 @@
 """Small HTTP SDK: the same API used by the visual studio. No credential discovery."""
 
-import math
 import re
 import time
-from typing import Any, Protocol
+from collections.abc import Callable, Iterator
+from copy import deepcopy
+from functools import wraps
+from types import TracebackType
+from typing import Any, Protocol, Self, cast
 from uuid import uuid4
 
 from .bundles import ConnectorPack, WorkflowBundle
-from .contracts import Operation, Wire, Workflow, comparison_key
+from .contracts import Operation, Wire, Workflow, comparison_key, safe_field
+from .errors import StudioRequestError, StudioWaitTimeout, _diagnostic
 from .models import Evidence, RunView
+from .observation import EvidenceTrace, _EvidenceWalk, _Observation
+from .response_models import (
+    CatalogResponse,
+    ConnectorResponse,
+    DraftResponse,
+    HistoryResponse,
+    ImportPreviewResponse,
+    OperationResponse,
+    ReleaseResponse,
+    ValidationResponse,
+)
 from .reviews import DecisionRequest, ReviewRecord
+from .transports import LoopbackTransport
+
+__all__ = ["Client", "StudioRequestError", "StudioWaitTimeout", "Transport"]
 
 
 class Transport(Protocol):
-    def request(self, method: str, url: str, **kwargs: Any) -> Any: ...
+    def request(
+        self, method: str, url: str, *, json: Any, headers: dict[str, str], follow_redirects: bool
+    ) -> Any: ...
 
 
-class StudioRequestError(RuntimeError):
-    """A bounded diagnostic. Request keys allow explicit replay after a lost response."""
+def _mutation[**Params, Result](method: Callable[Params, Result]) -> Callable[Params, Result]:
+    @wraps(method)
+    def wrapped(*args: Params.args, **kwargs: Params.kwargs) -> Result:
+        try:
+            return method(*args, **kwargs)
+        except StudioRequestError as error:
+            error.mark_dispatched()
+            raise
 
-    def __init__(self, message: str, *, status_code: int | None = None):
-        super().__init__(message)
-        self.status_code = status_code
-        self.request_key: str | None = None
-
-
-class StudioWaitTimeout(TimeoutError):
-    """Waiting stopped; the accepted run remains available and was not cancelled."""
-
-    def __init__(self, run_id: str):
-        super().__init__(
-            "Waiting timed out. Inspect the existing run; do not submit a replacement."
-        )
-        self.run_id = run_id
+    return wrapped
 
 
 def _identifier(value: Any, pattern: str = r"[a-z][a-z0-9_.-]{0,63}") -> str:
@@ -70,25 +83,94 @@ def _read_model[Model: Wire](model: type[Model], value: Any) -> Model:
     raise StudioRequestError("Invalid Studio response shape or state.")
 
 
+def _diagnostic_locations(body: Any) -> tuple[set[str], set[str]]:
+    if type(body) is not dict:
+        return set(), set()
+    spec = body.get("spec", body)
+    if type(spec) is not dict:
+        return set(), set()
+    raw_inputs = spec.get("inputs")
+    fields: set[str] = set()
+    if type(raw_inputs) is dict:
+        fields.update(key for key in raw_inputs if type(key) is str and safe_field(key))
+    elif type(raw_inputs) is list:
+        fields.update(
+            item["name"]
+            for item in raw_inputs
+            if type(item) is dict and type(item.get("name")) is str and safe_field(item["name"])
+        )
+    nodes: set[str] = set()
+    raw_nodes = spec.get("nodes")
+    if type(raw_nodes) is list:
+        for node in raw_nodes:
+            if type(node) is not dict:
+                continue
+            node_id = node.get("id")
+            if type(node_id) is str and re.fullmatch(r"[a-z][a-z0-9_.-]{0,63}", node_id):
+                nodes.add(node_id)
+            bindings = node.get("bindings")
+            if type(bindings) is dict:
+                fields.update(key for key in bindings if type(key) is str and safe_field(key))
+    return fields, nodes
+
+
 def _request_inputs_key(inputs: dict[str, Any]) -> str:
     try:
         return comparison_key(inputs)
     except (ValueError, TypeError, RecursionError):
         pass
-    raise StudioRequestError("Invalid Studio run inputs.")
+    raise StudioRequestError(
+        "Invalid Studio run inputs.", code="invalid_inputs", outcome="not_sent"
+    )
 
 
 class Client:
     def __init__(self, transport: Transport):
         self.transport = transport
+        self._owned_transport: LoopbackTransport | None = None
+        self._closed = False
         self.csrf = self._object("GET", "/api/session", {"csrf": str})["csrf"]
         if re.fullmatch(r"[A-Za-z0-9_-]{1,256}", self.csrf) is None:
             raise StudioRequestError("Invalid Studio session response.")
 
+    @classmethod
+    def loopback(cls, base_url: str, *, timeout: float = 5) -> Self:
+        transport = LoopbackTransport(base_url, timeout=timeout)
+        try:
+            client = cls(transport)
+        except BaseException:
+            transport.close()
+            raise
+        client._owned_transport = transport
+        return client
+
+    def close(self) -> None:
+        self._closed = True
+        self.csrf = ""
+        if self._owned_transport is not None:
+            self._owned_transport.close()
+
+    def __enter__(self) -> Self:
+        return self
+
+    def __exit__(
+        self,
+        exc_type: type[BaseException] | None,
+        exc_value: BaseException | None,
+        traceback: TracebackType | None,
+    ) -> None:
+        self.close()
+
     def _call(self, method: str, path: str, body: Any = None) -> Any:
-        failed = False
+        if self._closed:
+            raise StudioRequestError(
+                "The Studio client is closed.", code="client_closed", outcome="not_sent"
+            )
+        write = method != "GET" and path not in {"/api/validate", "/api/imports/preview"}
+        fields, nodes = _diagnostic_locations(body)
+        status: int | None = None
+        received = decoded = transport_closed = False
         value: Any = None
-        status_code = None
         try:
             response = self.transport.request(
                 method,
@@ -97,21 +179,40 @@ class Client:
                 headers={"x-studio-csrf": getattr(self, "csrf", "")},
                 follow_redirects=False,
             )
-            if type(response.status_code) is not int or not 100 <= response.status_code <= 599:
-                failed = True
-            elif not 200 <= response.status_code < 300:
-                failed = True
-                status_code = response.status_code
-            else:
+            received = True
+            candidate = response.status_code
+            if type(candidate) is int and 100 <= candidate <= 599:
+                status = candidate
                 value = response.json()
-        except Exception:
-            failed = True
-        if failed:
-            raise StudioRequestError(
-                "Studio request failed. Inspect local history before retrying.",
-                status_code=status_code,
+                decoded = True
+        except StudioRequestError as transport_error:
+            transport_closed = (
+                not received
+                and type(transport_error.outcome) is str
+                and transport_error.outcome == "not_sent"
+                and type(transport_error.code) is str
+                and transport_error.code == "client_closed"
             )
-        return value
+        except Exception:
+            pass
+        if transport_closed:
+            raise StudioRequestError(
+                "The Studio transport is closed.", code="client_closed", outcome="not_sent"
+            )
+        if status is not None:
+            if not 200 <= status < 300:
+                raise _diagnostic(status, value, write=write, fields=fields, nodes=nodes)
+            if decoded:
+                return value
+        code = "invalid_response" if received else "transport_error"
+        error = StudioRequestError(
+            "Studio request failed. Inspect local history before retrying.",
+            status_code=status,
+            code=code,
+        )
+        if write:
+            error.mark_dispatched()
+        raise error
 
     def _object(self, method: str, path: str, shape: Shape, body: Any = None) -> dict[str, Any]:
         return _record(self._call(method, path, body), shape)
@@ -122,13 +223,14 @@ class Client:
             raise StudioRequestError("Invalid Studio response shape.")
         return [_record(item, shape) for item in value]
 
-    def workflows(self) -> list[dict[str, Any]]:
-        return self._list("/api/workflows", _DRAFT)
+    def workflows(self) -> list[DraftResponse]:
+        return cast(list[DraftResponse], self._list("/api/workflows", _DRAFT))
 
-    def catalog(self) -> list[dict[str, Any]]:
-        return self._list("/api/catalog", _OPERATION)
+    def catalog(self) -> list[CatalogResponse]:
+        return cast(list[CatalogResponse], self._list("/api/catalog", _OPERATION))
 
-    def register(self, operation: dict[str, Any] | Operation) -> dict[str, Any]:
+    @_mutation
+    def register(self, operation: dict[str, Any] | Operation) -> OperationResponse:
         if isinstance(operation, Operation):
             operation = operation.model_dump()
         operation_id = _identifier(operation.get("id"))
@@ -136,9 +238,10 @@ class Client:
         _expect_identity(record["operation"], "id", operation_id)
         _expect_identity(record, "status", "draft")
         _read_model(Operation, record["operation"])
-        return record
+        return cast(OperationResponse, record)
 
-    def register_connector(self, pack: ConnectorPack) -> dict[str, Any]:
+    @_mutation
+    def register_connector(self, pack: ConnectorPack) -> ConnectorResponse:
         record = self._object(
             "POST",
             "/api/connectors",
@@ -149,22 +252,26 @@ class Client:
         _expect_identity(record, "version", pack.version)
         if record["operations"] != [op.id for op in pack.operations] or record["status"] != "draft":
             raise StudioRequestError("Invalid Studio connector response.")
-        return record
+        return cast(ConnectorResponse, record)
 
-    def preview_import(self, document: str) -> dict[str, Any]:
-        return self._object(
-            "POST",
-            "/api/imports/preview",
-            {"workflow": dict, "operations": list, "valid": bool, "issues": list},
-            {"document": document},
+    def preview_import(self, document: str) -> ImportPreviewResponse:
+        return cast(
+            ImportPreviewResponse,
+            self._object(
+                "POST",
+                "/api/imports/preview",
+                {"workflow": dict, "operations": list, "valid": bool, "issues": list},
+                {"document": document},
+            ),
         )
 
-    def import_bundle(self, bundle: WorkflowBundle) -> dict[str, Any]:
+    @_mutation
+    def import_bundle(self, bundle: WorkflowBundle) -> DraftResponse:
         record = self._object("POST", "/api/imports", _DRAFT, {"document": bundle.dumps()})
         _expect_identity(record["spec"], "id", bundle.content.workflow.id)
         if record["revision"] != 1:
             raise StudioRequestError("Invalid Studio draft revision.")
-        return record
+        return cast(DraftResponse, record)
 
     def export_bundle(self, workflow_id: str) -> WorkflowBundle:
         workflow_id = _identifier(workflow_id)
@@ -177,16 +284,17 @@ class Client:
         except (ValueError, TypeError, RecursionError):
             raise StudioRequestError("Invalid Studio bundle response.") from None
 
-    def approve(self, operation_id: str) -> dict[str, Any]:
+    @_mutation
+    def approve(self, operation_id: str) -> OperationResponse:
         operation_id = _identifier(operation_id)
         record = self._object("POST", f"/api/operations/{operation_id}/approve", _OPERATION, {})
         _expect_identity(record["operation"], "id", operation_id)
         _expect_identity(record, "status", "approved")
         _read_model(Operation, record["operation"])
-        return record
+        return cast(OperationResponse, record)
 
-    def history(self) -> list[dict[str, Any]]:
-        return self._list("/api/runs", _HISTORY)
+    def history(self) -> list[HistoryResponse]:
+        return cast(list[HistoryResponse], self._list("/api/runs", _HISTORY))
 
     def inspect(self, run_id: str) -> dict[str, Any]:
         return self._inspect(run_id)[0]
@@ -198,12 +306,16 @@ class Client:
         _expect_identity(run, "id", run_id)
         return run, view
 
-    def validate(self, spec: dict[str, Any] | Workflow) -> dict[str, Any]:
+    def validate(self, spec: dict[str, Any] | Workflow) -> ValidationResponse:
         if isinstance(spec, Workflow):
             spec = spec.model_dump()
-        return self._object("POST", "/api/validate", {"valid": bool, "issues": list}, spec)
+        return cast(
+            ValidationResponse,
+            self._object("POST", "/api/validate", {"valid": bool, "issues": list}, spec),
+        )
 
-    def save(self, spec: dict[str, Any] | Workflow, revision: int) -> dict[str, Any]:
+    @_mutation
+    def save(self, spec: dict[str, Any] | Workflow, revision: int) -> DraftResponse:
         if isinstance(spec, Workflow):
             spec = spec.model_dump()
         workflow_id = _identifier(spec.get("id"))
@@ -213,9 +325,10 @@ class Client:
         _expect_identity(draft["spec"], "id", workflow_id)
         if draft["revision"] != revision + 1:
             raise StudioRequestError("Invalid Studio draft revision.")
-        return draft
+        return cast(DraftResponse, draft)
 
-    def publish(self, workflow_id: str, revision: int) -> dict[str, Any]:
+    @_mutation
+    def publish(self, workflow_id: str, revision: int) -> ReleaseResponse:
         workflow_id = _identifier(workflow_id)
         release = self._object(
             "POST", f"/api/workflows/{workflow_id}/publish", _RELEASE, {"revision": revision}
@@ -227,24 +340,26 @@ class Client:
             or release["version"] < 1
         ):
             raise StudioRequestError("Invalid Studio release response.")
-        return release
+        return cast(ReleaseResponse, release)
 
     def run(
         self, release_id: str, inputs: dict[str, Any], key: str | None = None
     ) -> dict[str, Any]:
         return self._start_run(release_id, inputs, key)[0]
 
+    @_mutation
     def _start_run(
         self, release_id: str, inputs: dict[str, Any], key: str | None, *, durable: bool = False
     ) -> tuple[dict[str, Any], RunView]:
         release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
         request_key = uuid4().hex if key is None else _identifier(key, r"[A-Za-z0-9_-]{8,80}")
         try:
-            input_key = _request_inputs_key(inputs)
+            snapshot = deepcopy(inputs)
+            input_key = _request_inputs_key(snapshot)
             run = self._call(
                 "POST",
                 "/api/submissions" if durable else "/api/runs",
-                {"release_id": release_id, "inputs": inputs, "idempotency_key": request_key},
+                {"release_id": release_id, "inputs": snapshot, "idempotency_key": request_key},
             )
             view = _read_model(RunView, run)
             _expect_identity(run, "release_id", release_id)
@@ -283,32 +398,61 @@ class Client:
         _identifier(key, r"[A-Za-z0-9_-]{8,80}")
         return self._start_run(release_id, inputs, key, durable=True)[1]
 
-    def wait_for_run(self, run_id: str, *, timeout: float = 30, interval: float = 0.2) -> RunView:
-        """Poll only. Timeout and transport failure never resubmit or cancel the run."""
+    def watch_run(
+        self,
+        run_id: str,
+        *,
+        timeout: float = 30,
+        interval: float = 0.2,
+        max_polls: int = 150,
+    ) -> Iterator[RunView]:
+        """Yield changed snapshots until a settled state or an observation limit."""
         _identifier(run_id, r"run_[a-f0-9]{24}")
-        if (
-            not math.isfinite(timeout)
-            or not 0 <= timeout <= 300
-            or not math.isfinite(interval)
-            or not 0.01 <= interval <= 5
-        ):
-            raise ValueError("Use a bounded wait timeout and polling interval.")
-        deadline = time.monotonic() + timeout
+        observation = _Observation(run_id, timeout, interval, max_polls)
         while True:
             run = self.get_run(run_id)
-            if run.status in ("completed", "blocked", "rejected", "awaiting_review"):
-                return run
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise StudioWaitTimeout(run_id)
-            time.sleep(min(interval, remaining))
+            if observation.accept(run):
+                yield run
+            if observation.settled:
+                return
+            time.sleep(observation.delay())
+            observation.check_deadline()
 
+    def wait_for_run(self, run_id: str, *, timeout: float = 30, interval: float = 0.2) -> RunView:
+        """Poll only. Timeout and transport failure never resubmit or cancel the run."""
+        latest = None
+        for run in self.watch_run(run_id, timeout=timeout, interval=interval, max_polls=30_001):
+            latest = run
+        assert latest is not None
+        return latest
+
+    def trace_evidence(
+        self,
+        run_id: str,
+        receipt_id: str,
+        *,
+        max_depth: int = 8,
+        max_receipts: int = 64,
+    ) -> EvidenceTrace:
+        """Read verified receipt lineage within explicit depth and count limits."""
+        _identifier(run_id, r"run_[a-f0-9]{24}")
+        _identifier(receipt_id, r"rcp_[a-f0-9]{24}")
+        walk = _EvidenceWalk(receipt_id, max_depth, max_receipts)
+        while walk.pending:
+            current, depth = walk.pending.popleft()
+            walk.accept(self.get_evidence(run_id, current), depth)
+        return walk.finish()
+
+    @_mutation
     def sign_in_fixture(self, access_code: str) -> None:
         """Local synthetic host opt-in only; never a production authentication flow."""
         record = self._object(
             "POST", "/api/session/identity", {"csrf": str}, {"access_code": access_code}
         )
-        self.csrf = _identifier(record["csrf"], r"[A-Za-z0-9_-]{1,256}")
+        csrf = record["csrf"]
+        if re.fullmatch(r"[A-Za-z0-9_-]{1,256}", csrf) is None:
+            raise StudioRequestError("Invalid Studio session response.")
+        self.csrf = csrf
 
     def reviews(self) -> list[ReviewRecord]:
         value = self._call("GET", "/api/reviews")
@@ -327,7 +471,12 @@ class Client:
         review_id = _identifier(review_id, r"rev_[a-f0-9]{24}")
         # Models are mutable. Revalidate and bind the response to the dispatched
         # snapshot, even if caller-owned code changes the original while sending.
-        expected = _read_model(DecisionRequest, request).model_dump()
+        try:
+            expected = _read_model(DecisionRequest, request).model_dump()
+        except StudioRequestError:
+            raise StudioRequestError(
+                "Invalid Studio decision request.", code="invalid_request", outcome="not_sent"
+            ) from None
         try:
             value = _read_model(
                 ReviewRecord,
@@ -342,5 +491,6 @@ class Client:
                 raise StudioRequestError("Mismatched Studio decision.")
             return value
         except StudioRequestError as error:
+            error.mark_dispatched()
             error.request_key = expected["idempotency_key"]
             raise

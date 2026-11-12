@@ -1,5 +1,9 @@
 # Milestone 1 verification · 11 November 2026
 
+**Current SDK 0.5 results:** [SDK05_HANDOFF.md](SDK05_HANDOFF.md) records the
+implemented developer experience, installed package checks, Astra review and
+remaining Chrome launch gate. The milestone 1 evidence below is historical.
+
 **Follow-up:** [SDK_INDEPENDENT_REVIEW.md](SDK_INDEPENDENT_REVIEW.md) records the
 fresh Sol 6.1 review, its fixes and subsequent verification. The results below
 describe the pre-review implementation. Current rebuilt packages remain developer

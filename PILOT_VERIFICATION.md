@@ -1,8 +1,18 @@
 # Offline pilot verification — 11 November 2026
 
-## Current icon verification gate
+## Current SDK 0.5 verification gate
 
-The latest build is `provenance/icon-system/ui`. The [icon handoff](ICON_SYSTEM_HANDOFF.md)
+The current isolated UI is `provenance/sdk05/ui`. [SDK05_HANDOFF.md](SDK05_HANDOFF.md)
+records 304 guarded Python tests, 31 TypeScript tests, installed package and starter
+checks, and the completed high-effort Astra review. The [full acceptance attempt](provenance/automated-acceptance/20261112T163249Z-1b749e5f/report.json)
+passed all three existing SDK HTTP consumers with 0.5.0, then failed during Chrome
+launch. No page assertions, new screenshots or axe scans ran. Cleanup passed.
+The earlier npm registry attempt was stopped by automatic approval review; the
+verification installer now performs only local tarball extraction.
+
+## Prior icon verification gate
+
+That build is `provenance/icon-system/ui`. The [icon handoff](ICON_SYSTEM_HANDOFF.md)
 records the shared Lucide vocabulary and extended action/evidence coverage. Type
 checking, formatting, build, component/provider/drag regressions and live SDK
 consumers passed. Chrome closed during launch, so no new visual or browser pass

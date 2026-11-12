@@ -28,7 +28,6 @@ import {
   CircleCheck,
   CircleHelp,
   Clock3,
-  Code2,
   Braces,
   Copy,
   FileText,
@@ -104,6 +103,7 @@ import {
 import type { PositionUpdates } from "./canvas-state";
 
 import { ReviewInbox } from "./ReviewInbox";
+import { SdkExamples } from "./SdkExamples";
 import {
   WorkspaceFrame,
   workspaceViews,
@@ -249,26 +249,6 @@ function jsonObject(
   if (!value || typeof value !== "object" || Array.isArray(value))
     throw new Error();
   return value as Record<string, unknown>;
-}
-
-function sdkSnippet(draft: Draft, dirty: boolean) {
-  const { id, example_input } = draft.spec;
-  const save = dirty
-    ? `spec = json.loads(Path("${id}.json").read_text(encoding="utf-8"))
-revision = client.save(spec, revision=${draft.revision})["revision"]`
-    : `revision = ${draft.revision}`;
-  return `import json
-${dirty ? "from pathlib import Path\n" : ""}from eva_workflow_sdk import Client
-
-# Use the local transport from START_STUDIO.md.
-client = Client(transport)
-${save}
-release = client.publish("${id}", revision=revision)
-inputs = json.loads(${JSON.stringify(JSON.stringify(example_input))})
-run = client.run(release["id"], inputs)
-
-if run["result"]:
-    receipt = client.evidence(run["id"], run["result"]["receipt_id"])`;
 }
 
 const utc = (value: string) =>
@@ -2425,7 +2405,7 @@ function StudioApp() {
             >
               <div className="page-section-heading">
                 <div>
-                  <h2 id="contract-heading">API & Python SDK</h2>
+                  <h2 id="contract-heading">API &amp; SDK</h2>
                   <p>
                     The editor and SDK call the same local API and execute the
                     same published definition.
@@ -2512,32 +2492,12 @@ function StudioApp() {
                       {pretty(spec.example_input)}
                     </pre>
                   </section>
-                  <section
-                    className="contract-card"
-                    aria-labelledby="python-sdk-heading"
-                  >
-                    <h3
-                      id="python-sdk-heading"
-                      className="contract-card-heading"
-                    >
-                      <Code2 size={18} aria-hidden="true" /> Python SDK
-                    </h3>
-                    <pre
-                      className="code-block"
-                      tabIndex={0}
-                      aria-label="Python SDK example"
-                    >
-                      {sdkSnippet(draft!, dirty)}
-                    </pre>
-                    <p className="section-description">
-                      Run the complete offline SDK rehearsal with{" "}
-                      <code>
-                        uv run --offline --frozen --extra trusted python
-                        scripts/studio_demo.py
-                      </code>{" "}
-                      from the experiment directory.
-                    </p>
-                  </section>
+                  <SdkExamples
+                    api={api}
+                    draft={draft!}
+                    dirty={dirty}
+                    currentRelease={release}
+                  />
                 </div>
                 <div className="contract-column">
                   <section

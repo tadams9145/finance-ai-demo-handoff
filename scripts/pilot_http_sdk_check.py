@@ -15,6 +15,7 @@ from importlib.metadata import PackageNotFoundError
 from pathlib import Path
 from types import FrameType
 
+from offline_packages import install_typescript_tarball
 from supplier_approval_package_check import copy_dependencies
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -125,21 +126,7 @@ def install(directory: Path) -> tuple[str, str, dict[str, str]]:
             "A declared Python dependency is missing from the prepared environment."
         ) from None
     (directory / "package.json").write_text('{"name":"pilot-http-consumer","private":true}\n')
-    command(
-        "Install local TypeScript tarball",
-        [
-            "npm",
-            "install",
-            "--offline",
-            "--ignore-scripts",
-            "--no-audit",
-            "--no-fund",
-            "--cache",
-            str(directory / "npm-cache"),
-            str(tarball),
-        ],
-        directory,
-    )
+    install_typescript_tarball(tarball, directory, version)
     for source, target in (
         ("human_approval/python_consumer.py", "service.py"),
         ("human_approval/typescript-consumer.mjs", "service.mjs"),

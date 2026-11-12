@@ -221,3 +221,39 @@ export type ReviewRecord = {
         decided_at: string;
     }) | null;
 };
+export type OperationRecord = {
+    operation: Operation;
+    status: "draft" | "approved";
+};
+export type ConnectorPack = {
+    id: string;
+    version: string;
+    operations: Operation[];
+};
+export type ConnectorRegistration = {
+    id: string;
+    version: string;
+    operations: string[];
+    status: "draft";
+};
+export type ValidationReport = {
+    valid: boolean;
+    issues: Issue[];
+};
+export type RunSummary = Pick<Run, "id" | "workflow_name" | "version" | "status" | "created_at" | "reason">;
+export type WatchRunOptions = {
+    timeoutMs?: number;
+    intervalMs?: number;
+    maxPolls?: number;
+    signal?: AbortSignal;
+};
+export type TraceEvidenceOptions = {
+    maxDepth?: number;
+    maxReceipts?: number;
+    signal?: AbortSignal;
+};
+export type EvidenceTrace = {
+    receipts: Receipt[];
+    truncated: boolean;
+    cycles: string[];
+};

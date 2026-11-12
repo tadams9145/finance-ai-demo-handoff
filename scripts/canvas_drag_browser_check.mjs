@@ -33,13 +33,28 @@ export async function exerciseCanvasDrag({ page, output }) {
     metrics.frame = requestAnimationFrame(tick);
   });
   let metrics;
+  const geometry = {
+    start,
+    activated: null,
+    beforeRelease: null,
+    afterRelease: null,
+  };
   try {
     const x = start.x + start.width / 2,
       y = start.y + 24;
     await page.mouse.move(x, y);
     await page.mouse.down();
+    // React Flow starts the drag after its pointer threshold and captures the
+    // grab offset there. Measure travel from that activated position, rather
+    // than counting the activation gesture as node movement.
+    const activeX = x + 12,
+      activeY = y + 6;
+    await page.mouse.move(activeX, activeY);
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const activated = await node.boundingBox();
+    geometry.activated = activated;
     for (let step = 1; step <= 24; step++) {
-      await page.mouse.move(x + step * 3, y + step * 1.5);
+      await page.mouse.move(activeX + step * 3, activeY + step * 1.5);
       // Frame-paced sampling measures real movement, not an artificial event burst.
       await page.evaluate(() => new Promise(requestAnimationFrame));
       assert.equal(
@@ -53,12 +68,21 @@ export async function exerciseCanvasDrag({ page, output }) {
       "false",
       "Dragging cannot open a hidden inspector",
     );
-    await page.mouse.up();
-    const moved = await node.boundingBox();
+    const beforeRelease = await node.boundingBox();
+    geometry.beforeRelease = beforeRelease;
     assert(
-      Math.abs(moved.x - start.x - 72) < 2 &&
-        Math.abs(moved.y - start.y - 36) < 2,
-      "The node follows the pointer without a release snap",
+      Math.abs(beforeRelease.x - activated.x - 72) < 2 &&
+        Math.abs(beforeRelease.y - activated.y - 36) < 2,
+      "The activated node follows the pointer while dragging",
+    );
+    await page.mouse.up();
+    await page.evaluate(() => new Promise(requestAnimationFrame));
+    const moved = await node.boundingBox();
+    geometry.afterRelease = moved;
+    assert(
+      Math.abs(moved.x - beforeRelease.x) < 1 &&
+        Math.abs(moved.y - beforeRelease.y) < 1,
+      "Releasing the pointer does not snap the node",
     );
     const still = await stationary.boundingBox();
     assert(
@@ -84,6 +108,10 @@ export async function exerciseCanvasDrag({ page, output }) {
         stationaryContentMutations: metrics.changes,
       };
     });
+    fs.writeFileSync(
+      path.join(output, "canvas-drag-diagnostics.json"),
+      JSON.stringify({ geometry, ...metrics }, null, 2) + "\n",
+    );
     await button("Show step inspector").click();
   }
   // Undo legitimately refreshes content data; DOM still must be visually stable.

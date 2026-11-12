@@ -1,81 +1,140 @@
-# EVA Workflow SDK 0.4.1
+# EVA Workflow SDK 0.5.0
 
-Synthetic, offline developer preview. Typed workflow and connector contracts,
-portable bundles, validation, compatibility checks and an injected-transport client.
-No model, database, cloud account, telemetry or credentials are discovered.
+Developer preview for synthetic EVA workflows. The Python 3.12 core depends on
+Pydantic. It provides local authoring, validation, type generation, bundle
+comparison, and SDK clients. Execution uses the separate local Studio runtime
+or an explicitly injected Studio transport. The SDK uses no ambient
+credentials or default external endpoint.
 
-The package runs on Python 3.12 and depends only on Pydantic. It does not import
-LangGraph, FastAPI, a database driver or a provider SDK. Execution uses a separate
-Studio runtime through an explicitly supplied transport.
+## Install and start
 
-```python
-from eva_workflow_sdk import Binding, FieldSpec, ValueSchema, WorkflowBundle
+Install the supplied SDK wheel into a Python 3.12 environment. For local
+execution, install the matching `eva-workflow-dev` wheel and its dependencies
+from your offline package source. The SDK's `dev` extra selects that same
+version when the optional package is available to the installer.
 
-profile = FieldSpec(name="profile", type="object", properties=[
-    FieldSpec(name="region", enum=["north", "south"]),
-    FieldSpec(name="credit_limit", format="decimal"),
-    FieldSpec(name="tags", type="array", items=ValueSchema(), max_items=3),
-])
-region = Binding(source="lookup", field="profile", path=["region"])
-bundle = WorkflowBundle.load(open("workflow.bundle.json", "rb").read())
+```sh
+eva-workflow init quote-review --template human-review
+cd quote-review
+eva-workflow doctor
+eva-workflow validate workflow.bundle.json
+eva-workflow test
+eva-workflow dev --port 8788
 ```
 
-`WorkflowBundle.build(workflow, operations, tests)` validates a complete typed
-workflow and pins its included synthetic operation definitions with a content hash.
-`ConnectorPack` atomically registers data-only operation fixtures; each new operation
-remains a draft until explicitly approved in the synthetic workspace. Changed
-operation versions need new IDs. Bundle hashes are not publisher signatures.
+`init` writes a starter to a new or empty directory. It includes a workflow
+bundle, synthetic fixtures, an offline review suite, and Python and
+TypeScript consumers. `doctor` reports core, runtime, and UI readiness.
+`test` uses a disposable in-process runtime without a listener. The starter
+rehearses approval, rejection, stale evidence, restart, and explicit replay
+after a lost decision response. `dev` serves a foreground workspace at
+`127.0.0.1` until Ctrl-C. It imports the starter bundle as a draft and uses a
+temporary database by default. `--bundle` selects another draft to import,
+`--database` selects a new persistent database path, and `--ui-directory`
+selects a separate compatible UI build.
+
+| Command | Purpose |
+| --- | --- |
+| `validate BUNDLE` | Verify the complete bundle and its digest locally |
+| `pack CONTENT NEW_BUNDLE` | Validate a JSON object with workflow, operations, and tests, then write a new digest-bearing bundle |
+| `compare BEFORE_OPERATION AFTER_OPERATION` | Check operation compatibility conservatively. Breaking changes return exit code 2 |
+| `generate-types BUNDLE --language python\|typescript [--output NEW_FILE]` | Generate workflow-specific contracts from the verified bundle |
+| `diff BEFORE_BUNDLE AFTER_BUNDLE [--json]` | Describe changed workflows, contracts, review policies, and other bundle content |
+| `test [BUNDLE] [--review-cases SUITE]` | Rehearse cases with the optional runtime. Defaults to `workflow.bundle.json` and its sibling `review-cases.json` when present |
+
+Use `WorkflowBundle.build(workflow, operations, tests)` to create a portable
+bundle and `WorkflowBundle.load(data)` to validate an existing one. Public
+authoring models include `Workflow`, `Node`, `Edge`, `Binding`, `Operation`,
+`FieldSpec`, `FixtureCase`, and `Scenario`. `generate_types(bundle, language)`
+and `compare_workflows(before, after)` are also available as Python functions.
+Use `ConnectorPack` to register a batch of data-only synthetic operations.
+Imported operations start as drafts. An author explicitly approves fixture
+contracts before publishing. Changes to an existing operation contract need
+a new versioned ID.
+
+## Submit, observe, and review
+
+With a foreground Studio and a published release, use the SDK-owned loopback
+transport or keep an existing injected transport.
 
 ```python
-from eva_workflow_sdk import Client
+from eva_workflow_sdk import Client, StudioRequestError
 
-client = Client(transport)  # caller supplies cookies, timeout and lifecycle
-draft = client.import_bundle(bundle)
-# A demo operator must approve the new fixture operations before publication.
-release = client.publish(bundle.content.workflow.id, draft["revision"])
-accepted = client.submit_run(release["id"], bundle.content.workflow.example_input,
-                       key="application-request-001")
-run = client.wait_for_run(accepted.id, timeout=30)
-if run.result:
-    evidence = client.get_evidence(run.id, run.result.receipt_id)
+request_key = "quote-submit-001"  # Persist with release_id and inputs before submitting.
+inputs = {"request_id": "REQ-001"}
+with Client.loopback("http://127.0.0.1:8788") as studio:
+    try:
+        admitted = studio.submit_run(release_id, inputs, key=request_key)
+    except StudioRequestError as error:
+        if error.outcome == "unknown":
+            # Inspect Studio history and retain error.request_key for explicit replay.
+            pass
+        raise
+
+    run = studio.wait_for_run(admitted.id, timeout=30)
+    if run.result:
+        trace = studio.trace_evidence(run.id, run.result.receipt_id)
 ```
 
-No implicit retries or redirects are enabled. On uncertain completion retain
-`StudioRequestError.request_key`; check history before explicitly replaying the same
-release, inputs and key. Diagnostic errors do not forward transport exception text.
+`Client(transport)` opens a session on an injected synchronous transport.
+The caller owns its cookies, timeouts, and lifetime. `Client.loopback(origin)`
+owns its transport and closes it on context exit. You can also use
+`LoopbackTransport(origin)` directly. SDK requests forbid redirects and
+automatic retries.
 
-The installed `eva-workflow --help` lists standalone `validate`, `pack` and `compare`
-commands. Validation does not execute a workflow. Run fixture suites with the
-separate Studio developer runner. Python is the local validation authority; the
-TypeScript client and visual editor use the same API validation and execution.
+`submit_run` returns durable admission. `get_run` reads one snapshot and
+`watch_run` yields changed snapshots until `awaiting_review`, `completed`,
+`blocked`, or `rejected`. Defaults are a 30-second observation budget,
+0.2-second polling interval, and at most 150 polls. `wait_for_run` returns the
+settled snapshot. On timeout, `StudioWaitTimeout.run_id` identifies the
+accepted run. A synchronous transport call still has its own timeout.
+`trace_evidence` follows verified receipts within the same run and release.
+It defaults to depth 8 and 64 receipts, supports at most depth 32 and 256
+receipts, and reports truncation and cycle locations.
 
-This is an experimental 0.4.1 release, qualified only on the stated interpreter.
-Pin the version. Schema v1 remains supported; nested schemas require v2. Future
-breaking changes require release notes and migration guidance. Production identity,
-live adapters and distributed execution remain deferred. Schema v3 supports one
-independent review before saving an exact approved result. Durable execution requires
-the matching 0.4 Studio foreground worker and a retained local database.
-`StudioWaitTimeout.run_id` preserves the accepted run when polling times out; it does
-not cancel or resubmit. Legacy `run`/`start_run` remain synchronous.
-See the experiment's `SDK_HANDOFF.md` for complete demos, limits and verification.
+Use `AsyncClient.loopback(origin)` or `AsyncClient.connect(transport)` for
+the same calls with `await`, and `async for` for `watch_run`. The async
+client offloads the synchronous transport and serializes session requests.
+Use `async with` or `await client.aclose()` to close it. Cancellation stops
+local observation. If cancellation interrupts an in-flight write, the
+transport may still finish. The cancellation carries a `request_key` when
+one was available for that dispatched call. Inspect the saved run or
+decision before replaying. Studio continues processing admitted work.
 
-Milestone 2B adds typed review packets and decisions: Python `reviews`, `get_review`,
-`decide_review`; TypeScript `reviews`, `getReview`, `decideReview`. Waiting returns
-on `awaiting_review` and `rejected` as well as completed/blocked. Supply a reason,
-exact packet digest and explicit idempotency key. A lost response never causes an
-automatic retry; replay the identical request and key or inspect the decision.
+Use `sign_in_fixture(access_code)` with a synthetic code from the active
+Studio process. Reviewers use `reviews()`, `get_review(review_id)`, and
+`decide_review(review_id, DecisionRequest(...))`. Decisions require the exact
+packet digest, a reason, and an idempotency key. The reviewer must be
+independent of the submitter. Approval continues the run only while its
+evidence and permissions remain current.
 
-`sign_in_fixture` / `signInFixture` use only an opt-in host-generated synthetic
-identity code. They do not implement enterprise authentication. Authors cannot
-approve their own proposals; reviewer grants are checked again during continuation.
-Upgrade strict 0.3 clients before enabling review workflows. Existing v1/v2
-bundles and prior runs remain readable by 0.4. See `MILESTONE2B_HANDOFF.md` for
-full restart, receipt-tracing and blocked-run examples without database access.
+`StudioRequestError` exposes `code`, `outcome`, `status_code`, and, when
+available, `request_key`, `node_id`, and `field`. Outcomes are `read_only`,
+`not_sent`, `rejected`, and `unknown`. Unknown writes include lost or
+malformed acknowledgements. Retain the original release, inputs, and key
+for a run, or the original packet, decision body, and key for a review.
+Inspect existing records first and explicitly replay the identical write if
+needed. Diagnostics use SDK-owned messages and bounded identifiers.
 
+## Compatibility and migration from 0.4.1
 
-The 0.4.1 patch validates and snapshots mutable decision requests before sending.
-Responses and ambiguous failures remain bound to that dispatched action and key.
-Completed review runs must carry both an approved decision and approved result.
-Python recomputes packet and receipt hashes; these consistency checks are not
-approval signatures. The patch adds no wire schema or database migration.
-See `PILOT_SDK_REVIEW.md` for the independent regression evidence.
+| Capability | Python 0.5 | TypeScript 0.5 |
+| --- | --- | --- |
+| Open a session | `Client(transport)`, `Client.loopback`, or async equivalents | `new Client(transport)`, then `await client.connect()` |
+| Author, validate, and publish | `save`, `validate`, `publish`, `register_connector`, `approve` | `save`, `validate`, `publish`, `registerConnector`, `approveFixture` |
+| Import and export bundles | `preview_import`, `import_bundle`, `export_bundle` | `previewImport`, `importBundle`, `exportBundle` |
+| Run and observe | `submit_run`, `get_run`, `wait_for_run`, `watch_run` | `submitRun`, `getRun`, `waitForRun`, `watchRun` |
+| Evidence and review | `get_evidence`, `trace_evidence`, `get_review`, `decide_review` | `getEvidence`, `traceEvidence`, `getReview`, `decideReview` |
+| Offline authoring and CLI | Local models, validation, codegen, diff, and CLI | Type declarations and SDK calls to Studio for authoritative validation |
+
+Existing synchronous `run` and `start_run` remain available. Python
+authoring responses gain `TypedDict` annotations and retain dictionary
+access. Existing injected transports remain supported. 0.5 adds structured
+errors, managed loopback, async calls, watch, and trace. Migrate any error
+message matching to `code` and `outcome`. Pin matching 0.5 packages and Studio
+for the new features.
+
+The bundle wire format is unchanged. Workflow schemas v1 and v2 remain
+supported and v3 adds a single independent review step. Bundle, review
+packet, and receipt hashes check content consistency. Identity and
+execution remain synthetic and local.

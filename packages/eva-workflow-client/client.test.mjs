@@ -219,7 +219,7 @@ test("approval and evidence reject substituted state", async () => {
     invocation_id: "inv_synthetic",
     payload: {},
     lineage: {},
-    content_digest: "d".repeat(64),
+    content_digest: "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a",
     request_digest: "e".repeat(64),
     release_digest: run.release_digest,
     operation_id: "fixture.v1",
@@ -319,7 +319,7 @@ const review = {
     expires_at: "2026-11-10T01:00:00Z",
     evidence_max_age_seconds: 86400,
   },
-  packet_digest: "b".repeat(64),
+  packet_digest: "1befb1f4d4abdb517a9cc26605a92c891891fe9d9b35e2f8076cc546fdefee25",
   status: "pending",
   decision: null,
 };

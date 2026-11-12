@@ -4,16 +4,27 @@ import argparse
 import mimetypes
 import os
 import secrets
+import sqlite3
 import tempfile
 import threading
+from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from eva_workflow_sdk import WorkflowBundle
 from fastapi.testclient import TestClient
 
 from .api import create_app
+from .contracts import Denied
 from .runtime import DatabaseInUse, Studio
+
+
+class DevServerError(Exception):
+    def __init__(self, code: str, message: str):
+        super().__init__(message)
+        self.code = code
+        self.message = message
 
 
 def main() -> None:
@@ -32,38 +43,52 @@ def main() -> None:
     )
     parser.add_argument("--ui-directory", type=Path, help="Serve a separate local UI build.")
     args = parser.parse_args()
-    if not 1024 <= args.port <= 65535:
-        parser.error("Choose a port between 1024 and 65535.")
+    try:
+        run_server(
+            args.port,
+            args.ui_directory or Path(__file__).resolve().parents[1] / "studio-ui/dist",
+            args.database,
+            review_fixtures=args.review_fixtures,
+            no_worker=args.no_worker,
+        )
+    except DevServerError as error:
+        parser.error(error.message)
+
+
+def run_server(
+    port: int,
+    ui_directory: Path,
+    database: Path | None,
+    *,
+    review_fixtures: bool = False,
+    no_worker: bool = False,
+    new_database: bool = False,
+    bundle: WorkflowBundle | None = None,
+) -> None:
+    if not 1024 <= port <= 65535:
+        raise DevServerError("invalid_port", "Choose a port between 1024 and 65535.")
+    dist = ui_directory.resolve()
+    if not (dist / "index.html").is_file():
+        raise DevServerError("ui_unavailable", "Pass a local Studio UI build.")
+    if new_database and database is not None:
+        related = (
+            database.with_name(database.name + suffix)
+            for suffix in ("", ".lock", "-wal", "-shm", "-journal")
+        )
+        if any(path.exists() or path.is_symlink() for path in related):
+            raise DevServerError(
+                "database_exists", "Choose a new database file or omit --database."
+            )
+
     os.environ["LANGSMITH_TRACING"] = "false"
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
-    dist = (args.ui_directory or Path(__file__).resolve().parents[1] / "studio-ui/dist").resolve()
-    if not (dist / "index.html").is_file():
-        parser.error("Build studio-ui first: npm --prefix studio-ui run build")
-    temporary = tempfile.TemporaryDirectory(prefix="eva-studio-")
-    try:
-        service = Studio(args.database or Path(temporary.name) / "studio.sqlite")
-    except DatabaseInUse as error:
-        temporary.cleanup()
-        parser.error(str(error))
-    access = None
-    if args.review_fixtures:
-        from .fixtures import review_template
-
-        spec = review_template()
-        if service.get("draft", spec.id, "lab", required=False) is None:
-            service.save("lab", spec, 0)
-        access = {
-            secrets.token_urlsafe(24): ("lab", subject)
-            for subject in ("author", "reviewer", "observer")
-        }
-    app = create_app(service, fixture_access=access)
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, _format: str, *args: object) -> None:
             pass
 
         def handle_request(self) -> None:
-            if self.headers.get("Host") not in (f"127.0.0.1:{args.port}", f"localhost:{args.port}"):
+            if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
                 self.send_error(403)
                 return
             try:
@@ -120,44 +145,102 @@ def main() -> None:
         do_POST = handle_request
         do_PUT = handle_request
 
-    server = ThreadingHTTPServer(("127.0.0.1", args.port), Handler)
-    server.daemon_threads = True
-    stop_worker = threading.Event()
+    with ExitStack() as stack:
+        temporary = stack.enter_context(tempfile.TemporaryDirectory(prefix="eva-studio-"))
+        service: Studio | None = None
+        try:
+            server = ThreadingHTTPServer(("127.0.0.1", port), Handler, bind_and_activate=False)
+        except OSError:
+            raise DevServerError("port_unavailable", "Choose an unused loopback port.") from None
 
-    def work() -> None:
-        while not stop_worker.is_set():
+        def close_workspace() -> None:
+            server.server_close()
+            if service is not None:
+                service.close()
+
+        stack.callback(close_workspace)
+        try:
+            server.server_bind()
+        except OSError:
+            raise DevServerError("port_unavailable", "Choose an unused loopback port.") from None
+
+        stop_worker = threading.Event()
+        path = database or Path(temporary) / "studio.sqlite"
+        if new_database and database is not None:
             try:
-                if not service.work_next():
-                    stop_worker.wait(0.2)
-            except Exception:
-                # Do not leak stored payloads or exception details into server logs.
-                print(
-                    "Local worker stopped after an integrity failure. Inspect the run history.",
-                    flush=True,
-                )
-                return
+                with path.open("xb"):
+                    pass
+            except FileExistsError:
+                raise DevServerError(
+                    "database_exists", "Choose a new database file or omit --database."
+                ) from None
+        try:
+            active_service = Studio(path)
+        except DatabaseInUse:
+            raise DevServerError("database_in_use", "Choose an unused database file.") from None
+        except sqlite3.Error:
+            raise DevServerError(
+                "database_unavailable", "Choose a writable path for a new Studio database."
+            ) from None
+        service = active_service
 
-    worker = threading.Thread(target=work, name="eva-local-worker")
-    if not args.no_worker:
-        worker.start()
-    print(
-        f"EVA Studio: http://127.0.0.1:{args.port} · synthetic data only · Ctrl-C to stop",
-        flush=True,
-    )
-    if access:
-        for code, (_, subject) in access.items():
-            print(f"Synthetic {subject} access code (this process only): {code}", flush=True)
-    try:
-        server.serve_forever()
-    except KeyboardInterrupt:
-        pass
-    finally:
-        server.server_close()
-        stop_worker.set()
-        if worker.is_alive():
-            worker.join()
-        service.close()
-        temporary.cleanup()
+        access = None
+        if review_fixtures:
+            if bundle is None:
+                from .fixtures import review_template
+
+                spec = review_template()
+                if service.get("draft", spec.id, "lab", required=False) is None:
+                    service.save("lab", spec, 0)
+            access = {
+                secrets.token_urlsafe(24): ("lab", subject)
+                for subject in ("author", "reviewer", "observer")
+            }
+        if bundle is not None:
+            try:
+                service.import_workflow("lab", bundle.dumps())
+            except Denied:
+                raise DevServerError(
+                    "bundle_import_failed",
+                    "Check for a bundle workflow or operation ID that conflicts with the local fixtures.",
+                ) from None
+        app = create_app(service, fixture_access=access)
+
+        def work() -> None:
+            while not stop_worker.is_set():
+                try:
+                    if not active_service.work_next():
+                        stop_worker.wait(0.2)
+                except Exception:
+                    print(
+                        "Local worker stopped after an integrity failure. Inspect the run history.",
+                        flush=True,
+                    )
+                    return
+
+        server.server_activate()
+        server.daemon_threads = True
+        worker = threading.Thread(target=work, name="eva-local-worker")
+
+        def stop() -> None:
+            stop_worker.set()
+            if worker.is_alive():
+                worker.join()
+
+        stack.callback(stop)
+        if not no_worker:
+            worker.start()
+        print(
+            f"EVA Studio: http://127.0.0.1:{port} · synthetic data only · Ctrl-C to stop",
+            flush=True,
+        )
+        if access:
+            for code, (_, subject) in access.items():
+                print(f"Synthetic {subject} access code (this process only): {code}", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
 
 
 if __name__ == "__main__":

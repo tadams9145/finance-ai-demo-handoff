@@ -152,7 +152,15 @@ export async function runApplePolishChecks({
 
       phase("Apple polish: SDK keyboard, dialog and appearance preferences");
       await page.setViewportSize(narrow);
+      const releasesResponse = page.waitForResponse(
+        (response) =>
+          new URL(response.url()).pathname === "/api/releases" &&
+          response.request().method() === "GET",
+      );
       await navigate("API & SDK");
+      const releases = (await (await releasesResponse).json()).filter(
+        (release) => release.workflow_id === "service-brief",
+      );
       const select = page.getByRole("combobox", {
         name: "Saved workflows",
         exact: true,
@@ -165,6 +173,64 @@ export async function runApplePolishChecks({
       await page.keyboard.press("Escape");
       await options.waitFor({ state: "hidden" });
       await verifyFocus(select);
+
+      const sdk = page.getByRole("region", {
+        name: "SDK examples",
+        exact: true,
+      });
+      const releaseSelect = sdk.getByRole("combobox", {
+        name: "Published release",
+        exact: true,
+      });
+      const published = releases.sort(
+        (left, right) => right.version - left.version,
+      )[0];
+      if (published) {
+        await releaseSelect.press("Enter");
+        await page
+          .getByRole("option", {
+            name: `Version ${published.version}`,
+            exact: true,
+          })
+          .click();
+      } else {
+        await sdk
+          .getByText("This workflow has no published version.", {
+            exact: false,
+          })
+          .waitFor();
+        assert.equal(await releaseSelect.count(), 0);
+      }
+      const tab = (name) => sdk.getByRole("tab", { name, exact: true });
+      const checkExample = async (name, expectedCode) => {
+        const panel = sdk.getByRole("tabpanel", { name, exact: true });
+        await panel.waitFor();
+        const snippet = panel.locator(`pre[aria-label="${name} SDK example"]`);
+        assert(await snippet.isVisible());
+        assert((await snippet.textContent()).includes(expectedCode));
+        assert(
+          await panel
+            .getByRole("button", {
+              name: `Copy example: ${name} SDK example`,
+              exact: true,
+            })
+            .isVisible(),
+        );
+      };
+      await checkExample(
+        "Python",
+        published?.id ?? "client.save(spec, revision=",
+      );
+      await tab("Python").press("ArrowRight");
+      await checkExample("TypeScript", published?.id ?? "client.save(spec, ");
+      await verifyFocus(tab("TypeScript"));
+      await tab("TypeScript").press("ArrowLeft");
+      await checkExample(
+        "Python",
+        published?.id ?? "client.save(spec, revision=",
+      );
+      await verifyFocus(tab("Python"));
+
       await capture("sdk-narrow", narrow, { fullPage: true });
       await audit("Apple polish narrow SDK");
 

@@ -1,0 +1,4 @@
+# This offline SDK versions its generated JavaScript and declaration files.
+!dist/
+!dist/*.js
+!dist/*.d.ts

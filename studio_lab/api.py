@@ -13,11 +13,10 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field
 
-from eva_force.trusted.http import StrictJSONRoute
-
 from . import reviews
 from .contracts import Denied, Operation, RunRequest, Wire, Workflow, json_schema
 from .runtime import Studio
+from .strict_json import StrictJSONRoute
 from .validation import validate
 
 

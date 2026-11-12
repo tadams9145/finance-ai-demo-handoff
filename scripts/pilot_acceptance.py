@@ -15,6 +15,7 @@ import sys
 import tempfile
 import threading
 import time
+import tomllib
 from datetime import UTC, datetime
 from pathlib import Path
 from uuid import uuid4
@@ -152,7 +153,7 @@ def preflight(
         raise AcceptanceFailed("apple_polish_requires_redesign_coverage")
     if sys.version_info[:2] != (3, 12):
         raise AcceptanceFailed("python_3_12_required")
-    for executable in ("node", "npm", "uv"):
+    for executable in ("node", "uv"):
         if not shutil.which(executable):
             raise AcceptanceFailed(f"missing_{executable}")
     if not chrome.is_file() or not os.access(chrome, os.X_OK):
@@ -179,7 +180,13 @@ def preflight(
             line.split() for line in (ROOT / "artifacts/sdk/SHA256SUMS").read_text().splitlines()
         )
     )
-    for name in ("eva_workflow_sdk-0.4.1-py3-none-any.whl", "eva-workflow-client-0.4.1.tgz"):
+    sdk_version = tomllib.loads((ROOT / "packages/eva-workflow-sdk/pyproject.toml").read_text())[
+        "project"
+    ]["version"]
+    for name in (
+        f"eva_workflow_sdk-{sdk_version}-py3-none-any.whl",
+        f"eva-workflow-client-{sdk_version}.tgz",
+    ):
         path = ROOT / "artifacts/sdk" / name
         if digest(path) != checksums.get(name):
             raise AcceptanceFailed("sdk_archive_fingerprint_mismatch")
@@ -187,6 +194,7 @@ def preflight(
     for relative in (
         "scripts/pilot_acceptance.py",
         "scripts/pilot_http_sdk_check.py",
+        "scripts/offline_packages.py",
         "scripts/approval_browser_check.mjs",
         "examples/human_approval/python_consumer.py",
         "examples/human_approval/typescript-consumer.mjs",

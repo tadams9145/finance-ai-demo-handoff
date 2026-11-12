@@ -1,0 +1,119 @@
+"""Build local SDK artifacts with cached tools into a new directory, without network."""
+
+import argparse
+import hashlib
+import json
+import shutil
+import subprocess
+import tempfile
+import tomllib
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def run(arguments: list[str], cwd: Path) -> None:
+    subprocess.run(arguments, cwd=cwd, check=True, timeout=120)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--ui-directory", required=True, type=Path)
+    parser.add_argument(
+        "--output", required=True, type=Path, help="A new, empty artifact directory"
+    )
+    args = parser.parse_args()
+    ui = args.ui_directory.resolve()
+    output = args.output.resolve()
+    if not ui.is_relative_to(ROOT):
+        parser.error("Use an isolated UI build inside this repository for source fingerprints.")
+    if not (ui / "index.html").is_file():
+        parser.error("Supply a completed local UI build.")
+    if any(path.is_symlink() for path in ui.rglob("*")):
+        parser.error("The UI build must not contain symlinks.")
+    if output.exists() and (not output.is_dir() or any(output.iterdir())):
+        parser.error("Choose a new or empty output directory; existing artifacts are preserved.")
+    output.mkdir(parents=True, exist_ok=True)
+    core = ROOT / "packages/eva-workflow-sdk"
+    dev = ROOT / "packages/eva-workflow-dev"
+    client = ROOT / "packages/eva-workflow-client"
+    version = tomllib.loads((core / "pyproject.toml").read_text())["project"]["version"]
+    if (
+        tomllib.loads((dev / "pyproject.toml").read_text())["project"]["version"] != version
+        or json.loads((client / "package.json").read_text())["version"] != version
+    ):
+        parser.error("All three package versions must match.")
+    manifest: dict[str, str] = {}
+
+    def record(source: Path) -> None:
+        manifest[str(source.relative_to(ROOT))] = hashlib.sha256(source.read_bytes()).hexdigest()
+
+    with tempfile.TemporaryDirectory(prefix="eva-sdk-build-") as temporary:
+        staging = Path(temporary)
+        runtime = staging / "dev"
+        package = runtime / "src/studio_lab"
+        package.mkdir(parents=True)
+        for source in sorted((ROOT / "studio_lab").glob("*.py")):
+            shutil.copyfile(source, package / source.name)
+            record(source)
+        shutil.copytree(ui, package / "ui")
+        for source in sorted(ui.rglob("*")):
+            if source.is_file():
+                record(source)
+        for name in ("pyproject.toml", "README.md"):
+            shutil.copyfile(dev / name, runtime / name)
+            record(dev / name)
+        for source in sorted(core.rglob("*")):
+            if (
+                source.is_file()
+                and "__pycache__" not in source.parts
+                and source.suffix in {".py", ".toml", ".md", ".json", ".typed", ".mjs", ".mts"}
+            ):
+                record(source)
+        # uv has a built-in backend matching this project's pinned version. --no-cache
+        # leaves the workstation's cache untouched; --offline disallows resolution online.
+        for project in (core, runtime):
+            run(["uv", "build", "--offline", "--no-cache", "--out-dir", str(output)], project)
+        run([str(ROOT / "studio-ui/node_modules/.bin/tsc"), "-p", str(client)], ROOT)
+        for source in sorted(client.rglob("*")):
+            if source.is_file() and source.suffix in {".ts", ".js", ".json", ".md"}:
+                record(source)
+        run(
+            [
+                "npm",
+                "--cache",
+                str(staging / "npm-cache"),
+                "pack",
+                "--offline",
+                "--ignore-scripts",
+                "--pack-destination",
+                str(output),
+            ],
+            client,
+        )
+    archives = {
+        path.name: hashlib.sha256(path.read_bytes()).hexdigest()
+        for path in sorted(output.iterdir())
+        if path.is_file() and path.name.endswith((".whl", ".tar.gz", ".tgz"))
+    }
+    (output / "SHA256SUMS").write_text(
+        "".join(f"{checksum}  {name}\n" for name, checksum in archives.items())
+    )
+    record(Path(__file__).resolve())
+    (output / "build-manifest.json").write_text(
+        json.dumps(
+            {
+                "version": version,
+                "sources": manifest,
+                "artifacts": archives,
+                "network": "offline",
+                "builder": "uv 0.11.16 built-in backend; local tsc and npm pack",
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+
+
+if __name__ == "__main__":
+    main()

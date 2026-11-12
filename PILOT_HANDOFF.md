@@ -13,7 +13,9 @@ separate, including its DSR/ACR approval semantics.
 
 ## Current entry points
 
-- [Unified Lucide icon system](ICON_SYSTEM_HANDOFF.md) — latest isolated build; offline/SDK checks passed, Chrome launch blocked
+- [SDK 0.5 developer experience](SDK05_HANDOFF.md) — current implementation and isolated UI; installed packages and Astra review passed, Chrome launch verification remains incomplete
+
+- [Unified Lucide icon system](ICON_SYSTEM_HANDOFF.md) — prior isolated build; offline/SDK checks passed, Chrome launch blocked
 
 - [Provider identities and connection inspection](PROVIDER_CONNECTIONS_HANDOFF.md) — latest implementation; offline and SDK checks passed, browser launch blocked
 

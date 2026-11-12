@@ -1,25 +1,51 @@
-export class StudioRequestError extends Error {
-    statusCode;
-    requestKey;
-    constructor(message, statusCode, requestKey) {
-        super(message);
-        this.statusCode = statusCode;
-        this.requestKey = requestKey;
-        this.name = "StudioRequestError";
-    }
-}
-export class StudioWaitTimeout extends Error {
-    runId;
-    constructor(runId) {
-        super("Waiting timed out. Inspect the existing run; do not submit a replacement.");
-        this.runId = runId;
-        this.name = "StudioWaitTimeout";
-    }
-}
+export { StudioObservationAborted, StudioRequestError } from "./errors.js";
+export { StudioWaitTimeout } from "./observation.js";
+export { createLoopbackTransport } from "./transport.js";
+import { canonicalJson, parseWireJson, sha256, wireFloat, } from "./canonical.js";
+import { invalidRequest, responseError, StudioObservationAborted, StudioRequestError, } from "./errors.js";
+import { observe, pause, StudioWaitTimeout } from "./observation.js";
+import { walkEvidence } from "./trace.js";
 function id(value, pattern = /^[a-z][a-z0-9_.-]{0,63}$/) {
     if (typeof value !== "string" || !pattern.test(value))
         throw new StudioRequestError("Invalid Studio identifier.");
     return value;
+}
+function safeField(value) {
+    return (typeof value === "string" &&
+        /^[a-z][a-z0-9_]{0,63}$/.test(value) &&
+        value !== "constructor" &&
+        value !== "prototype");
+}
+function diagnosticLocations(encoded) {
+    const fields = new Set();
+    const nodes = new Set();
+    if (encoded === undefined)
+        return { fields, nodes };
+    const sent = JSON.parse(encoded);
+    if (!sent || typeof sent !== "object")
+        return { fields, nodes };
+    for (const key of Object.keys(sent))
+        if (safeField(key))
+            fields.add(key);
+    const spec = (sent.spec ?? sent);
+    const inputs = sent.inputs ?? spec.inputs;
+    if (Array.isArray(inputs)) {
+        for (const item of inputs)
+            if (safeField(item?.name))
+                fields.add(item.name);
+    }
+    else if (inputs && typeof inputs === "object") {
+        for (const key of Object.keys(inputs))
+            if (safeField(key))
+                fields.add(key);
+    }
+    if (Array.isArray(spec.nodes)) {
+        for (const node of spec.nodes)
+            if (typeof node?.id === "string" &&
+                /^[a-z][a-z0-9_.-]{0,63}$/.test(node.id))
+                nodes.add(node.id);
+    }
+    return { fields, nodes };
 }
 function record(value, fields) {
     if (!value || typeof value !== "object" || Array.isArray(value))
@@ -87,20 +113,78 @@ function jsonData(value, depth = 0) {
     throw new StudioRequestError("Studio accepts plain JSON data only.");
 }
 function comparable(value) {
-    return JSON.stringify(value, (_key, item) => {
-        if (item && typeof item === "object" && !Array.isArray(item)) {
-            const fields = item;
-            return Object.fromEntries(Object.keys(fields)
-                .sort()
-                .map((key) => [key, fields[key]]));
-        }
-        return item;
-    });
+    return canonicalJson(value, false);
+}
+function requestId(value, pattern) {
+    try {
+        return id(value, pattern);
+    }
+    catch {
+        throw invalidRequest("Invalid Studio identifier.");
+    }
 }
 function digest(value) {
     text(value);
     if (!/^[a-f0-9]{64}$/.test(value))
         throw new StudioRequestError("Invalid Studio digest.");
+}
+function runStatus(status) {
+    return (status === "queued" ||
+        status === "recovering" ||
+        status === "running" ||
+        status === "completed" ||
+        status === "blocked" ||
+        status === "awaiting_review" ||
+        status === "rejected");
+}
+function operationRecord(value) {
+    const item = record(value);
+    const operation = record(item.operation);
+    text(operation.id);
+    id(operation.id);
+    text(operation.label);
+    text(operation.description);
+    text(operation.connection);
+    if (!Array.isArray(operation.inputs) ||
+        !Array.isArray(operation.outputs) ||
+        (item.status !== "draft" && item.status !== "approved"))
+        throw new StudioRequestError("Invalid Studio operation response.");
+    record(operation.example_input);
+    record(operation.fixture_response);
+    return item;
+}
+function validationReport(value) {
+    const report = record(value);
+    if (typeof report.valid !== "boolean" ||
+        !Array.isArray(report.issues) ||
+        report.valid !== (report.issues.length === 0))
+        throw new StudioRequestError("Invalid Studio validation response.");
+    for (const item of report.issues) {
+        const issue = record(item, ["code", "message", "node_id", "field"]);
+        text(issue.code);
+        text(issue.message);
+        if (issue.node_id !== null)
+            text(issue.node_id);
+        if (issue.field !== null)
+            text(issue.field);
+    }
+    return report;
+}
+function settled(run) {
+    return (run.status === "completed" ||
+        run.status === "blocked" ||
+        run.status === "rejected" ||
+        run.status === "awaiting_review");
+}
+async function readResponse(read) {
+    try {
+        return await read();
+    }
+    catch (error) {
+        if (error instanceof StudioRequestError && error.outcome === "unknown")
+            error.outcome = "read_only";
+        throw error;
+    }
 }
 function runRecord(value) {
     record(value, [
@@ -130,14 +214,7 @@ function runRecord(value) {
     record(value.inputs);
     revision(value.version);
     const { status } = value;
-    if ((status !== "queued" &&
-        status !== "recovering" &&
-        status !== "running" &&
-        status !== "completed" &&
-        status !== "blocked" &&
-        status !== "awaiting_review" &&
-        status !== "rejected") ||
-        !Array.isArray(value.steps))
+    if (!runStatus(status) || !Array.isArray(value.steps))
         throw new StudioRequestError("Invalid Studio run response.");
     if (status === "running" ||
         status === "queued" ||
@@ -218,7 +295,8 @@ function runRecord(value) {
             (status === "queued" &&
                 execution.attempt !== 0 &&
                 !(value.approval &&
-                    ["approved", "rejected"].includes(String(record(value.approval).status)))))
+                    (record(value.approval).status === "approved" ||
+                        record(value.approval).status === "rejected"))))
             throw new StudioRequestError("Invalid durable execution details.");
         if (execution.next_node !== null)
             text(execution.next_node);
@@ -280,7 +358,26 @@ function runRecord(value) {
         throw new StudioRequestError("Invalid approval binding.");
     return value;
 }
-function reviewRecord(value) {
+function reviewTime(value) {
+    const parsed = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d+))?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
+    if (!parsed)
+        return undefined;
+    const [, day, time, fraction = "", zone, sign, hours, minutes] = parsed;
+    if (day.startsWith("0000") || time.startsWith("24"))
+        return undefined;
+    const utcMilliseconds = Date.parse(`${day}T${time}Z`);
+    if (!Number.isFinite(utcMilliseconds) ||
+        new Date(utcMilliseconds).toISOString().slice(0, 10) !== day)
+        return undefined;
+    const hoursOffset = zone === "Z" ? 0 : Number(hours);
+    const minutesOffset = zone === "Z" ? 0 : Number(minutes);
+    if (hoursOffset > 23 || minutesOffset > 59)
+        return undefined;
+    const offset = (hoursOffset * 60 + minutesOffset) * (sign === "-" ? -1 : 1);
+    return (BigInt(utcMilliseconds - offset * 60000) * 1000n +
+        BigInt(fraction.slice(0, 6).padEnd(6, "0")));
+}
+async function reviewRecord(value) {
     const r = record(value, ["packet", "packet_digest", "status", "decision"]);
     const p = record(r.packet, [
         "schema_version",
@@ -314,23 +411,24 @@ function reviewRecord(value) {
     id(p.release_id, /^rel_[a-f0-9]{24}$/);
     for (const key of ["workflow_id", "node_id", "submitter"])
         id(p[key]);
-    const created = Date.parse(p.created_at), expires = Date.parse(p.expires_at);
-    if (!Number.isFinite(created) ||
-        !Number.isFinite(expires) ||
-        expires - created < 60000 ||
-        expires - created > 86400000 ||
-        !/(Z|[+-]\d\d:\d\d)$/.test(p.created_at) ||
-        !/(Z|[+-]\d\d:\d\d)$/.test(p.expires_at))
+    const created = reviewTime(p.created_at);
+    const expires = reviewTime(p.expires_at);
+    if (created === undefined ||
+        expires === undefined ||
+        expires - created < 60000000n ||
+        expires - created > 86400000000n)
         throw new StudioRequestError("Invalid review lifetime.");
     digest(p.release_digest);
     digest(r.packet_digest);
     const fields = record(p.fields), origins = record(p.origins);
     if (p.schema_version !== 1 ||
-        new TextEncoder().encode(JSON.stringify(fields)).length > 16000 ||
+        wireFloat(p, "schema_version") ||
+        new TextEncoder().encode(canonicalJson(fields)).length > 16000 ||
         comparable(Object.keys(fields).sort()) !==
             comparable(Object.keys(origins).sort()) ||
         Object.values(origins).some((v) => typeof v !== "string") ||
         !Number.isInteger(p.evidence_max_age_seconds) ||
+        wireFloat(p, "evidence_max_age_seconds") ||
         Number(p.evidence_max_age_seconds) < 60 ||
         Number(p.evidence_max_age_seconds) > 86400)
         throw new StudioRequestError("Invalid review packet.");
@@ -363,11 +461,10 @@ function reviewRecord(value) {
         id(d.id, /^dec_[a-f0-9]{24}$/);
         id(d.reviewer);
         id(d.idempotency_key, /^[A-Za-z0-9_-]{8,80}$/);
-        const decided = Date.parse(d.decided_at);
+        const decided = reviewTime(d.decided_at);
         if (!d.reason.trim() ||
-            d.reason.length > 500 ||
-            !Number.isFinite(decided) ||
-            !/(Z|[+-]\d\d:\d\d)$/.test(d.decided_at) ||
+            [...d.reason].length > 500 ||
+            decided === undefined ||
             decided < created ||
             decided >= expires ||
             d.packet_digest !== r.packet_digest ||
@@ -379,25 +476,55 @@ function reviewRecord(value) {
     }
     else if (["approved", "rejected"].includes(String(r.status)))
         throw new StudioRequestError("Missing decision record.");
+    if ((await sha256(p)) !== r.packet_digest)
+        throw new StudioRequestError("Studio review packet digest mismatch.", undefined, undefined, "packet_digest_mismatch");
     return r;
 }
 export class Client {
     transport;
     csrf = "";
+    closed = false;
+    updatingSession = false;
     constructor(transport) {
         this.transport = transport;
     }
-    async call(path, method = "GET", body) {
-        let statusCode;
+    close() {
+        if (this.closed)
+            return;
+        this.closed = true;
+        this.csrf = "";
         try {
-            let encoded;
+            this.transport.close?.();
+        }
+        catch {
+            throw new StudioRequestError("Studio transport could not close.", undefined, undefined, "transport_error", "not_sent");
+        }
+    }
+    async call(path, method = "GET", body, signal) {
+        if (this.closed)
+            throw invalidRequest("The Studio client is closed.");
+        if (this.updatingSession &&
+            path !== "/session" &&
+            path !== "/session/identity")
+            throw invalidRequest("Wait for the Studio session update to finish.");
+        const readOnly = method === "GET" || path === "/validate" || path === "/imports/preview";
+        let encoded;
+        try {
             if (body !== undefined) {
                 jsonData(body);
                 encoded = JSON.stringify(body);
                 if (new TextEncoder().encode(encoded).length > 65536)
-                    throw new StudioRequestError("Studio request is too large.");
+                    throw invalidRequest("Studio request is too large.");
             }
-            const response = await this.transport(`/api${path}`, {
+        }
+        catch {
+            throw invalidRequest("Invalid or oversized Studio request.");
+        }
+        const outcome = readOnly ? "read_only" : "unknown";
+        let response;
+        let status;
+        try {
+            response = await this.transport(`/api${path}`, {
                 method,
                 redirect: "error",
                 headers: {
@@ -405,55 +532,98 @@ export class Client {
                     "x-studio-csrf": this.csrf,
                 },
                 ...(encoded === undefined ? {} : { body: encoded }),
+                ...(signal === undefined ? {} : { signal }),
             });
-            statusCode =
-                Number.isInteger(response.status) &&
-                    response.status >= 100 &&
-                    response.status <= 599
-                    ? response.status
-                    : undefined;
-            if (statusCode === undefined || statusCode < 200 || statusCode >= 300)
-                throw new Error();
-            const value = await response.json();
+            status = response?.status;
+        }
+        catch (error) {
+            if (error instanceof StudioRequestError && error.outcome === "not_sent")
+                throw invalidRequest("Studio request could not be sent.");
+            throw new StudioRequestError("Studio transport failed. Inspect history before retrying.", undefined, undefined, "transport_error", outcome);
+        }
+        if (!Number.isInteger(status) || status < 100 || status > 599)
+            throw new StudioRequestError("Invalid Studio response status.", undefined, undefined, "invalid_response", outcome);
+        let value;
+        try {
+            value = response.text
+                ? parseWireJson(await response.text())
+                : await response.json();
             jsonData(value);
-            return value;
         }
         catch {
-            throw new StudioRequestError("Studio request failed. Inspect history before retrying.", statusCode);
+            value = undefined;
+            if (status >= 200 && status < 300)
+                throw new StudioRequestError("Invalid Studio response shape.", status, undefined, "invalid_response", outcome);
+        }
+        if (status < 200 || status >= 300) {
+            const { fields, nodes } = diagnosticLocations(encoded);
+            throw responseError(status, value, readOnly, fields, nodes);
+        }
+        if (this.closed)
+            throw new StudioRequestError("The Studio client is closed.", status, undefined, "transport_error", outcome);
+        return value;
+    }
+    async updateSession(path, accessCode) {
+        if (this.updatingSession)
+            throw invalidRequest("A Studio session update is already in progress.");
+        this.updatingSession = true;
+        try {
+            const session = record(await this.call(path, accessCode === undefined ? "GET" : "POST", accessCode === undefined ? undefined : { access_code: accessCode }));
+            text(session.csrf);
+            if (!/^[A-Za-z0-9_-]{1,256}$/.test(session.csrf))
+                throw new StudioRequestError("Invalid Studio session response.");
+            this.csrf = session.csrf;
+        }
+        finally {
+            this.updatingSession = false;
         }
     }
     async signInFixture(accessCode) {
-        const session = record(await this.call("/session/identity", "POST", { access_code: accessCode }));
-        text(session.csrf);
-        this.csrf = id(session.csrf, /^[A-Za-z0-9_-]{1,256}$/);
+        if (typeof accessCode !== "string")
+            throw invalidRequest("Invalid fixture access code.", "access_code");
+        await this.updateSession("/session/identity", accessCode);
     }
     async reviews() {
-        const value = await this.call("/reviews");
-        if (!Array.isArray(value))
-            throw new StudioRequestError("Invalid review list.");
-        return value.map(reviewRecord);
+        return readResponse(async () => {
+            const value = await this.call("/reviews");
+            if (!Array.isArray(value))
+                throw new StudioRequestError("Invalid review list.");
+            return Promise.all(value.map(reviewRecord));
+        });
     }
     async getReview(reviewId) {
-        id(reviewId, /^rev_[a-f0-9]{24}$/);
-        const value = reviewRecord(await this.call(`/reviews/${reviewId}`));
-        identity(value.packet, "id", reviewId);
-        return value;
+        requestId(reviewId, /^rev_[a-f0-9]{24}$/);
+        return readResponse(async () => {
+            const value = await reviewRecord(await this.call(`/reviews/${reviewId}`));
+            identity(value.packet, "id", reviewId);
+            return value;
+        });
     }
     async decideReview(reviewId, request) {
-        id(reviewId, /^rev_[a-f0-9]{24}$/);
-        jsonData(request);
-        // Keep the exact dispatched action and key across the asynchronous transport.
-        request = { ...request };
-        record(request, ["packet_digest", "decision", "reason", "idempotency_key"]);
-        digest(request.packet_digest);
-        text(request.reason);
-        if (!request.reason.trim() ||
-            request.reason.length > 500 ||
-            !["approve", "reject"].includes(request.decision))
-            throw new StudioRequestError("Invalid review decision request.");
-        id(request.idempotency_key, /^[A-Za-z0-9_-]{8,80}$/);
+        requestId(reviewId, /^rev_[a-f0-9]{24}$/);
         try {
-            const value = reviewRecord(await this.call(`/reviews/${reviewId}/decisions`, "POST", request));
+            jsonData(request);
+            // Keep the dispatched action and key while awaiting transport.
+            request = { ...request };
+            record(request, [
+                "packet_digest",
+                "decision",
+                "reason",
+                "idempotency_key",
+            ]);
+            digest(request.packet_digest);
+            text(request.reason);
+            if (!request.reason.trim() ||
+                [...request.reason].length > 500 ||
+                (request.decision !== "approve" && request.decision !== "reject"))
+                throw new Error();
+            requestId(request.idempotency_key, /^[A-Za-z0-9_-]{8,80}$/);
+        }
+        catch {
+            throw invalidRequest("Invalid review decision request.");
+        }
+        try {
+            const value = await reviewRecord(await this.call(`/reviews/${reviewId}/decisions`, "POST", request));
             identity(value.packet, "id", reviewId);
             if (!value.decision ||
                 Object.entries(request).some(([key, item]) => value.decision[key] !==
@@ -468,61 +638,163 @@ export class Client {
         }
     }
     async connect() {
-        const session = record(await this.call("/session"));
-        text(session.csrf);
-        if (!/^[A-Za-z0-9_-]{1,256}$/.test(session.csrf))
-            throw new StudioRequestError("Invalid Studio session response.");
-        this.csrf = session.csrf;
+        await this.updateSession("/session");
+    }
+    async catalog() {
+        return readResponse(async () => {
+            const items = await this.call("/catalog");
+            if (!Array.isArray(items))
+                throw new StudioRequestError("Invalid Studio catalog response.");
+            return items.map((value) => {
+                operationRecord(value);
+                const item = record(value);
+                record(item.request_schema);
+                record(item.response_schema);
+                text(item.endpoint);
+                if (item.endpoint !==
+                    `POST /synthetic/operations/${record(item.operation).id}`)
+                    throw new StudioRequestError("Invalid Studio catalog endpoint.");
+                return item;
+            });
+        });
+    }
+    async register(operation) {
+        const operationId = requestId(operation?.id);
+        const result = operationRecord(await this.call("/operations", "POST", operation));
+        identity(result.operation, "id", operationId);
+        identity(result, "status", "draft");
+        return result;
+    }
+    async registerConnector(pack) {
+        const connectorId = requestId(pack?.id);
+        const version = requestId(pack.version, /^[0-9]+\.[0-9]+\.[0-9]+$/);
+        if (!Array.isArray(pack.operations) ||
+            pack.operations.length < 1 ||
+            pack.operations.length > 20)
+            throw invalidRequest("Invalid Studio connector operations.", "operations");
+        const operations = pack.operations.map((operation) => requestId(operation?.id));
+        const result = record(await this.call("/connectors", "POST", pack));
+        identity(result, "id", connectorId);
+        identity(result, "version", version);
+        identity(result, "status", "draft");
+        if (!Array.isArray(result.operations) ||
+            comparable(result.operations) !== comparable(operations))
+            throw new StudioRequestError("Invalid Studio connector response.");
+        return result;
+    }
+    async validate(spec) {
+        return readResponse(async () => validationReport(await this.call("/validate", "POST", spec)));
+    }
+    async exportBundle(workflowId) {
+        requestId(workflowId);
+        return readResponse(async () => {
+            const result = record(await this.call(`/workflows/${workflowId}/bundle`), ["format", "version", "content", "digest"]);
+            const content = record(result.content, [
+                "workflow",
+                "operations",
+                "tests",
+            ]);
+            identity(record(content.workflow), "id", workflowId);
+            digest(result.digest);
+            if (result.format !== "eva.workflow.bundle" ||
+                result.version !== 1 ||
+                wireFloat(result, "version") ||
+                !Array.isArray(content.operations) ||
+                content.operations.length > 20 ||
+                !Array.isArray(content.tests) ||
+                content.tests.length > 12 ||
+                canonicalJson(result).length > 65536 ||
+                (await sha256(content)) !== result.digest)
+                throw new StudioRequestError("Invalid Studio bundle response.");
+            return result;
+        });
+    }
+    async history() {
+        return readResponse(async () => {
+            const items = await this.call("/runs");
+            if (!Array.isArray(items))
+                throw new StudioRequestError("Invalid Studio run history.");
+            return items.map((value) => {
+                const run = record(value);
+                text(run.id);
+                id(run.id, /^run_[a-f0-9]{24}$/);
+                text(run.workflow_name);
+                text(run.created_at);
+                revision(run.version);
+                if (!runStatus(run.status))
+                    throw new StudioRequestError("Invalid Studio run status.");
+                if (run.status === "blocked") {
+                    const reason = record(run.reason, ["code", "message"]);
+                    text(reason.code);
+                    text(reason.message);
+                }
+                else if (run.reason !== null) {
+                    throw new StudioRequestError("Invalid Studio run reason.");
+                }
+                return run;
+            });
+        });
     }
     async save(spec, expectedRevision) {
-        id(spec.id);
+        const workflowId = requestId(spec?.id);
         if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
-            throw new StudioRequestError("Invalid Studio revision.");
-        const result = record(await this.call(`/workflows/${spec.id}`, "PUT", {
+            throw invalidRequest("Invalid Studio revision.", "revision");
+        const result = record(await this.call(`/workflows/${workflowId}`, "PUT", {
             spec,
             revision: expectedRevision,
         }));
-        identity(record(result.spec), "id", spec.id);
+        identity(record(result.spec), "id", workflowId);
         if (result.revision !== expectedRevision + 1)
             throw new StudioRequestError("Invalid Studio draft revision.");
         text(result.saved_at);
         return result;
     }
     async previewImport(document) {
-        const result = record(await this.call("/imports/preview", "POST", { document }));
-        if (typeof result.valid !== "boolean" ||
-            !Array.isArray(result.issues) ||
-            !Array.isArray(result.operations) ||
-            !Array.isArray(result.tests))
-            throw new StudioRequestError("Invalid Studio preview response.");
-        record(result.workflow);
-        return result;
+        return readResponse(async () => {
+            const result = record(await this.call("/imports/preview", "POST", { document }));
+            if (typeof result.valid !== "boolean" ||
+                !Array.isArray(result.issues) ||
+                !Array.isArray(result.operations) ||
+                !Array.isArray(result.tests))
+                throw new StudioRequestError("Invalid Studio preview response.");
+            record(result.workflow);
+            return result;
+        });
     }
     async workflows() {
-        const value = await this.call("/workflows");
-        if (!Array.isArray(value))
-            throw new StudioRequestError("Invalid Studio workflow response.");
-        for (const draft of value) {
-            const item = record(draft);
-            const spec = record(item.spec);
-            text(spec.id);
-            id(spec.id);
-            revision(item.revision);
-            text(item.saved_at);
-        }
-        return value;
+        return readResponse(async () => {
+            const value = await this.call("/workflows");
+            if (!Array.isArray(value))
+                throw new StudioRequestError("Invalid Studio workflow response.");
+            for (const draft of value) {
+                const item = record(draft);
+                const spec = record(item.spec);
+                text(spec.id);
+                id(spec.id);
+                revision(item.revision);
+                text(item.saved_at);
+            }
+            return value;
+        });
     }
     async approveFixture(operationId) {
-        id(operationId);
+        requestId(operationId);
         const result = record(await this.call(`/operations/${operationId}/approve`, "POST", {}));
         identity(record(result.operation), "id", operationId);
         if (result.status !== "approved")
             throw new StudioRequestError("Invalid Studio approval response.");
+        return result;
     }
     async importBundle(bundle) {
-        jsonData(bundle);
-        const workflowId = id(bundle.content.workflow.id);
-        const result = record(await this.call("/imports", "POST", { document: JSON.stringify(bundle) }));
+        let workflowId;
+        try {
+            jsonData(bundle);
+            workflowId = requestId(bundle.content.workflow.id);
+        }
+        catch {
+            throw invalidRequest("Invalid Studio workflow bundle.");
+        }
+        const result = record(await this.call("/imports", "POST", { document: canonicalJson(bundle) }));
         identity(record(result.spec), "id", workflowId);
         if (result.revision !== 1)
             throw new StudioRequestError("Invalid Studio draft revision.");
@@ -530,8 +802,9 @@ export class Client {
         return result;
     }
     async publish(workflowId, expectedRevision) {
-        id(workflowId);
-        revision(expectedRevision);
+        requestId(workflowId);
+        if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 1)
+            throw invalidRequest("Invalid Studio revision.", "revision");
         const result = record(await this.call(`/workflows/${workflowId}/publish`, "POST", {
             revision: expectedRevision,
         }));
@@ -550,30 +823,75 @@ export class Client {
         return this.startRun(releaseId, inputs, requestKey, true);
     }
     async waitForRun(runId, timeoutMs = 30000, intervalMs = 200) {
-        id(runId, /^run_[a-f0-9]{24}$/);
+        for await (const run of this.watchRun(runId, {
+            timeoutMs,
+            intervalMs,
+            maxPolls: 30001,
+        }))
+            if (settled(run))
+                return run;
+        throw new StudioWaitTimeout(runId);
+    }
+    async *watchRun(runId, { timeoutMs = 30000, intervalMs = 200, maxPolls = 150, signal, } = {}) {
+        requestId(runId, /^run_[a-f0-9]{24}$/);
         if (!Number.isFinite(timeoutMs) ||
             timeoutMs < 0 ||
             timeoutMs > 300000 ||
             !Number.isFinite(intervalMs) ||
             intervalMs < 10 ||
-            intervalMs > 5000)
-            throw new StudioRequestError("Use a bounded wait timeout and polling interval.");
+            intervalMs > 5000 ||
+            !Number.isInteger(maxPolls) ||
+            maxPolls < 1 ||
+            maxPolls > 30001)
+            throw invalidRequest("Use a bounded wait timeout, polling interval, and poll count.");
         const deadline = performance.now() + timeoutMs;
-        while (true) {
-            const run = await this.inspect(runId);
-            if (["completed", "blocked", "rejected", "awaiting_review"].includes(run.status))
-                return run;
+        const interruption = () => signal?.aborted
+            ? new StudioObservationAborted(runId)
+            : new StudioWaitTimeout(runId);
+        let previous;
+        for (let poll = 1; poll <= maxPolls; poll++) {
+            const budget = deadline - performance.now();
+            if (poll > 1 && budget <= 0)
+                throw interruption();
+            const controller = new AbortController();
+            const timer = setTimeout(() => controller.abort(), Math.max(0, budget));
+            const pollingSignal = signal
+                ? AbortSignal.any([signal, controller.signal])
+                : controller.signal;
+            let run;
+            try {
+                run = await observe(runId, pollingSignal, () => this.inspect(runId, pollingSignal), interruption);
+            }
+            finally {
+                clearTimeout(timer);
+            }
+            const finished = settled(run);
+            const current = comparable(run);
+            if (current !== previous) {
+                previous = current;
+                yield run;
+            }
+            if (finished)
+                return;
+            if (signal?.aborted)
+                throw interruption();
             const remaining = deadline - performance.now();
-            if (remaining <= 0)
+            if (poll === maxPolls || remaining <= 0)
                 throw new StudioWaitTimeout(runId);
-            await new Promise((resolve) => setTimeout(resolve, Math.min(intervalMs, remaining)));
+            await pause(runId, Math.min(intervalMs, remaining), signal, interruption);
         }
     }
     async startRun(releaseId, inputs, requestKey, durable) {
-        id(releaseId, /^rel_[a-f0-9]{24}$/);
-        id(requestKey, /^[A-Za-z0-9_-]{8,80}$/);
+        requestId(releaseId, /^rel_[a-f0-9]{24}$/);
+        requestId(requestKey, /^[A-Za-z0-9_-]{8,80}$/);
         try {
             jsonData(inputs);
+            record(inputs);
+        }
+        catch {
+            throw invalidRequest("Invalid Studio run inputs.", "inputs");
+        }
+        try {
             const expectedInputs = comparable(inputs);
             const result = record(await this.call(durable ? "/submissions" : "/runs", "POST", {
                 release_id: releaseId,
@@ -594,65 +912,89 @@ export class Client {
             throw safe;
         }
     }
-    async inspect(runId) {
-        id(runId, /^run_[a-f0-9]{24}$/);
-        const result = record(await this.call(`/runs/${runId}`));
-        identity(result, "id", runId);
-        return runRecord(result);
+    async inspect(runId, signal) {
+        requestId(runId, /^run_[a-f0-9]{24}$/);
+        return readResponse(async () => {
+            const result = record(await this.call(`/runs/${runId}`, "GET", undefined, signal));
+            identity(result, "id", runId);
+            return runRecord(result);
+        });
     }
-    async evidence(runId, receiptId) {
-        id(runId, /^run_[a-f0-9]{24}$/);
-        id(receiptId, /^rcp_[a-f0-9]{24}$/);
-        const result = record(await this.call(`/runs/${runId}/evidence/${receiptId}`), [
-            "id",
-            "run_id",
-            "node_id",
-            "invocation_id",
-            "operation_id",
-            "release_digest",
-            "request_digest",
-            "content_digest",
-            "origin",
-            "payload",
-            "lineage",
-            "captured_at",
-            "integrity",
-        ]);
-        identity(result, "run_id", runId);
-        identity(result, "id", receiptId);
-        record(result.payload);
-        for (const item of Object.values(record(result.lineage))) {
-            const lineage = record(item, [
-                "receipt_id",
-                "source",
-                "field",
-                "path",
-                "value_digest",
+    async getRun(runId) {
+        return this.inspect(runId);
+    }
+    async getEvidence(runId, receiptId) {
+        return this.evidence(runId, receiptId);
+    }
+    async traceEvidence(runId, receiptId, { maxDepth = 8, maxReceipts = 64, signal } = {}) {
+        requestId(runId, /^run_[a-f0-9]{24}$/);
+        requestId(receiptId, /^rcp_[a-f0-9]{24}$/);
+        if (!Number.isInteger(maxDepth) ||
+            maxDepth < 0 ||
+            maxDepth > 32 ||
+            !Number.isInteger(maxReceipts) ||
+            maxReceipts < 1 ||
+            maxReceipts > 256)
+            throw invalidRequest("Use a bounded evidence depth and receipt count.");
+        return walkEvidence(receiptId, maxDepth, maxReceipts, (nextId) => observe(runId, signal, () => this.evidence(runId, nextId, signal)));
+    }
+    async evidence(runId, receiptId, signal) {
+        requestId(runId, /^run_[a-f0-9]{24}$/);
+        requestId(receiptId, /^rcp_[a-f0-9]{24}$/);
+        return readResponse(async () => {
+            const result = record(await this.call(`/runs/${runId}/evidence/${receiptId}`, "GET", undefined, signal), [
+                "id",
+                "run_id",
+                "node_id",
+                "invocation_id",
+                "operation_id",
+                "release_digest",
+                "request_digest",
+                "content_digest",
                 "origin",
+                "payload",
+                "lineage",
+                "captured_at",
+                "integrity",
             ]);
-            if (lineage.receipt_id !== null) {
-                text(lineage.receipt_id);
-                id(lineage.receipt_id, /^rcp_[a-f0-9]{24}$/);
+            identity(result, "run_id", runId);
+            identity(result, "id", receiptId);
+            record(result.payload);
+            for (const item of Object.values(record(result.lineage))) {
+                const lineage = record(item, [
+                    "receipt_id",
+                    "source",
+                    "field",
+                    "path",
+                    "value_digest",
+                    "origin",
+                ]);
+                if (lineage.receipt_id !== null) {
+                    text(lineage.receipt_id);
+                    id(lineage.receipt_id, /^rcp_[a-f0-9]{24}$/);
+                }
+                text(lineage.source);
+                text(lineage.field);
+                text(lineage.origin);
+                digest(lineage.value_digest);
+                if (lineage.path !== undefined &&
+                    (!Array.isArray(lineage.path) ||
+                        lineage.path.some((part) => typeof part !== "string")))
+                    throw new StudioRequestError("Invalid Studio lineage path.");
             }
-            text(lineage.source);
-            text(lineage.field);
-            text(lineage.origin);
-            digest(lineage.value_digest);
-            if (lineage.path !== undefined &&
-                (!Array.isArray(lineage.path) ||
-                    lineage.path.some((part) => typeof part !== "string")))
-                throw new StudioRequestError("Invalid Studio lineage path.");
-        }
-        digest(result.content_digest);
-        digest(result.request_digest);
-        digest(result.release_digest);
-        text(result.operation_id);
-        text(result.node_id);
-        text(result.invocation_id);
-        text(result.origin);
-        text(result.captured_at);
-        if (result.integrity !== "verified")
-            throw new StudioRequestError("Invalid Studio evidence state.");
-        return result;
+            digest(result.content_digest);
+            digest(result.request_digest);
+            digest(result.release_digest);
+            text(result.operation_id);
+            text(result.node_id);
+            text(result.invocation_id);
+            text(result.origin);
+            text(result.captured_at);
+            if (result.integrity !== "verified")
+                throw new StudioRequestError("Invalid Studio evidence state.");
+            if ((await sha256(result.payload)) !== result.content_digest)
+                throw new StudioRequestError("Studio evidence digest mismatch.", undefined, undefined, "receipt_digest_mismatch", "read_only");
+            return result;
+        });
     }
 }

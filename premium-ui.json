@@ -13,8 +13,8 @@
   "requiredCommands": ["typecheck", "build", "browser"],
   "commands": {
     "typecheck": "npm --prefix studio-ui run typecheck",
-    "build": "npm --prefix studio-ui run build -- --outDir ../provenance/icon-system/ui",
-    "browser": ".venv/bin/python -B scripts/pilot_acceptance.py --ui-directory provenance/icon-system/ui --build-manifest provenance/icon-system/build-sha256.json --check-redesign --check-apple-polish"
+    "build": "npm --prefix studio-ui run build -- --outDir ../provenance/sdk05/ui",
+    "browser": ".venv/bin/python -B scripts/pilot_acceptance.py --ui-directory provenance/sdk05/ui --build-manifest provenance/sdk05/build-sha256.json --check-redesign --check-apple-polish"
   },
   "evidence": {
     "crudFullFlow": "scripts/studio_browser_check.mjs",

@@ -1,9 +1,11 @@
 # Reusable developer foundation · milestone 1
 
-**Current pilot:** [PILOT_HANDOFF.md](PILOT_HANDOFF.md) is the entry point for the
-reviewed SDK 0.4.1 and final offline evidence. Use the 0.4.1 artifacts for current
-integration; versioned 0.4.0 artifacts below remain available for reproducing the
-original milestone 2B snapshot.
+**Current developer increment:** [SDK05_HANDOFF.md](SDK05_HANDOFF.md) describes SDK
+0.5, the optional developer runtime, current packages and verification.
+
+**Earlier pilot:** [PILOT_HANDOFF.md](PILOT_HANDOFF.md) records SDK 0.4.1 and its
+offline evidence. Versioned 0.4.0 and 0.4.1 artifacts remain available for reproducing
+those snapshots.
 
 **Current extension:** SDK 0.4.0 and human review are described in
 [MILESTONE2B_HANDOFF.md](MILESTONE2B_HANDOFF.md). The authoring contracts below remain

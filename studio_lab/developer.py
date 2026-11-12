@@ -12,6 +12,27 @@ from eva_workflow_sdk.client import Transport
 from eva_workflow_sdk.contracts import comparison_key, digest
 
 
+def publish_test_bundle(client: Client, bundle: WorkflowBundle) -> str:
+    workflow = bundle.content.workflow
+    existing = next((d for d in client.workflows() if d["spec"]["id"] == workflow.id), None)
+    if existing:
+        # Built-in fixture only. Never silently replace a different workflow.
+        if digest(existing["spec"]) != digest(workflow):
+            raise ValueError("Use a unique workflow ID in the test bundle.")
+        catalog = {entry["operation"]["id"]: entry["operation"] for entry in client.catalog()}
+        if any(
+            op.id not in catalog or digest(catalog[op.id]) != digest(op)
+            for op in bundle.content.operations
+        ):
+            raise ValueError("The bundled operation differs from the built-in fixture.")
+        draft = existing
+    else:
+        draft = client.import_bundle(bundle)
+    for op in bundle.content.operations:
+        client.approve(op.id)
+    return client.publish(workflow.id, draft["revision"])["id"]
+
+
 def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
     from fastapi.testclient import TestClient
 
@@ -25,34 +46,14 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
             with TestClient(create_app(service)) as transport:
                 client = Client(cast(Transport, transport))
                 workflow = bundle.content.workflow
-                existing = next(
-                    (d for d in client.workflows() if d["spec"]["id"] == workflow.id), None
-                )
-                if existing:
-                    # Built-in fixture only. Never silently replace a different workflow.
-                    if digest(existing["spec"]) != digest(workflow):
-                        raise ValueError("Use a unique workflow ID in the test bundle.")
-                    catalog = {
-                        entry["operation"]["id"]: entry["operation"] for entry in client.catalog()
-                    }
-                    if any(
-                        op.id not in catalog or digest(catalog[op.id]) != digest(op)
-                        for op in bundle.content.operations
-                    ):
-                        raise ValueError("The bundled operation differs from the built-in fixture.")
-                    draft = existing
-                else:
-                    draft = client.import_bundle(bundle)
-                for op in bundle.content.operations:
-                    client.approve(op.id)
-                release = client.publish(workflow.id, draft["revision"])
+                release = publish_test_bundle(client, bundle)
                 for case in bundle.content.tests:
                     if any(n.kind == "review" for n in workflow.nodes):
-                        run = client.submit_run(release["id"], case.inputs, uuid4().hex)
+                        run = client.submit_run(release, case.inputs, uuid4().hex)
                         service.work_next()
                         run = client.get_run(run.id)
                     else:
-                        run = client.start_run(release["id"], case.inputs)
+                        run = client.start_run(release, case.inputs)
                     good = run.status == case.status
                     if case.status == "blocked":
                         good = (

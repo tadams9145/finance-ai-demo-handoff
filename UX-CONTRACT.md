@@ -75,6 +75,16 @@ mapped, and object results render as JSON. Receipt provenance shows the complete
 The service-specific scenario selector appears only for workflows with the service
 case input; other workflows have a Use example inputs action and editable JSON.
 
+SDK 0.5 examples use the same local controls and code surfaces. Python and TypeScript
+tabs offer a copy action with announced success or a selectable-text fallback.
+Execution snippets require an explicitly selected published release for the current
+workflow; unsaved edits hide those snippets. Release inputs come from a separate
+consumer file, never from an unrelated or newer draft. Definition examples identify
+their save revision and publish the returned revision. They do not execute a draft.
+The caller retains the release, input file and request key across uncertain outcomes.
+Waiting or observation stops at independent review; examples never auto-approve.
+Starter commands describe the optional developer runtime and disposable test workspace.
+
 Milestone 2A adds Queue durable run in the existing run panel. It shares revisioned
 publication, input validation, the busy guard and request-key preservation with
 synchronous execution. A 202 acknowledgement means saved/queued, never completed.
