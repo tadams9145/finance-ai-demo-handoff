@@ -48,3 +48,15 @@ Live HTTP/new-listener checks remain blocked by EPERM. Full automated browser,
 current visual pixels and new focus-regression browser paths remain incomplete.
 Human first-time-developer usability/timing is unmeasured. These are qualification
 limits, not claims of completed acceptance. No existing service was changed.
+
+## Post-interruption verification
+
+On 12 November 2026, resumed verification from `6119164`. Final source/build/UI
+and all five package archives still match their hashes. Offline documentation,
+27-operation API reference, route parsing, and exact generated project archive
+checks pass. A fresh loopback probe still returns EPERM, and a fresh isolated
+automated Chrome process exits with SIGABRT before loading a page. No HTTP, full
+browser, current visual, or human usability gate is newly qualified. No application
+source changed; existing services remain untouched and no task-owned process remains.
+See `provenance/developer-experience/resume-verification/VERIFICATION.md` and its
+adjacent raw evidence.

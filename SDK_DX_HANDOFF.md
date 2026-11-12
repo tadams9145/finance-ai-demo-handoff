@@ -132,3 +132,15 @@ Final results: 373 integrated Python tests, 52 TypeScript tests, strict typing f
 pairs, nine locks and 58 event cases. Installed final CLI projects pass 14 worker
 and eight event/privacy scenarios per language plus branch and CI checks. These
 results do not close the explicit HTTP, browser, visual or human acceptance gaps.
+
+## Post-interruption verification
+
+On 12 November 2026, resumed verification from `6119164`. Final source/build/UI
+and all five package archives still match their hashes. Offline documentation,
+27-operation API reference, route parsing, and exact generated project archive
+checks pass. A fresh loopback probe still returns EPERM, and a fresh isolated
+automated Chrome process exits with SIGABRT before loading a page. No HTTP, full
+browser, current visual, or human usability gate is newly qualified. No application
+source changed; existing services remain untouched and no task-owned process remains.
+See `provenance/developer-experience/resume-verification/VERIFICATION.md` and its
+adjacent raw evidence.
