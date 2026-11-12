@@ -4,6 +4,7 @@ from .contracts import (
     Edge,
     FieldSpec,
     Issue,
+    Node,
     Operation,
     Workflow,
     assignable,
@@ -13,6 +14,25 @@ from .contracts import (
     fields_map,
     safe_field,
 )
+
+
+def projection_fields(spec: Workflow, catalog: dict[str, Operation], node: Node) -> list[FieldSpec]:
+    """Resolve projected field contracts from a validated workflow's pinned sources."""
+    nodes = {source.id: source for source in spec.nodes}
+    fields: list[FieldSpec] = []
+    for name, binding in sorted(node.bindings.items()):
+        if binding.source == "input":
+            source = fields_map(spec.inputs)
+        else:
+            source_node = nodes[binding.source]
+            source = (
+                fields_map(catalog[source_node.operation].outputs)
+                if source_node.operation is not None
+                else {"outcome": FieldSpec(name="outcome")}
+            )
+        field, required = bound_schema(source, binding)
+        fields.append(field.model_copy(update={"name": name, "required": required}))
+    return fields
 
 
 def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:

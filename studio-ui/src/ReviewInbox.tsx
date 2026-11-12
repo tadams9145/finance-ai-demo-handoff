@@ -60,6 +60,8 @@ export function ReviewInbox({
   subject,
   canReview,
   activeView,
+  reviewId,
+  onSelect,
   busy,
   work,
   openRun,
@@ -68,46 +70,85 @@ export function ReviewInbox({
   subject: string;
   canReview: boolean;
   activeView: boolean;
+  reviewId?: string;
+  onSelect: (id: string) => void;
   busy: string;
   work: (label: string, fn: () => Promise<void>) => Promise<void>;
-  openRun: (id: string) => Promise<void>;
+  openRun: (id: string) => void;
 }) {
   const [items, setItems] = useState<ReviewRecord[]>([]);
-  const [selected, setSelected] = useState("");
+  const selected = reviewId ?? items[0]?.packet.id ?? "";
+  const [detail, setDetail] = useState<{
+    id: string;
+    available: boolean;
+  } | null>(null);
   const [loading, setLoading] = useState(true);
   const [fresh, setFresh] = useState(false);
   const [failure, setFailure] = useState("");
-  const [reason, setReason] = useState("");
-  const [invalid, setInvalid] = useState(false);
-  const [evidence, setEvidence] = useState<Receipt | null>(null);
+  const [drafts, setDrafts] = useState<
+    Record<string, { reason: string; invalid: boolean }>
+  >({});
+  const { reason = "", invalid = false } = drafts[selected] ?? {};
+  const setDraft = (id: string, reason: string, invalid = false) =>
+    setDrafts((current) => ({ ...current, [id]: { reason, invalid } }));
+  const [openedEvidence, setOpenedEvidence] = useState<{
+    packet: string;
+    receipt: Receipt;
+  } | null>(null);
+  const evidence =
+    openedEvidence?.packet === selected ? openedEvidence.receipt : null;
   const reasonRef = useRef<HTMLTextAreaElement>(null);
   const recordedDecisionRef = useRef<HTMLHeadingElement>(null);
   const acknowledgedDecision = useRef<string | null>(null);
   const sequence = useRef(0);
   const requests = useRef(new Map<string, string>());
-  const active = items.find((r) => r.packet.id === selected);
+  const detailReady = !reviewId || detail?.id === reviewId;
+  const detailUnavailable = reviewId && detailReady && !detail?.available;
+  const active =
+    detailReady && !detailUnavailable
+      ? items.find((r) => r.packet.id === selected)
+      : undefined;
   const pendingCount = items.filter((item) => item.status === "pending").length;
-
-  const selectPacket = (id: string) => {
-    if (id === selected) return;
-    setSelected(id);
-    setReason("");
-    setInvalid(false);
-    setEvidence(null);
-  };
 
   const reload = async () => {
     const generation = ++sequence.current;
     setFailure("");
     setFresh(false);
     try {
-      const results = await api<ReviewRecord[]>("/reviews");
+      const [list, packet] = await Promise.allSettled([
+        api<ReviewRecord[]>("/reviews"),
+        reviewId
+          ? api<ReviewRecord>(`/reviews/${reviewId}`)
+          : Promise.resolve(null),
+      ]);
       if (generation !== sequence.current) return;
-      setItems(results);
-      setFresh(true);
-      if (!results.some((r) => r.packet.id === selected)) {
-        selectPacket(results[0]?.packet.id ?? "");
+      if (list.status === "rejected") throw list.reason;
+      const results = list.value;
+      if (reviewId) {
+        if (
+          packet.status === "fulfilled" &&
+          packet.value?.packet.id === reviewId
+        ) {
+          const record = packet.value;
+          const index = results.findIndex((r) => r.packet.id === reviewId);
+          if (index === -1) results.push(record);
+          else results[index] = record;
+          setDetail({ id: reviewId, available: true });
+        } else {
+          setDetail({ id: reviewId, available: false });
+        }
       }
+      setItems((previous) => {
+        const recorded = new Map(
+          previous
+            .filter((item) => item.decision)
+            .map((item) => [item.packet.id, item]),
+        );
+        return results.map((item) =>
+          item.decision ? item : (recorded.get(item.packet.id) ?? item),
+        );
+      });
+      setFresh(true);
     } catch {
       if (generation === sequence.current)
         setFailure(
@@ -127,7 +168,7 @@ export function ReviewInbox({
     return () => {
       sequence.current++;
     };
-  }, [activeView]);
+  }, [activeView, reviewId]);
   const decisionId = active?.decision?.id;
   useEffect(() => {
     if (acknowledgedDecision.current !== decisionId) return;
@@ -155,11 +196,11 @@ export function ReviewInbox({
     )
       return;
     if (!reason.trim()) {
-      setInvalid(true);
+      setDraft(selected, reason, true);
       reasonRef.current?.focus();
       return;
     }
-    setInvalid(false);
+    setDraft(selected, reason);
     const fingerprint = JSON.stringify([
       active.packet.id,
       active.packet_digest,
@@ -187,7 +228,7 @@ export function ReviewInbox({
         ),
       );
       requests.current.delete(fingerprint);
-      setReason("");
+      setDraft(active.packet.id, "");
     });
   };
   return (
@@ -212,12 +253,19 @@ export function ReviewInbox({
           {failure}
         </p>
       )}
+      {detailUnavailable && !loading && !failure && (
+        <p role="alert" className="review-error">
+          This review could not be opened with the current workspace and
+          identity.
+        </p>
+      )}
       {loading ? (
         <p role="status" className="review-empty">
           Loading review packets…
         </p>
       ) : items.length === 0 ? (
-        !failure && (
+        !failure &&
+        !detailUnavailable && (
           <div className="review-empty">
             <WorkflowGlyph kind="review" size={24} />
             <h3>No review packets yet</h3>
@@ -241,7 +289,7 @@ export function ReviewInbox({
                 disabled={!!busy}
                 className={selected === item.packet.id ? "selected" : ""}
                 aria-current={selected === item.packet.id ? "true" : undefined}
-                onClick={() => selectPacket(item.packet.id)}
+                onClick={() => onSelect(item.packet.id)}
               >
                 <span className="review-list-item-title">
                   <strong>{item.packet.workflow_id}</strong>
@@ -260,6 +308,11 @@ export function ReviewInbox({
               </button>
             ))}
           </nav>
+          {!detailReady && !failure && (
+            <p role="status" className="review-empty">
+              Opening review packet…
+            </p>
+          )}
           {active && (
             <article
               className="review-packet"
@@ -332,13 +385,15 @@ export function ReviewInbox({
                             evidence?.id === id ? "true" : undefined
                           }
                           onClick={() =>
-                            void work("Loading evidence", async () =>
-                              setEvidence(
-                                await api<Receipt>(
-                                  `/runs/${active.packet.run_id}/evidence/${id}`,
-                                ),
-                              ),
-                            )
+                            void work("Loading evidence", async () => {
+                              const receipt = await api<Receipt>(
+                                `/runs/${active.packet.run_id}/evidence/${id}`,
+                              );
+                              setOpenedEvidence({
+                                packet: active.packet.id,
+                                receipt,
+                              });
+                            })
                           }
                         >
                           {id}
@@ -516,10 +571,7 @@ export function ReviewInbox({
                     rows={4}
                     disabled={!!busy}
                     aria-required="true"
-                    onChange={(event) => {
-                      setReason(event.target.value);
-                      setInvalid(false);
-                    }}
+                    onChange={(event) => setDraft(selected, event.target.value)}
                     aria-invalid={invalid}
                     aria-describedby={
                       blockedReason
@@ -571,11 +623,7 @@ export function ReviewInbox({
                 <Button
                   variant="outline"
                   disabled={!!busy}
-                  onClick={() =>
-                    void work("Opening run", () =>
-                      openRun(active.packet.run_id),
-                    )
-                  }
+                  onClick={() => openRun(active.packet.run_id)}
                 >
                   Open run history <ArrowUpRight size={15} aria-hidden="true" />
                 </Button>

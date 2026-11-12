@@ -44,9 +44,31 @@ def main() -> None:
     ):
         parser.error("All three package versions must match.")
     manifest: dict[str, str] = {}
+    ui_manifest: dict[str, str] = {}
 
     def record(source: Path) -> None:
         manifest[str(source.relative_to(ROOT))] = hashlib.sha256(source.read_bytes()).hexdigest()
+
+    ui_sources = [path for path in (ROOT / "studio-ui/src").rglob("*") if path.is_file()]
+    # Studio imports the release validator as executable code, not only SDK types.
+    ui_sources.extend(path for path in (client / "src").rglob("*.ts") if path.is_file())
+    ui_sources.append(client / "package.json")
+    ui_sources.extend(
+        ROOT / name
+        for name in (
+            "DESIGN.md",
+            "UX-CONTRACT.md",
+            "studio-ui/index.html",
+            "studio-ui/package.json",
+            "studio-ui/package-lock.json",
+            "studio-ui/tsconfig.json",
+            "studio-ui/vite.config.ts",
+        )
+    )
+    ui_sources.extend(path for path in ui.rglob("*") if path.is_file())
+    for source in sorted(ui_sources):
+        record(source)
+        ui_manifest[str(source.relative_to(ROOT))] = manifest[str(source.relative_to(ROOT))]
 
     with tempfile.TemporaryDirectory(prefix="eva-sdk-build-") as temporary:
         staging = Path(temporary)
@@ -67,16 +89,35 @@ def main() -> None:
             if (
                 source.is_file()
                 and "__pycache__" not in source.parts
-                and source.suffix in {".py", ".toml", ".md", ".json", ".typed", ".mjs", ".mts"}
+                and not any(part.endswith(".egg-info") for part in source.parts)
+                and not {"dist", "build"}.intersection(source.relative_to(core).parts)
             ):
                 record(source)
         # uv has a built-in backend matching this project's pinned version. --no-cache
         # leaves the workstation's cache untouched; --offline disallows resolution online.
         for project in (core, runtime):
             run(["uv", "build", "--offline", "--no-cache", "--out-dir", str(output)], project)
-        run([str(ROOT / "studio-ui/node_modules/.bin/tsc"), "-p", str(client)], ROOT)
+        # Compile/package in task-owned staging; preserve accepted dist directories.
+        staged_client = staging / "client"
+        staged_client.mkdir()
+        for name in ("package.json", "README.md"):
+            shutil.copyfile(client / name, staged_client / name)
+        run(
+            [
+                str(ROOT / "studio-ui/node_modules/.bin/tsc"),
+                "-p",
+                str(client),
+                "--outDir",
+                str(staged_client / "dist"),
+            ],
+            ROOT,
+        )
         for source in sorted(client.rglob("*")):
-            if source.is_file() and source.suffix in {".ts", ".js", ".json", ".md"}:
+            if (
+                source.is_file()
+                and "dist" not in source.relative_to(client).parts
+                and source.suffix in {".ts", ".js", ".json", ".md"}
+            ):
                 record(source)
         run(
             [
@@ -89,7 +130,7 @@ def main() -> None:
                 "--pack-destination",
                 str(output),
             ],
-            client,
+            staged_client,
         )
     archives = {
         path.name: hashlib.sha256(path.read_bytes()).hexdigest()
@@ -100,6 +141,7 @@ def main() -> None:
         "".join(f"{checksum}  {name}\n" for name, checksum in archives.items())
     )
     record(Path(__file__).resolve())
+    (output / "ui-build-manifest.json").write_text(json.dumps(ui_manifest, indent=2) + "\n")
     (output / "build-manifest.json").write_text(
         json.dumps(
             {

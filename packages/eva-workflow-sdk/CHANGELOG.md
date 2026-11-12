@@ -1,5 +1,21 @@
 # Changelog
 
+## 0.6.0 · Immutable release integration
+
+- Read and verify the published release contract with the synchronous or async client.
+- Generate standalone Python and TypeScript clients with pinned manifests, named
+  wire types, and branch-specific runtime validation.
+- Submit with an explicit replay key and reopen an existing run for validated
+  inspection, settled outcomes, and bounded evidence. Approved outcomes verify the
+  recorded review decision.
+- Inspect an existing run with explicit loopback configuration and export redacted
+  diagnostics. Existing generic clients and bundle generation remain available.
+
+## 0.5.0 · Managed local development
+
+- Adds managed loopback transport, asynchronous client, structured request errors,
+  bounded observation, evidence traversal, type generation, and offline starter commands.
+
 ## 0.4.1 · Independent pilot SDK corrections
 
 - Completed review responses must pair an approved decision with an approved result.

@@ -24,7 +24,7 @@ from eva_workflow_sdk.contracts import (
 from . import reviews
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
-from .validation import validate
+from .validation import check_projection, validate
 
 BUILTIN_OPERATION_IDS = frozenset(op.id for op in operations())
 UNKNOWN_OUTCOME = "The operation outcome is uncertain; automatic replay is refused."
@@ -904,6 +904,7 @@ class Studio:
                     raise Denied(
                         "empty_result", "Map at least one available field into the result."
                     )
+                check_projection(spec, release["material"]["operations"], node, values)
                 payload, origin = values, "saved_result"
             if execution:
                 self._boundary("after_dispatch", run_id, node_id)

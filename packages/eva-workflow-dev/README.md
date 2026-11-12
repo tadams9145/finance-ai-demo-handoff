@@ -1,4 +1,4 @@
-# EVA workflow developer runtime 0.5.0
+# EVA workflow developer runtime 0.6.0
 
 Optional synthetic runtime for `eva-workflow test` and `eva-workflow dev`.
 The wheel includes Studio and its locally built UI. The lightweight
@@ -23,3 +23,9 @@ Maintainers build this distribution from the repository's `studio_lab` sources a
 an isolated UI build with `scripts/build_sdk.py`. The staged source distribution
 contains those sources and the UI and can be rebuilt independently. Do not build
 this metadata-only directory directly.
+
+The 0.6 runtime also serves immutable published release contracts and complete
+Python/TypeScript integration projects. Studio’s integration workbench uses
+these read-only exports. Generated workers persist application intent and run
+IDs separately, pause for independent review, and deduplicate their example
+result writes. Run inspection and direct links never resubmit execution.

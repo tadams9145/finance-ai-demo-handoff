@@ -1,4 +1,4 @@
-# EVA Workflow SDK 0.5.0
+# EVA Workflow SDK 0.6.0
 
 Developer preview for synthetic EVA workflows. The Python 3.12 core depends on
 Pydantic. It provides local authoring, validation, type generation, bundle
@@ -39,6 +39,8 @@ selects a separate compatible UI build.
 | `pack CONTENT NEW_BUNDLE` | Validate a JSON object with workflow, operations, and tests, then write a new digest-bearing bundle |
 | `compare BEFORE_OPERATION AFTER_OPERATION` | Check operation compatibility conservatively. Breaking changes return exit code 2 |
 | `generate-types BUNDLE --language python\|typescript [--output NEW_FILE]` | Generate workflow-specific contracts from the verified bundle |
+| `generate-client CONTRACT --language python\|typescript --output NEW_FILE` | Generate a standalone client pinned to a published release |
+| `inspect RUN_ID --origin ORIGIN --access-code-stdin` | Read a run with explicit fixture identity. Add `--json` or `--diagnostics NEW_FILE` for redacted output |
 | `diff BEFORE_BUNDLE AFTER_BUNDLE [--json]` | Describe changed workflows, contracts, review policies, and other bundle content |
 | `test [BUNDLE] [--review-cases SUITE]` | Rehearse cases with the optional runtime. Defaults to `workflow.bundle.json` and its sibling `review-cases.json` when present |
 
@@ -115,6 +117,47 @@ malformed acknowledgements. Retain the original release, inputs, and key
 for a run, or the original packet, decision body, and key for a review.
 Inspect existing records first and explicitly replay the identical write if
 needed. Diagnostics use SDK-owned messages and bounded identifiers.
+
+## Pin a client to a published release
+
+Use `studio.get_release_contract(release_id)` to read the immutable contract and
+save `contract.dumps()` to `release-contract.json`. Generate a Python module:
+
+```sh
+eva-workflow generate-client release-contract.json --language python --output quote_workflow.py
+```
+
+The generated module embeds its source contract and exports its manifest,
+`WorkflowInput`, `WorkflowOutput`, and `bind(client)`. A matching release can be
+used through an injected or managed synchronous client:
+
+```python
+from quote_workflow import WorkflowInput, bind
+
+workflow = bind(studio)
+inputs: WorkflowInput = {"request_id": "REQ-001"}
+# Persist the exact release, inputs, and request key before submitting.
+run = workflow.submit(inputs, request_key="quote-submit-001")
+# Persist run.id when submission is acknowledged.
+outcome = workflow.reopen(run.id).observe()
+if outcome.state == "completed" and outcome.approved:
+    fields = outcome.fields
+    trace = run.trace()
+```
+
+Use the generated input fields for the selected release. The binding checks
+inputs before dispatch and validates snapshots against the pinned release and
+the recorded publish branch. `observe` returns a typed outcome for completed,
+awaiting-review, rejected, and blocked runs. `approved` is true only for a
+completed result backed by the matching recorded review decision. A completed
+legacy result has `approved=False`. Use `inspect()` for a single validated
+snapshot and `trace()` for bounded receipt lineage. Reopening and observation
+only read Studio records.
+
+For CLI inspection, pass the current local fixture access code on stdin with
+`--access-code-stdin`. The report contains bounded IDs, statuses, reason codes,
+receipt references, and next actions. The diagnostic file excludes input and
+output fields, fixture access codes, and arbitrary service reason text.
 
 ## Compatibility and migration from 0.4.1
 

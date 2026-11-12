@@ -1,0 +1,62 @@
+"""Disposable application store with atomic intent claims and effect deduplication."""
+
+import json
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+from workflow import manifest
+
+_SCHEMA = Path(__file__).with_name("store.sql")
+
+
+def encode(value: object) -> str:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+class Store:
+    def __init__(self, path: Path) -> None:
+        self.db = sqlite3.connect(path, timeout=5, isolation_level=None)
+        self.db.row_factory = sqlite3.Row
+        self.db.execute("PRAGMA foreign_keys = ON")
+        self.db.execute("PRAGMA synchronous = FULL")
+        self.db.executescript(_SCHEMA.read_text(encoding="utf-8"))
+
+    def close(self) -> None:
+        self.db.close()
+
+    def read(self, key: str) -> sqlite3.Row | None:
+        row = self.db.execute("SELECT * FROM intents WHERE request_key = ?", (key,)).fetchone()
+        if row is not None and (row["release_id"], row["release_digest"]) != (
+            manifest["release_id"],
+            manifest["release_digest"],
+        ):
+            raise ValueError("This intent belongs to another release.")
+        return row
+
+    def claim(self, key: str, inputs: dict[str, Any]) -> tuple[sqlite3.Row, bool]:
+        serialized = encode(inputs)
+        cursor = self.db.execute(
+            "INSERT INTO intents (request_key, release_id, release_digest, inputs) "
+            "VALUES (?, ?, ?, ?) ON CONFLICT(request_key) DO NOTHING",
+            (key, manifest["release_id"], manifest["release_digest"], serialized),
+        )
+        row = self.read(key)
+        if row is None or row["inputs"] != serialized:
+            raise ValueError("The request key already belongs to different inputs.")
+        return row, cursor.rowcount == 1
+
+    def accept(self, key: str, run_id: str) -> None:
+        cursor = self.db.execute(
+            "UPDATE intents SET run_id = ? WHERE request_key = ? AND (run_id IS NULL OR run_id = ?)",
+            (run_id, key, run_id),
+        )
+        if cursor.rowcount != 1:
+            raise ValueError("Admission disagrees with the saved intent.")
+
+    def record_effect(self, run_id: str, fields: object) -> bool:
+        cursor = self.db.execute(
+            "INSERT INTO effects (run_id, fields) VALUES (?, ?) ON CONFLICT(run_id) DO NOTHING",
+            (run_id, encode(fields)),
+        )
+        return cursor.rowcount == 1

@@ -20,7 +20,7 @@
 ## Milestone state
 
 M0: baseline 304 Python tests and 31 TypeScript tests passed; contract reviewed with implementation owners. Release envelope bound settled at 5 MiB to support existing published workflows without weakening ordinary request limits.
-M1: pending vertical slice.
+M1: implementation complete, final qualification in progress. 328 Python tests; 39 TS before parity; strict typing/lint/build and exact generated installed ASGI worker rehearsals pass. Native mocked UI: explicit replay, retained intent, direct inspector; zero overflow and axe violations at1440/1024/390 (1manual rule). Live HTTP, full automated browser, pixel screenshots and human usability remain blocked/unmeasured. Final packages in provenance/developer-experience/m1/packages-final.
 M2: pending M1 integration.
 M3: pending M2 integration.
 

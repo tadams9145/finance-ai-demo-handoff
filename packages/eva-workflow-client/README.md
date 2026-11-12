@@ -1,4 +1,4 @@
-# @eva/workflow-client 0.5.0
+# @eva/workflow-client 0.6.0
 
 Dependency-free TypeScript client for the synthetic EVA Studio API. The Node
 package supports Node 22 and later. Install
@@ -41,6 +41,41 @@ rejects redirects. An injected transport can supply its own session,
 timeouts, and lifecycle. It receives relative API paths and an optional
 observation `AbortSignal`. `client.close()` closes transports that expose
 `close()`. There are no implicit retries.
+
+## Bind to a published workflow
+
+Use the generated TypeScript module from the published release's integration
+project. Its input and branch output types come from the pinned release.
+
+```ts
+import { bind } from "./workflow.js";
+
+const workflow = bind(client);
+const inputs = workflow.validateInputs(candidateInputs);
+// Persist the release, inputs, and request key before dispatch.
+const run = await workflow.submit(inputs, { requestKey });
+// Persist run.id after admission so the application can reopen the run.
+const outcome = await workflow.reopen(run.id).observe();
+
+if (outcome.state === "completed" && outcome.approved) {
+  const trace = await run.trace();
+  // Use the approved fields and their evidence.
+}
+```
+
+The client verifies the run's release identity and validates the output fields
+for the publish step that completed. `observe()` stops at completion, a review
+pause, rejection, or a blocked run. It accepts the same limits and cancellation
+signal as `watchRun`. Legacy published workflows without review can complete
+with `approved: false`. An approval-required workflow's completed result
+is checked against its recorded review. `trace({ receiptId })` traces a
+receipt from the inspected run. Without a receipt ID, it starts at the
+published result or the latest available step receipt.
+
+Use `client.getReleaseContract(releaseId)` to retrieve a verified, immutable
+contract, or `parseReleaseContract(rawJson)` to load one from disk. An injected
+transport should expose the original response via `text()` so the client can
+verify the digest of Python-compatible number tokens.
 
 ## Review and observe runs
 

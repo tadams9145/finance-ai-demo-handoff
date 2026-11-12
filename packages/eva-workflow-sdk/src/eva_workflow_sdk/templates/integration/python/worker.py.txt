@@ -1,0 +1,107 @@
+"""Submit, inspect, replay, or consume a pinned EVA release."""
+
+import argparse
+import json
+import re
+import sqlite3
+import sys
+from pathlib import Path
+
+from eva_workflow_sdk import Client, StudioRequestError, StudioWaitTimeout
+
+from store import Store
+from workflow import bind
+
+_REQUIRES_REVIEW = False
+
+
+def execute(
+    workflow,
+    store: Store,
+    action: str,
+    key: str,
+    inputs: object = None,
+) -> dict[str, object]:
+    if not re.fullmatch(r"[A-Za-z0-9_-]{8,80}", key):
+        raise ValueError(
+            "Use an application request key of 8 to 80 letters, digits, underscores or hyphens."
+        )
+    if action == "submit":
+        row, dispatch = store.claim(key, workflow.validate_inputs(inputs))
+    else:
+        row = store.read(key)
+        if row is None:
+            raise ValueError("No intent for that request key.")
+        dispatch = action == "replay" and row["run_id"] is None
+
+    run_id = row["run_id"]
+    if dispatch:
+        try:
+            handle = workflow.submit(json.loads(row["inputs"]), request_key=key)
+        except StudioRequestError as error:
+            if error.outcome != "unknown":
+                raise
+            return {"state": "unknown", "request_key": key}
+        store.accept(key, handle.id)
+        run_id = handle.id
+
+    if run_id is None:
+        return {"state": "unknown", "request_key": key}
+    handle = workflow.reopen(run_id)
+    try:
+        outcome = handle.observe(timeout=10)
+    except StudioWaitTimeout:
+        return {"state": "waiting", "run_id": run_id, "request_key": key}
+
+    approval = outcome.run.approval
+    result = {
+        "state": outcome.state,
+        "run_id": run_id,
+        "request_key": key,
+        "approved": outcome.approved,
+        "review_id": approval.review_id if approval else None,
+        "effect_recorded": False,
+    }
+    if (
+        action == "consume"
+        and outcome.state == "completed"
+        and outcome.fields is not None
+        and (outcome.approved or not _REQUIRES_REVIEW)
+    ):
+        result["effect_recorded"] = store.record_effect(run_id, outcome.fields)
+    return result
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--origin", required=True, help="Explicit Studio HTTP loopback origin")
+    parser.add_argument("--database", type=Path, required=True)
+    subcommands = parser.add_subparsers(dest="action", required=True)
+    for action in ("submit", "inspect", "replay", "consume"):
+        subcommand = subcommands.add_parser(action)
+        subcommand.add_argument("--key", required=True)
+        if action == "submit":
+            subcommand.add_argument("--input", type=Path, required=True)
+    args = parser.parse_args()
+    inputs = json.loads(args.input.read_text(encoding="utf-8")) if args.action == "submit" else None
+    code = sys.stdin.readline(513).strip()
+    if not code or len(code) > 512:
+        parser.error("Supply one synthetic access code on standard input.")
+    store = Store(args.database)
+    try:
+        with Client.loopback(args.origin) as client:
+            client.sign_in_fixture(code)
+            print(json.dumps(execute(bind(client), store, args.action, args.key, inputs)))
+    finally:
+        store.close()
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except StudioRequestError as error:
+        print(json.dumps({"error": error.code, "outcome": error.outcome}), file=sys.stderr)
+        raise SystemExit(1) from None
+    except (OSError, sqlite3.Error, ValueError):
+        print("Worker could not read or update its configuration or intent.", file=sys.stderr)
+        raise SystemExit(1) from None

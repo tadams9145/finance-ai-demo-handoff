@@ -1,12 +1,14 @@
 """Synthetic same-origin API. Sessions are local demo credentials, not enterprise identity."""
 
+import json
 import secrets
 import threading
 import time
 from collections.abc import Awaitable, Callable
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal
 
 from eva_workflow_sdk.bundles import ConnectorPack
+from eva_workflow_sdk.release_contract import ReleaseContract, ReleaseManifest
 from eva_workflow_sdk.reviews import DecisionRequest
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
@@ -23,6 +25,17 @@ from .validation import validate
 class SaveRequest(Wire):
     spec: Workflow
     revision: Annotated[int, Field(ge=0)]
+
+
+class DraftRecord(Wire):
+    spec: Workflow
+    revision: Annotated[int, Field(ge=1)]
+    saved_at: str
+
+
+class IntegrationProjectResponse(Wire):
+    files: dict[str, str]
+    manifest: ReleaseManifest
 
 
 class PublishRequest(Wire):
@@ -269,6 +282,10 @@ def create_app(
     def workflows(team: Team) -> list[dict[str, Any]]:
         return service.items("draft", team)
 
+    @app.get("/api/workflows/{workflow_id}")
+    def workflow(workflow_id: str, team: Team) -> DraftRecord:
+        return DraftRecord.model_validate(service.get("draft", workflow_id, team))
+
     @app.put("/api/workflows/{workflow_id}")
     def save(workflow_id: str, body: SaveRequest, team: Team) -> dict[str, Any]:
         if workflow_id != body.spec.id:
@@ -289,6 +306,37 @@ def create_app(
         return [
             {k: v for k, v in r.items() if k != "material"} for r in service.items("release", team)
         ]
+
+    def read_release_contract(release_id: str, request: Request, team: str) -> ReleaseContract:
+        with service.lock:
+            actor = sessions.lookup(request.cookies.get("studio_session"))["subject"]
+            reviews.authorize(service, team, actor, "read")
+            try:
+                raw = service.release(team, release_id)
+                contract = ReleaseContract.model_validate({"schema_version": 1, "release": raw})
+                if contract.release.id != release_id:
+                    raise ValueError("Release identity mismatch.")
+            except (ValueError, TypeError, KeyError, RecursionError):
+                raise Denied(
+                    "release_integrity", "The published version failed its integrity check.", 409
+                ) from None
+        return contract
+
+    @app.get("/api/releases/{release_id}/contract")
+    def release_contract(release_id: str, request: Request, team: Team) -> ReleaseContract:
+        return read_release_contract(release_id, request, team)
+
+    @app.get("/api/releases/{release_id}/integration")
+    def release_integration(
+        release_id: str, request: Request, team: Team, language: Literal["python", "typescript"]
+    ) -> IntegrationProjectResponse:
+        contract = read_release_contract(release_id, request, team)
+        from eva_workflow_sdk.integration import generate_integration_project
+
+        files = generate_integration_project(contract, language)
+        return IntegrationProjectResponse(
+            files=files, manifest=json.loads(files["consumer-lock.json"])
+        )
 
     @app.post("/api/runs", status_code=201)
     def run(body: RunRequest, team: Team) -> dict[str, Any]:

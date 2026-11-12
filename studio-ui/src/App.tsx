@@ -52,14 +52,8 @@ import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge } from "@/components/ui/badge";
+import { Choice, Field } from "@/components/ui/field";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import {
-  Select as SelectRoot,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from "@/components/ui/select";
 import {
   Dialog,
   DialogContent,
@@ -102,6 +96,8 @@ import {
 } from "./workflow-icons";
 import type { PositionUpdates } from "./canvas-state";
 
+import { responseError } from "../../packages/eva-workflow-client/src/errors";
+import { IntegrationWorkbench } from "./IntegrationWorkbench";
 import { ReviewInbox } from "./ReviewInbox";
 import { SdkExamples } from "./SdkExamples";
 import {
@@ -109,6 +105,7 @@ import {
   workspaceViews,
   type WorkspaceView,
 } from "./WorkspaceFrame";
+import { useWorkspaceRoute, workspaceHash } from "./workspace-route";
 
 const RUN_ACCEPTED =
   "Run accepted. You can leave this page and follow it in Run history.";
@@ -259,60 +256,6 @@ const utc = (value: string) =>
     second: "2-digit",
   }) + " UTC";
 
-function Field({
-  label,
-  children,
-  hint,
-  htmlFor,
-}: {
-  label: string;
-  children: React.ReactNode;
-  hint?: string;
-  htmlFor?: string;
-}) {
-  return (
-    <div className="field">
-      {htmlFor ? (
-        <label className="field-label" htmlFor={htmlFor}>
-          {label}
-        </label>
-      ) : (
-        <div className="field-label">{label}</div>
-      )}
-      {children}
-      {hint && <p className="field-hint">{hint}</p>}
-    </div>
-  );
-}
-function Choice({
-  value,
-  onChange,
-  items,
-  label,
-  placeholder = "Select…",
-}: {
-  value: string;
-  onChange: (value: string) => void;
-  items: { value: string; label: string }[];
-  label: string;
-  placeholder?: string;
-}) {
-  return (
-    <SelectRoot value={value} onValueChange={onChange}>
-      <SelectTrigger aria-label={label}>
-        <SelectValue placeholder={placeholder} />
-      </SelectTrigger>
-      <SelectContent>
-        {items.map((i) => (
-          <SelectItem key={i.value} value={i.value}>
-            {i.label}
-          </SelectItem>
-        ))}
-      </SelectContent>
-    </SelectRoot>
-  );
-}
-
 function StudioApp() {
   const [identity, setIdentity] = useState({
     subject: "author",
@@ -341,17 +284,25 @@ function StudioApp() {
   const [release, setRelease] = useState<Release | null>(null),
     [run, setRun] = useState<Run | null>(null),
     [receipt, setReceipt] = useState<Receipt | null>(null);
-  const [history, setHistory] = useState<Run[]>([]),
-    [view, setView] = useState<WorkspaceView>("build");
+  const [history, setHistory] = useState<Run[]>([]);
+  const { route, navigate } = useWorkspaceRoute();
+  const view = route.view;
+  const workflowId = route.view === "build" ? route.workflowId : undefined;
+  const routeRunId = route.view === "history" ? route.runId : undefined;
+  const routeStepId = route.view === "history" ? route.stepId : undefined;
+  const routeReviewId = route.view === "reviews" ? route.reviewId : undefined;
+  const [unavailableWorkflow, setUnavailableWorkflow] = useState("");
+  const [unavailableRun, setUnavailableRun] = useState("");
+  const navigateView = (next: WorkspaceView) => {
+    if (next === view && !route.invalid) return;
+    if (next === "build") navigate({ view: next, workflowId: draft?.spec.id });
+    else navigate({ view: next });
+  };
+  useEffect(() => {
+    window.scrollTo(0, 0);
+  }, [view]);
   const historyHeading = useRef<HTMLHeadingElement>(null);
   const [focusHistoryOnOpen, setFocusHistoryOnOpen] = useState(false);
-  useEffect(() => {
-    if (view === "history" && focusHistoryOnOpen) {
-      setFocusHistoryOnOpen(false);
-      window.scrollTo(0, 0);
-      historyHeading.current?.focus({ preventScroll: true });
-    }
-  }, [view, focusHistoryOnOpen]);
   const [visitedReviewIdentity, setVisitedReviewIdentity] = useState("");
   const reviewIdentity = `${identity.team}:${identity.subject}`;
   useEffect(() => {
@@ -458,7 +409,12 @@ function StudioApp() {
   };
 
   const api = useCallback(
-    async <T,>(path: string, method = "GET", body?: unknown): Promise<T> => {
+    async <T,>(
+      path: string,
+      method = "GET",
+      body?: unknown,
+      decode?: (text: string) => Promise<T>,
+    ): Promise<T> => {
       const controller = new AbortController(),
         timeout = setTimeout(() => controller.abort(), 15000);
       try {
@@ -472,17 +428,26 @@ function StudioApp() {
           body: typeof body === "string" ? body : JSON.stringify(body),
           signal: controller.signal,
         });
+        if (response.ok && decode) return await decode(await response.text());
         const data = await response.json().catch(() => {
           throw new Error(
             "The local server returned an unreadable response. Check run history before retrying.",
           );
         });
-        if (!response.ok)
-          throw new Error(
-            typeof data.message === "string"
-              ? data.message
-              : "The request could not be completed.",
+        if (!response.ok) {
+          const failure = responseError(
+            response.status,
+            data,
+            method === "GET",
+            new Set(),
+            new Set(),
           );
+          failure.message =
+            typeof data?.message === "string"
+              ? data.message
+              : "The request could not be completed.";
+          throw failure;
+        }
         return data as T;
       } catch (e) {
         if (e instanceof Error && e.name === "AbortError")
@@ -597,8 +562,11 @@ function StudioApp() {
       const current =
         flows.find((f) => f.spec.id === "service-brief") || flows[0];
       setWorkflows(flows);
-      setDraft(current);
-      setRunInput(pretty(current.spec.example_input));
+      setDraft(current ?? null);
+      if (current) {
+        markStepSelected(current.spec.nodes[0]?.id ?? "");
+        setRunInput(pretty(current.spec.example_input));
+      }
       setCatalog(items);
       setHistory(logs);
     } catch (e) {
@@ -606,7 +574,7 @@ function StudioApp() {
     } finally {
       setLoading(false);
     }
-  }, [api]);
+  }, [api, markStepSelected]);
   useEffect(() => {
     void load();
   }, [load]);
@@ -620,6 +588,134 @@ function StudioApp() {
     window.addEventListener("beforeunload", guard);
     return () => window.removeEventListener("beforeunload", guard);
   }, [dirty]);
+  const openWorkflow = useCallback(
+    (target: Draft) => {
+      setDraft(target);
+      setWorkflows((items) =>
+        items.some((item) => item.spec.id === target.spec.id)
+          ? items
+          : [target, ...items].slice(0, 100),
+      );
+      markStepSelected(target.spec.nodes[0]?.id ?? "");
+      setUndo([]);
+      setRelease(null);
+      setRun(null);
+      receiptSequence.current++;
+      setReceipt(null);
+      setIssues([]);
+      setRunInput(pretty(target.spec.example_input));
+    },
+    [markStepSelected],
+  );
+
+  useEffect(() => {
+    if (!workflowId || loading || workflowId === spec?.id || dirty || busy)
+      return;
+    let current = true;
+    setUnavailableWorkflow("");
+    void api<Draft>(`/workflows/${workflowId}`).then(
+      (target) => {
+        if (!current) return;
+        if (target?.spec?.id === workflowId) openWorkflow(target);
+        else setUnavailableWorkflow(workflowId);
+      },
+      () => {
+        if (current) setUnavailableWorkflow(workflowId);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, workflowId, loading, spec?.id, dirty, busy, openWorkflow]);
+
+  useEffect(() => {
+    if (loading || view !== "history") return;
+    let current = true;
+    void api<Run[]>("/runs").then(
+      (items) => {
+        if (current) setHistory(items);
+      },
+      () => {
+        /* Keep the list available when the refresh fails. */
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, loading, view]);
+
+  useEffect(() => {
+    if (loading || !routeRunId) return;
+    let current = true;
+    setUnavailableRun("");
+    receiptSequence.current++;
+    setReceipt(null);
+    void api<Run>(`/runs/${routeRunId}`).then(
+      (target) => {
+        if (!current) return;
+        if (target?.id === routeRunId) setRun(target);
+        else setUnavailableRun(routeRunId);
+      },
+      () => {
+        if (current) setUnavailableRun(routeRunId);
+      },
+    );
+    return () => {
+      current = false;
+    };
+  }, [api, loading, routeRunId]);
+
+  useEffect(() => {
+    if (!focusHistoryOnOpen || view !== "history") return;
+    if (routeRunId && run?.id !== routeRunId && unavailableRun !== routeRunId)
+      return;
+    setFocusHistoryOnOpen(false);
+    historyHeading.current?.focus({ preventScroll: true });
+  }, [focusHistoryOnOpen, view, routeRunId, run?.id, unavailableRun]);
+  const openRunHistory = (id?: string) => {
+    setFocusHistoryOnOpen(true);
+    navigate({ view: "history", runId: id });
+  };
+
+  const routedStep =
+    routeStepId && run?.id === routeRunId
+      ? run?.steps
+          .slice()
+          .reverse()
+          .find((step) => step.node_id === routeStepId)
+      : undefined;
+  const routedReceiptId = routedStep?.receipt_id;
+  const [unavailableReceipt, setUnavailableReceipt] = useState("");
+  const [receiptStepSelection, setReceiptStepSelection] = useState("");
+  useEffect(() => {
+    if (!routeRunId) return;
+    setReceiptStepSelection("");
+    setReceipt(null);
+    if (!routeStepId || !routedReceiptId) return;
+    const sequence = ++receiptSequence.current;
+    setUnavailableReceipt("");
+    void api<Receipt>(`/runs/${routeRunId}/evidence/${routedReceiptId}`).then(
+      (evidence) => {
+        if (sequence !== receiptSequence.current) return;
+        if (
+          evidence?.id === routedReceiptId &&
+          evidence.run_id === routeRunId
+        ) {
+          setReceipt(evidence);
+          setReceiptStepSelection(routeStepId);
+        } else {
+          setUnavailableReceipt(routedReceiptId);
+        }
+      },
+      () => {
+        if (sequence === receiptSequence.current)
+          setUnavailableReceipt(routedReceiptId);
+      },
+    );
+    return () => {
+      receiptSequence.current++;
+    };
+  }, [api, routeRunId, routeStepId, routedReceiptId]);
   const edit = (fn: (copy: Workflow) => void) => {
     if (!draft || busyRef.current || !canAuthor) return;
     const copy = structuredClone(draft.spec);
@@ -727,7 +823,6 @@ function StudioApp() {
     receiptSequence.current++;
     setReceipt(null);
     setRun(result);
-    setView("build");
     setNotice(
       result.status === "completed"
         ? RUN_COMPLETED
@@ -991,12 +1086,20 @@ function StudioApp() {
         )
       : [];
   const cannotAdd = !!busy || !canAuthor || (nodeCount ?? 0) >= 20;
-  const showWorkflowContext = view === "build" || view === "contract";
+  const showWorkflowContext =
+    view === "contract" ||
+    (view === "build" &&
+      !route.invalid &&
+      (!workflowId || workflowId === spec?.id));
 
   return (
     <div className="studio-shell">
       <header className="product-bar">
-        <a className="brand" href="/" aria-label="EVA Studio home">
+        <a
+          className="brand"
+          href={workspaceHash({ view: "build", workflowId: spec?.id })}
+          aria-label="EVA Studio home"
+        >
           <span className="brand-mark">
             <WorkflowIcon size={17} aria-hidden="true" />
           </span>
@@ -1009,7 +1112,11 @@ function StudioApp() {
                 <span className="product-context-label">Run history</span>
               ) : (
                 <h1 title={showWorkflowContext ? spec.name : undefined}>
-                  {view === "reviews" ? "Human reviews" : spec.name}
+                  {view === "reviews"
+                    ? "Human reviews"
+                    : showWorkflowContext
+                      ? spec.name
+                      : "Builder"}
                 </h1>
               )}
               {showWorkflowContext && (
@@ -1046,6 +1153,7 @@ function StudioApp() {
                 copy.id = `flow-${crypto.randomUUID().slice(0, 8)}`;
                 copy.name = `${copy.name.slice(0, 65)} copy`;
                 setDraft({ spec: copy, revision: 0, saved_at: "" });
+                if (view === "build") navigate({ view, workflowId: copy.id });
                 setDirty(true);
                 setUndo([]);
                 setRelease(null);
@@ -1175,7 +1283,7 @@ function StudioApp() {
                 setReceipt(null);
                 setRelease(null);
                 setVisitedReviewIdentity("");
-                setView("reviews");
+                navigate({ view: "reviews" });
                 await load();
               });
             }}
@@ -1234,11 +1342,7 @@ function StudioApp() {
       ) : (
         <WorkspaceFrame
           view={view}
-          onNavigate={(next) => {
-            if (next === view) return;
-            window.scrollTo(0, 0);
-            setView(next);
-          }}
+          onNavigate={navigateView}
           libraryOpen={libraryOpen}
           onToggleLibrary={() => setLibraryOpen((open) => !open)}
         >
@@ -1276,26 +1380,73 @@ function StudioApp() {
             </p>
           )}
           {(view === "reviews" || visitedReviewIdentity === reviewIdentity) && (
-            <div hidden={view !== "reviews"}>
+            <div hidden={view !== "reviews" || route.invalid}>
               <ReviewInbox
                 key={reviewIdentity}
-                activeView={view === "reviews"}
+                activeView={view === "reviews" && !route.invalid}
+                reviewId={routeReviewId}
+                onSelect={(reviewId) => navigate({ view: "reviews", reviewId })}
                 api={api}
                 subject={identity.subject}
                 canReview={identity.permissions.includes("review")}
                 busy={busy}
                 work={work}
-                openRun={async (id) => {
-                  setRun(await api<Run>(`/runs/${id}`));
-                  setReceipt(null);
-                  setHistory(await api<Run[]>("/runs"));
-                  setFocusHistoryOnOpen(true);
-                  setView("history");
-                }}
+                openRun={openRunHistory}
               />
             </div>
           )}
-          {view === "build" ? (
+          {route.invalid ? (
+            <section className="run-empty" aria-label="Invalid workspace link">
+              <div>
+                <h2>Invalid workspace link</h2>
+                <p>
+                  Open a workflow, run or review from the workspace navigation.
+                </p>
+                <Button
+                  variant="outline"
+                  onClick={() =>
+                    navigate({ view: "build", workflowId: spec.id })
+                  }
+                >
+                  Return to Builder
+                </Button>
+              </div>
+            </section>
+          ) : view === "build" && workflowId && workflowId !== spec.id ? (
+            <section className="run-empty" aria-label="Opening workflow">
+              <div>
+                {dirty ? (
+                  <>
+                    <h2>Your draft has unsaved changes</h2>
+                    <p>
+                      Return to your current draft and save it before opening
+                      this workflow.
+                    </p>
+                  </>
+                ) : unavailableWorkflow === workflowId ? (
+                  <>
+                    <h2>Workflow unavailable</h2>
+                    <p role="alert">
+                      This workflow could not be opened with the current
+                      workspace and identity.
+                    </p>
+                  </>
+                ) : (
+                  <p role="status">Opening workflow…</p>
+                )}
+                {(dirty || unavailableWorkflow === workflowId) && (
+                  <Button
+                    variant="outline"
+                    onClick={() =>
+                      navigate({ view: "build", workflowId: spec.id })
+                    }
+                  >
+                    Return to current draft
+                  </Button>
+                )}
+              </div>
+            </section>
+          ) : view === "build" ? (
             <>
               <div
                 className="builder-layout"
@@ -2337,7 +2488,7 @@ function StudioApp() {
               {history.length ? (
                 <div className="history-list">
                   {history.map((item) => {
-                    const current = run?.id === item.id;
+                    const current = (routeRunId || run?.id) === item.id;
                     const { label, icon: StatusIcon } = runStates[item.status];
                     return (
                       <button
@@ -2347,11 +2498,7 @@ function StudioApp() {
                         disabled={!!busy}
                         aria-current={current ? "true" : undefined}
                         onClick={() =>
-                          void work("Opening run", async () => {
-                            receiptSequence.current++;
-                            setReceipt(null);
-                            setRun(await api<Run>(`/runs/${item.id}`));
-                          })
+                          navigate({ view: "history", runId: item.id })
                         }
                       >
                         <span className={`history-status ${item.status}`}>
@@ -2382,216 +2529,245 @@ function StudioApp() {
                   </div>
                 </div>
               )}
-              {run && (
-                <RunInspector
-                  run={run}
-                  refresh={() =>
-                    void work("Refreshing run", async () => {
-                      setRun(await api<Run>(`/runs/${run.id}`));
-                    })
-                  }
-                  receipt={receipt}
-                  busy={busy}
-                  inspect={(id) =>
-                    void work("Inspecting", () => inspect(run.id, id))
-                  }
-                />
+              {routeRunId && unavailableRun === routeRunId ? (
+                <p role="alert" className="run-empty">
+                  This run could not be opened with the current workspace and
+                  identity.
+                </p>
+              ) : routeRunId && run?.id !== routeRunId ? (
+                <p role="status" className="run-empty">
+                  Opening run…
+                </p>
+              ) : (
+                run && (
+                  <RunInspector
+                    run={run}
+                    selectedStep={routedStep}
+                    stepUnavailable={!!routeStepId && !routedStep}
+                    receiptUnavailable={
+                      !!routedReceiptId &&
+                      routedReceiptId === unavailableReceipt
+                    }
+                    onStepSelect={(stepId) =>
+                      navigate({ view: "history", runId: run.id, stepId })
+                    }
+                    onReviewOpen={(reviewId) =>
+                      navigate({ view: "reviews", reviewId })
+                    }
+                    refresh={() =>
+                      void work("Refreshing run", async () => {
+                        setRun(await api<Run>(`/runs/${run.id}`));
+                      })
+                    }
+                    receipt={
+                      (routeStepId ?? "") === receiptStepSelection
+                        ? receipt
+                        : null
+                    }
+                    busy={busy}
+                    inspect={(id) =>
+                      void work("Inspecting", () => inspect(run.id, id))
+                    }
+                  />
+                )
               )}
             </section>
-          ) : view === "contract" ? (
-            <section
-              className="contract-page"
-              aria-labelledby="contract-heading"
-            >
-              <div className="page-section-heading">
-                <div>
-                  <h2 id="contract-heading">API &amp; SDK</h2>
-                  <p>
-                    The editor and SDK call the same local API and execute the
-                    same published definition.
-                  </p>
-                </div>
+          ) : null}
+          <section
+            className="contract-page"
+            hidden={view !== "contract"}
+            aria-labelledby="contract-heading"
+          >
+            <div className="page-section-heading">
+              <div>
+                <h2 id="contract-heading">API &amp; SDK</h2>
+                <p>
+                  The editor and SDK call the same local API and execute the
+                  same published definition.
+                </p>
               </div>
-              <div className="contract-grid">
-                <div className="contract-column">
-                  <section
-                    className="contract-card"
-                    aria-labelledby="workflow-settings-heading"
+            </div>
+            <IntegrationWorkbench
+              active={view === "contract"}
+              api={api}
+              work={work}
+              workflowId={spec.id}
+              currentRelease={release}
+              busy={busy}
+              canSubmit={canSubmit}
+              openRun={openRunHistory}
+            />
+            <div className="contract-grid">
+              <div className="contract-column">
+                <section
+                  className="contract-card"
+                  aria-labelledby="workflow-settings-heading"
+                >
+                  <h3
+                    id="workflow-settings-heading"
+                    className="contract-card-heading"
                   >
-                    <h3
-                      id="workflow-settings-heading"
-                      className="contract-card-heading"
-                    >
-                      <WorkflowIcon size={18} aria-hidden="true" /> Workflow
-                      settings
-                    </h3>
-                    <Field label="Workflow name" htmlFor="workflow-name">
-                      <Input
-                        id="workflow-name"
-                        readOnly={!canAuthor}
-                        value={spec.name}
-                        onChange={(e) =>
-                          edit((copy) => {
-                            copy.name = e.target.value;
-                          })
-                        }
-                      />
-                    </Field>
-                    <Field
+                    <WorkflowIcon size={18} aria-hidden="true" /> Workflow
+                    settings
+                  </h3>
+                  <Field label="Workflow name" htmlFor="workflow-name">
+                    <Input
+                      id="workflow-name"
+                      readOnly={!canAuthor}
+                      value={spec.name}
+                      onChange={(e) =>
+                        edit((copy) => {
+                          copy.name = e.target.value;
+                        })
+                      }
+                    />
+                  </Field>
+                  <Field
+                    label="Saved workflows"
+                    hint="Save your current draft before switching workflows."
+                  >
+                    <Choice
                       label="Saved workflows"
-                      hint="Save your current draft before switching workflows."
-                    >
-                      <Choice
-                        label="Saved workflows"
-                        value={
-                          workflows.some((w) => w.spec.id === spec.id)
-                            ? spec.id
-                            : ""
+                      value={
+                        workflows.some((w) => w.spec.id === spec.id)
+                          ? spec.id
+                          : ""
+                      }
+                      items={workflows.map((w) => ({
+                        value: w.spec.id,
+                        label: w.spec.name,
+                      }))}
+                      onChange={(id) => {
+                        if (dirty) {
+                          setError(
+                            "Save your current draft before switching workflows.",
+                          );
+                          return;
                         }
-                        items={workflows.map((w) => ({
-                          value: w.spec.id,
-                          label: w.spec.name,
-                        }))}
-                        onChange={(id) => {
-                          if (dirty) {
-                            setError(
-                              "Save your current draft before switching workflows.",
-                            );
-                            return;
-                          }
-                          const target = workflows.find(
-                            (w) => w.spec.id === id,
-                          )!;
-                          setDraft(target);
-                          markStepSelected(target.spec.nodes[0].id);
-                          setUndo([]);
-                          setRelease(null);
-                          setRun(null);
-                          setReceipt(null);
-                          setIssues([]);
-                          setRunInput(pretty(target.spec.example_input));
-                        }}
-                      />
-                    </Field>
-                  </section>
-                  <section
-                    className="contract-card"
-                    aria-labelledby="workflow-inputs-heading"
+                        const target = workflows.find((w) => w.spec.id === id)!;
+                        openWorkflow(target);
+                      }}
+                    />
+                  </Field>
+                </section>
+                <section
+                  className="contract-card"
+                  aria-labelledby="workflow-inputs-heading"
+                >
+                  <h3
+                    id="workflow-inputs-heading"
+                    className="contract-card-heading"
                   >
-                    <h3
-                      id="workflow-inputs-heading"
-                      className="contract-card-heading"
-                    >
-                      <Braces size={18} aria-hidden="true" /> Workflow inputs
-                    </h3>
-                    <pre
-                      className="code-block"
-                      tabIndex={0}
-                      aria-label="Workflow inputs JSON"
-                    >
-                      {pretty(spec.example_input)}
-                    </pre>
-                  </section>
+                    <Braces size={18} aria-hidden="true" /> Workflow inputs
+                  </h3>
+                  <pre
+                    className="code-block"
+                    tabIndex={0}
+                    aria-label="Workflow inputs JSON"
+                  >
+                    {pretty(spec.example_input)}
+                  </pre>
+                </section>
+                {view === "contract" && (
                   <SdkExamples
                     api={api}
                     draft={draft!}
                     dirty={dirty}
                     currentRelease={release}
                   />
-                </div>
-                <div className="contract-column">
-                  <section
-                    className="contract-card"
-                    aria-labelledby="workflow-definition-heading"
+                )}
+              </div>
+              <div className="contract-column">
+                <section
+                  className="contract-card"
+                  aria-labelledby="workflow-definition-heading"
+                >
+                  <h3
+                    id="workflow-definition-heading"
+                    className="contract-card-heading"
                   >
-                    <h3
-                      id="workflow-definition-heading"
-                      className="contract-card-heading"
+                    <Layers size={18} aria-hidden="true" /> Workflow definition
+                  </h3>
+                  <p className="section-description">{spec.description}</p>
+                  <p className="section-description">
+                    Download this draft, edit it in code, and validate it
+                    through <code>POST /api/validate</code>.
+                  </p>
+                  <div className="contract-actions">
+                    <Button
+                      variant="outline"
+                      onClick={() => {
+                        const a = document.createElement("a");
+                        a.href = URL.createObjectURL(
+                          new Blob([pretty(spec)], {
+                            type: "application/json",
+                          }),
+                        );
+                        a.download = `${spec.id}.json`;
+                        a.click();
+                        URL.revokeObjectURL(a.href);
+                      }}
                     >
-                      <Layers size={18} aria-hidden="true" /> Workflow
-                      definition
-                    </h3>
-                    <p className="section-description">{spec.description}</p>
-                    <p className="section-description">
-                      Download this draft, edit it in code, and validate it
-                      through <code>POST /api/validate</code>.
-                    </p>
-                    <div className="contract-actions">
-                      <Button
-                        variant="outline"
-                        onClick={() => {
+                      <Download size={15} aria-hidden="true" /> Export workflow
+                      JSON
+                    </Button>
+                    <Button
+                      variant="outline"
+                      ref={importTrigger}
+                      disabled={!!busy || dirty || !canAuthor}
+                      onClick={() => {
+                        setImportOpen(true);
+                        setImportPreview(null);
+                        setError("");
+                      }}
+                    >
+                      <Upload size={15} aria-hidden="true" /> Import workflow
+                    </Button>
+                    <Button
+                      variant="outline"
+                      disabled={!!busy || dirty}
+                      onClick={() =>
+                        void work("Exporting", async () => {
+                          const bundle = await api<WorkflowBundle>(
+                            `/workflows/${spec.id}/bundle`,
+                          );
                           const a = document.createElement("a");
                           a.href = URL.createObjectURL(
-                            new Blob([pretty(spec)], {
+                            new Blob([JSON.stringify(bundle)], {
                               type: "application/json",
                             }),
                           );
-                          a.download = `${spec.id}.json`;
+                          a.download = `${spec.id}.bundle.json`;
                           a.click();
                           URL.revokeObjectURL(a.href);
-                        }}
-                      >
-                        <Download size={15} aria-hidden="true" /> Export
-                        workflow JSON
-                      </Button>
-                      <Button
-                        variant="outline"
-                        ref={importTrigger}
-                        disabled={!!busy || dirty || !canAuthor}
-                        onClick={() => {
-                          setImportOpen(true);
-                          setImportPreview(null);
-                          setError("");
-                        }}
-                      >
-                        <Upload size={15} aria-hidden="true" /> Import workflow
-                      </Button>
-                      <Button
-                        variant="outline"
-                        disabled={!!busy || dirty}
-                        onClick={() =>
-                          void work("Exporting", async () => {
-                            const bundle = await api<WorkflowBundle>(
-                              `/workflows/${spec.id}/bundle`,
-                            );
-                            const a = document.createElement("a");
-                            a.href = URL.createObjectURL(
-                              new Blob([JSON.stringify(bundle)], {
-                                type: "application/json",
-                              }),
-                            );
-                            a.download = `${spec.id}.bundle.json`;
-                            a.click();
-                            URL.revokeObjectURL(a.href);
-                            setNotice(
-                              "Bundle exported with operation fixtures and saved tests.",
-                            );
-                          })
-                        }
-                      >
-                        <Download size={15} aria-hidden="true" /> Export
-                        workflow bundle
-                      </Button>
-                    </div>
-                    <p className="section-description">
-                      Save your draft before importing or exporting a bundle.
-                      Bundles include synthetic operations and tests; imported
-                      operations require fixture approval.
-                    </p>
-                    <pre
-                      className="code-block definition-preview"
-                      tabIndex={0}
-                      aria-label="Workflow definition JSON"
+                          setNotice(
+                            "Bundle exported with operation fixtures and saved tests.",
+                          );
+                        })
+                      }
                     >
-                      {pretty(spec)}
-                    </pre>
-                  </section>
-                </div>
+                      <Download size={15} aria-hidden="true" /> Export workflow
+                      bundle
+                    </Button>
+                  </div>
+                  <p className="section-description">
+                    Save your draft before importing or exporting a bundle.
+                    Bundles include synthetic operations and tests; imported
+                    operations require fixture approval.
+                  </p>
+                  <pre
+                    className="code-block definition-preview"
+                    tabIndex={0}
+                    aria-label="Workflow definition JSON"
+                  >
+                    {pretty(spec)}
+                  </pre>
+                </section>
               </div>
-            </section>
-          ) : null}
+            </div>
+          </section>
           <Dialog
-            open={importOpen}
+            open={importOpen && view === "contract"}
             onOpenChange={(open) => {
               if (!busy) setImportOpen(open);
             }}
@@ -2835,8 +3011,18 @@ function RunInspector({
   receipt,
   inspect,
   busy,
+  selectedStep,
+  stepUnavailable,
+  receiptUnavailable,
+  onStepSelect,
+  onReviewOpen,
 }: {
   run: Run;
+  selectedStep?: Run["steps"][number];
+  stepUnavailable?: boolean;
+  receiptUnavailable?: boolean;
+  onStepSelect?: (id: string) => void;
+  onReviewOpen?: (id: string) => void;
   refresh: () => void;
   receipt: Receipt | null;
   inspect: (id: string) => void;
@@ -2895,6 +3081,14 @@ function RunInspector({
               : "The proposal and its evidence remain available in Review inbox."}
         </p>
         <code>{run.approval.review_id}</code>
+        {onReviewOpen && (
+          <Button
+            variant="outline"
+            onClick={() => onReviewOpen(run.approval!.review_id)}
+          >
+            Open review packet <ArrowUpRight size={15} aria-hidden="true" />
+          </Button>
+        )}
       </div>
     </div>
   );
@@ -2951,7 +3145,9 @@ function RunInspector({
             aria-labelledby="executed-steps-heading"
           >
             {completed.map((s, index) => {
-              const current = !!s.receipt_id && receipt?.id === s.receipt_id;
+              const current = selectedStep
+                ? selectedStep.sequence === s.sequence
+                : !!s.receipt_id && receipt?.id === s.receipt_id;
               return (
                 <li className="trail-item" key={s.sequence}>
                   <button
@@ -2959,7 +3155,10 @@ function RunInspector({
                     disabled={!!busy || !s.receipt_id}
                     className={current ? "selected" : ""}
                     aria-current={current ? "true" : undefined}
-                    onClick={() => s.receipt_id && inspect(s.receipt_id)}
+                    onClick={() => {
+                      if (onStepSelect) onStepSelect(s.node_id);
+                      else if (s.receipt_id) inspect(s.receipt_id);
+                    }}
                   >
                     <CircleCheck size={15} aria-hidden="true" />
                     <span>{s.label}</span>
@@ -2978,6 +3177,23 @@ function RunInspector({
           </p>
         )}
       </section>
+      {stepUnavailable && (
+        <p role="alert" className="run-empty">
+          This run has no recorded step at that link.
+        </p>
+      )}
+      {selectedStep && !selectedStep.receipt_id && (
+        <p className="run-empty">
+          {selectedStep.label} · {selectedStep.status}. No receipt was recorded
+          for this step.
+        </p>
+      )}
+      {receiptUnavailable && (
+        <p role="alert" className="run-empty">
+          The receipt could not be opened with the current workspace and
+          identity.
+        </p>
+      )}
       <div className="run-detail-grid">
         <section
           className="saved-result"

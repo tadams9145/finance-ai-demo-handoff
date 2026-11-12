@@ -1463,6 +1463,41 @@ textarea.run-json {
 .contract-card > :last-child {
   margin-bottom: 0;
 }
+.integration-workbench {
+  margin-bottom: 1rem;
+}
+.integration-release {
+  display: grid;
+  gap: 0.625rem;
+  padding: 0.75rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+  background: var(--chrome);
+}
+.integration-release dt {
+  color: var(--muted);
+  font-size: 0.75rem;
+  font-weight: 600;
+}
+.integration-release dd {
+  overflow-wrap: anywhere;
+}
+.integration-workbench .contract-column {
+  grid-template-columns: minmax(0, 1fr);
+}
+.integration-workbench .code-block {
+  min-width: 0;
+  max-height: 18rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.integration-workbench #integration-response-heading {
+  margin-bottom: 0.375rem;
+  font-weight: 600;
+}
+.integration-outcome .contract-actions {
+  margin-top: 0.5rem;
+}
 .contract-actions {
   display: flex;
   flex-wrap: wrap;

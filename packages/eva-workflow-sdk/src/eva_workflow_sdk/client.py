@@ -14,6 +14,7 @@ from .contracts import Operation, Wire, Workflow, comparison_key, safe_field
 from .errors import StudioRequestError, StudioWaitTimeout, _diagnostic
 from .models import Evidence, RunView
 from .observation import EvidenceTrace, _EvidenceWalk, _Observation
+from .release_contract import ReleaseContract
 from .response_models import (
     CatalogResponse,
     ConnectorResponse,
@@ -341,6 +342,14 @@ class Client:
         ):
             raise StudioRequestError("Invalid Studio release response.")
         return cast(ReleaseResponse, release)
+
+    def get_release_contract(self, release_id: str) -> ReleaseContract:
+        release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
+        value = self._call("GET", f"/api/releases/{release_id}/contract")
+        contract = _read_model(ReleaseContract, value)
+        if contract.release.id != release_id:
+            raise StudioRequestError("The Studio release did not match the requested item.")
+        return contract
 
     def run(
         self, release_id: str, inputs: dict[str, Any], key: str | None = None

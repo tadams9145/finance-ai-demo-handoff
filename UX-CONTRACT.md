@@ -145,3 +145,42 @@ Receipt/provider identity must be backed by immutable recorded data. Existing
 receipts contain origin categories but no historical connection identifier; keep
 generic source-origin presentation rather than inferring a provider from mutable
 catalog entries, operation names or current workflow selection.
+
+## Developer navigation
+
+The workspace router owns hash parsing and browser history. Builder links use
+`#/workflows/WORKFLOW_ID`, Run history uses `#/runs/RUN_ID` with optional
+`?step=NODE_ID`, and Review inbox uses `#/reviews/REVIEW_ID`. Collection views
+remain available from the existing rail. IDs must match the domain format before
+a detail request is made. Saved workflows, runs, receipts and packets use their
+existing read and team authorization; missing and unauthorized records share an
+unavailable state. An executed step's link identifies a recorded node, and a
+receipt opens only if that run records one for the step.
+
+The Builder retains its unsaved draft when opening runs, reviews or API & SDK.
+A link to another workflow waits until the current draft is saved; the link's
+recovery action returns to that draft. Review reasons and decision replay keys
+are scoped to the packet and current fixture identity and survive Back/Forward.
+A decision requires fresh packet data. Navigating and reading details never
+submit work or record decisions.
+
+## Integration workbench
+
+API & SDK uses the shared authored Select, Button, Field, Textarea and code
+surface. The workbench starts without a selected version and verifies the
+selected immutable release contract before enabling project export or run
+submission. Release version, ID and digest stay visible. A later draft edit
+cannot change the selected published release or its generated files.
+
+Download project packages the read-only integration response files into a
+single ZIP, preserving each path and UTF-8 file byte. Python and TypeScript
+use the same server generators as the offline projects. Submit integration run
+explicitly queues the selected release using the existing durable submission
+endpoint. The response viewer identifies the last accepted response and links
+to its persisted run. A read-only fixture can export projects.
+
+Input text and uncertain requests remain in memory for the current fixture
+identity and published release while the user navigates. An uncertain response
+directs the user to Run history and leaves a replay action for the identical
+release, input text and request key. Editing does not submit. No action
+automatically replays, cancels, approves or saves a request.

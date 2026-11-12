@@ -6,7 +6,7 @@ available quote (`REQ-001`) and a stale source (`REQ-STALE`).
 
 ## Validate and rehearse
 
-Install the EVA Workflow SDK 0.5 Python wheel in a Python 3.12 environment. Use
+Install the matching EVA Workflow SDK Python wheel in a Python 3.12 environment. Use
 the matching `eva-workflow-dev` wheel and its offline dependencies for local
 rehearsal and Studio. Run these commands from the starter directory.
 
@@ -53,7 +53,7 @@ For TypeScript, install the supplied client tarball in this directory and use
 Node 24.
 
 ```sh
-npm install --offline --ignore-scripts --no-audit --no-fund /path/to/eva-workflow-client-0.5.0.tgz
+npm install --offline --ignore-scripts --no-audit --no-fund /path/to/eva-workflow-client-VERSION.tgz
 node consumer.mts http://127.0.0.1:8788 submit RELEASE_ID quote-node-001
 node consumer.mts http://127.0.0.1:8788 inspect RUN_ID
 ```

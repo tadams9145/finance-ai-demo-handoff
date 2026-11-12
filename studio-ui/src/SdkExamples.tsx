@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
+import { version as sdkVersion } from "../../packages/eva-workflow-client/package.json";
 import { Code2, Copy } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
-  Select,
+  Select as SelectRoot,
   SelectContent,
   SelectItem,
   SelectTrigger,
@@ -107,17 +108,17 @@ export function SdkExamples({
         <Code2 size={18} aria-hidden="true" /> SDK examples
       </h3>
       <p className="section-description">
-        Install the SDK 0.5.0 package for your language in the consumer project.
-        Set <code>EVA_STUDIO_URL</code> to your loopback Studio URL. For fixture
-        identities, set <code>EVA_FIXTURE_ACCESS_CODE</code> locally using the
-        code issued by your foreground server.
+        Install the SDK {sdkVersion} package for your language in the consumer
+        project. Set <code>EVA_STUDIO_URL</code> to your loopback Studio URL.
+        For fixture identities, set <code>EVA_FIXTURE_ACCESS_CODE</code> locally
+        using the code issued by your foreground server.
       </p>
       {!dirty && candidates.length > 0 && (
         <div className="field">
           <span className="field-label" id="sdk-release-label">
             Published release
           </span>
-          <Select
+          <SelectRoot
             value={release?.id ?? ""}
             onValueChange={(id) =>
               setSelection({
@@ -137,7 +138,7 @@ export function SdkExamples({
                 </SelectItem>
               ))}
             </SelectContent>
-          </Select>
+          </SelectRoot>
         </div>
       )}
       <Tabs defaultValue="Python" className="min-w-0">

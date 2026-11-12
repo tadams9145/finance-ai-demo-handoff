@@ -2,6 +2,8 @@
 
 import argparse
 import json
+import re
+import sys
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Any
@@ -10,7 +12,11 @@ from pydantic import ValidationError
 
 from . import __version__
 from .bundles import BundleContent, WorkflowBundle, compatibility
+from .client import Client, _identifier
 from .contracts import Operation, loads_document
+from .diagnostics import format_inspection, inspect_diagnostics
+from .errors import StudioRequestError
+from .release_contract import RELEASE_CONTRACT_MAX_BYTES, ReleaseContract
 from .starter import STARTER_BUNDLE, STARTER_REVIEW_CASES, TEMPLATES, init_project
 from .testkit import ReviewSuite
 
@@ -31,10 +37,10 @@ class _CommandError(Exception):
         self.message = message
 
 
-def _read(path: Path) -> bytes:
+def _read(path: Path, max_bytes: int = 65536) -> bytes:
     try:
         with path.open("rb") as stream:
-            return stream.read(65537)
+            return stream.read(max_bytes + 1)
     except OSError:
         raise _CommandError("input_unreadable", "Use an existing, readable input file.") from None
 
@@ -156,6 +162,22 @@ def _dev(args: argparse.Namespace) -> None:
         raise _CommandError(error.code, error.message) from None
 
 
+def _inspect(args: argparse.Namespace) -> None:
+    _identifier(args.run_id, r"run_[a-f0-9]{24}")
+    access_code = (
+        sys.stdin.readline(130).rstrip("\r\n") if args.access_code_stdin else args.access_code
+    )
+    if re.fullmatch(r"[A-Za-z0-9_-]{16,128}", access_code) is None:
+        raise _CommandError("invalid_identity", "Use a current local fixture access code.")
+    with Client.loopback(args.origin) as client:
+        client.sign_in_fixture(access_code)
+        report = inspect_diagnostics(client, args.run_id)
+    document = json.dumps(report, sort_keys=True)
+    if args.diagnostics is not None:
+        _write(args.diagnostics, document + "\n")
+    print(document if args.json else format_inspection(report))
+
+
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--version", action="version", version=__version__)
@@ -176,6 +198,24 @@ def _parser() -> argparse.ArgumentParser:
     generate.add_argument("bundle", type=Path)
     generate.add_argument("--language", choices=("python", "typescript"), required=True)
     generate.add_argument("--output", type=Path, help="Write a new file instead of stdout")
+    generate_client = commands.add_parser(
+        "generate-client", help="Generate a client from an immutable release contract"
+    )
+    generate_client.add_argument("contract", type=Path)
+    generate_client.add_argument("--language", choices=("python", "typescript"), required=True)
+    generate_client.add_argument("--output", type=Path, required=True)
+    inspect = commands.add_parser("inspect", help="Read an existing Studio run")
+    inspect.add_argument("run_id")
+    inspect.add_argument("--origin", required=True, help="Explicit HTTP loopback origin and port")
+    identity = inspect.add_mutually_exclusive_group(required=True)
+    identity.add_argument("--access-code", help="Explicit local fixture access code")
+    identity.add_argument(
+        "--access-code-stdin", action="store_true", help="Read the fixture access code from stdin"
+    )
+    inspect.add_argument(
+        "--json", action="store_true", help="Emit a versioned redacted JSON report"
+    )
+    inspect.add_argument("--diagnostics", type=Path, help="Write a new redacted JSON file")
     init = commands.add_parser("init", help="Create a synthetic starter in an empty directory")
     init.add_argument("path", type=Path)
     init.add_argument("--template", choices=TEMPLATES, default="human-review")
@@ -245,6 +285,15 @@ def main(argv: list[str] | None = None) -> int:
             else:
                 _write(args.output, generated)
             return 0
+        if args.command == "generate-client":
+            from .codegen import generate_client
+
+            contract = ReleaseContract.load(_read(args.contract, RELEASE_CONTRACT_MAX_BYTES))
+            _write(args.output, generate_client(contract, args.language))
+            return 0
+        if args.command == "inspect":
+            _inspect(args)
+            return 0
         if args.command == "dev":
             _dev(args)
             return 0
@@ -256,6 +305,8 @@ def main(argv: list[str] | None = None) -> int:
         print(json.dumps(result, sort_keys=True))
         return 0 if result.get("compatible", True) else 2
     except _CommandError as error:
+        report = {"valid": False, "code": error.code, "message": error.message}
+    except StudioRequestError as error:
         report = {"valid": False, "code": error.code, "message": error.message}
     except ValidationError as error:
         report = {

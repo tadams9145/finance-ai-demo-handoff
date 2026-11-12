@@ -15,6 +15,7 @@ from .contracts import Operation, Workflow
 from .errors import StudioRequestError, StudioWaitTimeout
 from .models import Evidence, RunView
 from .observation import EvidenceTrace, _EvidenceWalk, _Observation
+from .release_contract import ReleaseContract
 from .response_models import (
     CatalogResponse,
     ConnectorResponse,
@@ -153,6 +154,9 @@ class AsyncClient:
 
     async def publish(self, workflow_id: str, revision: int) -> ReleaseResponse:
         return await self._execute(partial(self._client.publish, workflow_id, revision), write=True)
+
+    async def get_release_contract(self, release_id: str) -> ReleaseContract:
+        return await self._execute(partial(self._client.get_release_contract, release_id))
 
     async def run(
         self, release_id: str, inputs: dict[str, Any], key: str | None = None

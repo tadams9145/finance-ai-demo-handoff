@@ -40,15 +40,33 @@ import {
   sha256,
   wireFloat,
 } from "./canonical.js";
+import { invalidRequest, responseError, StudioRequestError } from "./errors.js";
 import {
-  invalidRequest,
-  responseError,
-  StudioObservationAborted,
-  StudioRequestError,
-} from "./errors.js";
-import { observe, pause, StudioWaitTimeout } from "./observation.js";
+  observe,
+  settled,
+  StudioWaitTimeout,
+  watchSnapshots,
+} from "./observation.js";
 import type { Transport } from "./transport.js";
 import { walkEvidence } from "./trace.js";
+import { jsonData, reviewTime } from "./wire.js";
+import {
+  checkReleaseContract,
+  matches,
+  parseReleaseJson,
+  releaseIdPattern,
+} from "./release-contract.js";
+import type { ReleaseContract } from "./release-contract.js";
+
+export { parseReleaseContract } from "./release-contract.js";
+export type { ReleaseContract, ReleaseManifest } from "./release-contract.js";
+export { bindWorkflow } from "./bound-workflow.js";
+export type {
+  BoundWorkflow,
+  WorkflowOutcome,
+  WorkflowRunHandle,
+  WorkflowTraceOptions,
+} from "./bound-workflow.js";
 
 function id(value: string, pattern = /^[a-z][a-z0-9_.-]{0,63}$/): string {
   if (typeof value !== "string" || !pattern.test(value))
@@ -117,56 +135,6 @@ function revision(value: unknown) {
   if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
     throw new StudioRequestError("Invalid Studio revision.");
 }
-function jsonData(value: unknown, depth = 0): void {
-  if (depth > 24)
-    throw new StudioRequestError("Studio JSON is too deeply nested.");
-  if (value === null || typeof value === "boolean") return;
-  if (typeof value === "number") {
-    if (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER)
-      throw new StudioRequestError("Invalid Studio JSON number.");
-    return;
-  }
-  if (typeof value === "string") {
-    for (const char of value) {
-      const code = char.codePointAt(0)!;
-      if (code >= 0xd800 && code <= 0xdfff)
-        throw new StudioRequestError("Invalid Studio JSON string.");
-    }
-    return;
-  }
-  if (Array.isArray(value)) {
-    if (
-      Object.getPrototypeOf(value) !== Array.prototype ||
-      Object.hasOwn(value, "toJSON")
-    )
-      throw new StudioRequestError("Studio accepts plain JSON arrays only.");
-    for (let index = 0; index < value.length; index++) {
-      const item = Object.getOwnPropertyDescriptor(value, index);
-      if (!item || !("value" in item))
-        throw new StudioRequestError("Studio accepts plain JSON values only.");
-      jsonData(item.value, depth + 1);
-    }
-    return;
-  }
-  if (
-    value &&
-    typeof value === "object" &&
-    [Object.prototype, null].includes(Object.getPrototypeOf(value))
-  ) {
-    for (const [key, item] of Object.entries(
-      Object.getOwnPropertyDescriptors(value),
-    )) {
-      if (!item.enumerable && key !== "toJSON") continue;
-      if (["__proto__", "constructor", "prototype"].includes(key))
-        throw new StudioRequestError("Reserved Studio JSON field.");
-      if (!("value" in item))
-        throw new StudioRequestError("Studio accepts plain JSON values only.");
-      jsonData(item.value, depth + 1);
-    }
-    return;
-  }
-  throw new StudioRequestError("Studio accepts plain JSON data only.");
-}
 function comparable(value: unknown): string {
   return canonicalJson(value, false);
 }
@@ -230,15 +198,6 @@ function validationReport(value: unknown): ValidationReport {
     if (issue.field !== null) text(issue.field);
   }
   return report as unknown as ValidationReport;
-}
-
-function settled(run: Run): boolean {
-  return (
-    run.status === "completed" ||
-    run.status === "blocked" ||
-    run.status === "rejected" ||
-    run.status === "awaiting_review"
-  );
 }
 
 async function readResponse<T>(read: () => Promise<T>): Promise<T> {
@@ -438,30 +397,6 @@ function runRecord(value: Record<string, unknown>): Run {
   return value as unknown as Run;
 }
 
-function reviewTime(value: string): bigint | undefined {
-  const parsed =
-    /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d+))?(Z|([+-])(\d{2}):(\d{2}))$/.exec(
-      value,
-    );
-  if (!parsed) return undefined;
-  const [, day, time, fraction = "", zone, sign, hours, minutes] = parsed;
-  if (day.startsWith("0000") || time.startsWith("24")) return undefined;
-  const utcMilliseconds = Date.parse(`${day}T${time}Z`);
-  if (
-    !Number.isFinite(utcMilliseconds) ||
-    new Date(utcMilliseconds).toISOString().slice(0, 10) !== day
-  )
-    return undefined;
-  const hoursOffset = zone === "Z" ? 0 : Number(hours);
-  const minutesOffset = zone === "Z" ? 0 : Number(minutes);
-  if (hoursOffset > 23 || minutesOffset > 59) return undefined;
-  const offset = (hoursOffset * 60 + minutesOffset) * (sign === "-" ? -1 : 1);
-  return (
-    BigInt(utcMilliseconds - offset * 60000) * 1000n +
-    BigInt(fraction.slice(0, 6).padEnd(6, "0"))
-  );
-}
-
 async function reviewRecord(value: unknown): Promise<ReviewRecord> {
   const r = record(value, ["packet", "packet_digest", "status", "decision"]);
   const p = record(r.packet, [
@@ -606,6 +541,7 @@ export class Client {
     method = "GET",
     body?: unknown,
     signal?: AbortSignal,
+    parse: (body: string) => unknown = parseWireJson,
   ): Promise<unknown> {
     if (this.closed) throw invalidRequest("The Studio client is closed.");
     if (
@@ -664,7 +600,7 @@ export class Client {
     let value: unknown;
     try {
       value = response.text
-        ? parseWireJson(await response.text())
+        ? parse(await response.text())
         : await response.json();
       jsonData(value);
     } catch {
@@ -730,10 +666,15 @@ export class Client {
       return Promise.all(value.map(reviewRecord));
     });
   }
-  async getReview(reviewId: string): Promise<ReviewRecord> {
+  async getReview(
+    reviewId: string,
+    signal?: AbortSignal,
+  ): Promise<ReviewRecord> {
     requestId(reviewId, /^rev_[a-f0-9]{24}$/);
     return readResponse(async () => {
-      const value = await reviewRecord(await this.call(`/reviews/${reviewId}`));
+      const value = await reviewRecord(
+        await this.call(`/reviews/${reviewId}`, "GET", undefined, signal),
+      );
       identity(value.packet, "id", reviewId);
       return value;
     });
@@ -1015,6 +956,23 @@ export class Client {
   ): Promise<Run> {
     return this.startRun(releaseId, inputs, requestKey, false);
   }
+  async getReleaseContract(releaseId: string): Promise<ReleaseContract> {
+    if (!matches(releaseId, releaseIdPattern))
+      throw invalidRequest("Invalid Studio release identifier.");
+    return readResponse(async () =>
+      checkReleaseContract(
+        await this.call(
+          `/releases/${releaseId}/contract`,
+          "GET",
+          undefined,
+          undefined,
+          parseReleaseJson,
+        ),
+        releaseId,
+      ),
+    );
+  }
+
   async submitRun(
     releaseId: string,
     inputs: Record<string, JsonValue>,
@@ -1038,66 +996,14 @@ export class Client {
 
   async *watchRun(
     runId: string,
-    {
-      timeoutMs = 30000,
-      intervalMs = 200,
-      maxPolls = 150,
-      signal,
-    }: WatchRunOptions = {},
+    options?: WatchRunOptions,
   ): AsyncGenerator<Run, void, void> {
     requestId(runId, /^run_[a-f0-9]{24}$/);
-    if (
-      !Number.isFinite(timeoutMs) ||
-      timeoutMs < 0 ||
-      timeoutMs > 300000 ||
-      !Number.isFinite(intervalMs) ||
-      intervalMs < 10 ||
-      intervalMs > 5000 ||
-      !Number.isInteger(maxPolls) ||
-      maxPolls < 1 ||
-      maxPolls > 30001
-    )
-      throw invalidRequest(
-        "Use a bounded wait timeout, polling interval, and poll count.",
-      );
-    const deadline = performance.now() + timeoutMs;
-    const interruption = () =>
-      signal?.aborted
-        ? new StudioObservationAborted(runId)
-        : new StudioWaitTimeout(runId);
-    let previous: string | undefined;
-    for (let poll = 1; poll <= maxPolls; poll++) {
-      const budget = deadline - performance.now();
-      if (poll > 1 && budget <= 0) throw interruption();
-      const controller = new AbortController();
-      const timer = setTimeout(() => controller.abort(), Math.max(0, budget));
-      const pollingSignal = signal
-        ? AbortSignal.any([signal, controller.signal])
-        : controller.signal;
-      let run: Run;
-      try {
-        run = await observe(
-          runId,
-          pollingSignal,
-          () => this.inspect(runId, pollingSignal),
-          interruption,
-        );
-      } finally {
-        clearTimeout(timer);
-      }
-      const finished = settled(run);
-      const current = comparable(run);
-      if (current !== previous) {
-        previous = current;
-        yield run;
-      }
-      if (finished) return;
-      if (signal?.aborted) throw interruption();
-      const remaining = deadline - performance.now();
-      if (poll === maxPolls || remaining <= 0)
-        throw new StudioWaitTimeout(runId);
-      await pause(runId, Math.min(intervalMs, remaining), signal, interruption);
-    }
+    yield* watchSnapshots(
+      runId,
+      (signal) => this.inspect(runId, signal),
+      options,
+    );
   }
 
   private async startRun(

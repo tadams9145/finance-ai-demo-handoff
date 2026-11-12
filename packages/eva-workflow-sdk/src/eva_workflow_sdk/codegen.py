@@ -3,8 +3,10 @@
 import json
 from typing import Literal
 
-from .bundles import WorkflowBundle
-from .contracts import FieldSpec, ValueSchema, bound_schema, fields_map
+from .bundles import BundleContent, WorkflowBundle
+from .contracts import FieldSpec, ValueSchema
+from .release_contract import ReleaseContract
+from .validation import projection_fields
 
 TypeLanguage = Literal["python", "typescript"]
 
@@ -29,25 +31,15 @@ def _validated_bundle(bundle: WorkflowBundle) -> WorkflowBundle:
         ) from None
 
 
-def _published_fields(bundle: WorkflowBundle) -> dict[str, list[FieldSpec]]:
+def _published_fields(content: BundleContent) -> dict[str, list[FieldSpec]]:
     """Resolve each terminal's result.fields with the runtime's path and presence rules."""
-    workflow = bundle.content.workflow
-    catalog = {operation.id: operation for operation in bundle.content.operations}
-    sources = {"input": fields_map(workflow.inputs)}
-    for node in workflow.nodes:
-        if node.operation:
-            sources[node.id] = fields_map(catalog[node.operation].outputs)
-        elif node.kind == "condition":
-            sources[node.id] = {"outcome": FieldSpec(name="outcome")}
-    published: dict[str, list[FieldSpec]] = {}
-    for node in sorted(workflow.nodes, key=lambda item: item.id):
-        if node.kind == "publish":
-            fields = []
-            for name, binding in sorted(node.bindings.items()):
-                field, required = bound_schema(sources[binding.source], binding)
-                fields.append(field.model_copy(update={"name": name, "required": required}))
-            published[node.id] = fields
-    return published
+    workflow = content.workflow
+    catalog = {operation.id: operation for operation in content.operations}
+    return {
+        node.id: projection_fields(workflow, catalog, node)
+        for node in sorted(workflow.nodes, key=lambda item: item.id)
+        if node.kind == "publish"
+    }
 
 
 class _TypeWriter:
@@ -118,10 +110,13 @@ def generate_types(bundle: WorkflowBundle, language: TypeLanguage) -> str:
     """Return Python 3.12 or TypeScript types for inputs and completed result fields."""
     if language not in _TYPES:
         raise ValueError("Choose python or typescript for type generation.")
-    bundle = _validated_bundle(bundle)
+    return _generate_types(_validated_bundle(bundle).content, language)
+
+
+def _generate_types(content: BundleContent, language: TypeLanguage) -> str:
     writer = _TypeWriter(language)
-    workflow = bundle.content.workflow
-    published = _published_fields(bundle)
+    workflow = content.workflow
+    published = _published_fields(content)
     comment = "#" if language == "python" else "//"
     writer.object("WorkflowInput", workflow.inputs)
     outputs = []
@@ -155,3 +150,36 @@ def generate_types(bundle: WorkflowBundle, language: TypeLanguage) -> str:
     if language == "python":
         header.extend(["", f"from typing import {', '.join(sorted(writer.imports))}"])
     return "\n".join(header) + "\n\n\n" + "\n\n\n".join(writer.declarations) + "\n"
+
+
+def generate_client(contract: ReleaseContract, language: TypeLanguage) -> str:
+    """Generate a standalone module pinned to one immutable release."""
+    from . import __version__
+
+    if language not in _TYPES:
+        raise ValueError("Choose python or typescript for client generation.")
+    contract = ReleaseContract.load(contract.dumps())
+    document = contract.dumps()
+    manifest = contract.manifest(__version__)
+    declarations = _generate_types(contract.bundle(), language)
+    if language == "python":
+        return (
+            "# Generated EVA release client. Regenerate from the immutable release contract.\n"
+            "from eva_workflow_sdk import Client, ReleaseContract, ReleaseManifest, BoundWorkflow\n"
+            + declarations
+            + f"\nrelease_contract_json = {document!r}\n"
+            + f"manifest: ReleaseManifest = {manifest!r}\n\n\n"
+            + "def bind(client: Client) -> BoundWorkflow[WorkflowInput, WorkflowOutput]:\n"
+            + "    return BoundWorkflow(client, ReleaseContract.load(release_contract_json))\n"
+        )
+    return (
+        "// Generated EVA release client. Regenerate from the immutable release contract.\n"
+        'import { bindWorkflow } from "@eva/workflow-client";\n'
+        'import type { Client, ReleaseManifest } from "@eva/workflow-client";\n\n'
+        + declarations
+        + f"\nexport const releaseContractJson = {json.dumps(document)};\n"
+        + f"export const manifest: ReleaseManifest = {json.dumps(manifest, sort_keys=True)};\n\n"
+        + "export function bind(client: Client) {\n"
+        + "  return bindWorkflow<WorkflowInput, WorkflowOutput>(client, releaseContractJson);\n"
+        + "}\n"
+    )

@@ -1,9 +1,10 @@
 """Public EVA SDK: portable authoring plus an explicit transport boundary."""
 
 from .async_client import AsyncClient
+from .bound_workflow import BoundWorkflow, RunHandle, RunOutcome
 from .bundles import ConnectorPack, Scenario, WorkflowBundle, compatibility
 from .client import Client, StudioRequestError, StudioWaitTimeout
-from .codegen import generate_types
+from .codegen import generate_client, generate_types
 from .contracts import (
     Binding,
     Edge,
@@ -18,6 +19,7 @@ from .contracts import (
 )
 from .errors import RequestOutcome
 from .observation import EvidenceTrace
+from .release_contract import ReleaseContract, ReleaseManifest
 from .response_models import (
     CatalogResponse,
     ConnectorResponse,
@@ -34,9 +36,15 @@ from .transports import LoopbackTransport
 from .validation import validate
 from .workflow_diff import WorkflowChange, WorkflowDiff, compare_workflows, format_workflow_diff
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 __all__ = [
     "AsyncClient",
+    "BoundWorkflow",
+    "ReleaseContract",
+    "ReleaseManifest",
+    "RunHandle",
+    "RunOutcome",
+    "generate_client",
     "CatalogResponse",
     "ConnectorResponse",
     "DraftResponse",

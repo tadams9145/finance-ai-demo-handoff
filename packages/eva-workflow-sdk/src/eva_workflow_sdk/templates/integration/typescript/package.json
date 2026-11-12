@@ -1,0 +1,15 @@
+{
+  "name": "eva-release-consumer",
+  "private": true,
+  "type": "module",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "worker": "node worker.mjs",
+    "test": "node --test worker.test.mjs"
+  },
+  "dependencies": {
+    "@eva/workflow-client": "@SDK_VERSION@"
+  }
+}

@@ -125,7 +125,7 @@ def copy_dependencies(
     return versions
 
 
-def install_client(tarball: Path, directory: Path) -> Path:
+def install_client(tarball: Path, directory: Path, version: str = VERSION) -> Path:
     organization = directory / "node_modules/@eva"
     organization.mkdir(parents=True)
     with tarfile.open(tarball, "r:gz") as archive:
@@ -139,7 +139,7 @@ def install_client(tarball: Path, directory: Path) -> Path:
     package = organization / "workflow-client"
     (organization / "package").rename(package)
     metadata = json.loads((package / "package.json").read_text())
-    assert metadata["name"] == "@eva/workflow-client" and metadata["version"] == VERSION
+    assert metadata["name"] == "@eva/workflow-client" and metadata["version"] == version
     return package
 
 
@@ -295,13 +295,21 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--artifacts", required=True, type=Path)
     parser.add_argument("--port", default=8822, type=int)
+    parser.add_argument(
+        "--version",
+        default=VERSION,
+        help="Explicit local package version; default preserves the SDK 0.5 rehearsal",
+    )
     args = parser.parse_args()
+    if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", args.version):
+        parser.error("Use a numeric local package version.")
+    version = args.version
     if not 1024 <= args.port <= 65535:
         parser.error("Use a loopback port from 1024 through 65535.")
     artifacts = args.artifacts.resolve()
-    core = artifacts / f"eva_workflow_sdk-{VERSION}-py3-none-any.whl"
-    dev = artifacts / f"eva_workflow_dev-{VERSION}-py3-none-any.whl"
-    ts = artifacts / f"eva-workflow-client-{VERSION}.tgz"
+    core = artifacts / f"eva_workflow_sdk-{version}-py3-none-any.whl"
+    dev = artifacts / f"eva_workflow_dev-{version}-py3-none-any.whl"
+    ts = artifacts / f"eva-workflow-client-{version}.tgz"
     if not all(path.is_file() for path in (core, dev, ts)):
         parser.error(
             "Supply a directory containing the SDK wheel, runtime wheel and client tarball."
@@ -333,9 +341,9 @@ def main() -> None:
         )
         install = uv + ["pip", "install", "--offline", "--no-deps", "--python", str(python)]
         run("install SDK wheel", install + [str(core)])
-        provided = {"eva-workflow-sdk": VERSION, "eva-workflow-dev": VERSION}
+        provided = {"eva-workflow-sdk": version, "eva-workflow-dev": version}
         core_dependencies = copy_dependencies(python_env, wheel_requirements(core), provided)
-        package = install_client(ts, directory)
+        package = install_client(ts, directory, version)
         core_doctor = json.loads(run("core doctor", [str(cli), "doctor"]))
         assert core_doctor["authoring"] == "ready"
         assert core_doctor["test"] == core_doctor["dev"] == "unavailable"
@@ -461,7 +469,7 @@ def main() -> None:
         print(
             json.dumps(
                 {
-                    "version": VERSION,
+                    "version": version,
                     "dependency_counts": {
                         "core": len(core_dependencies),
                         "runtime": len(dev_dependencies),

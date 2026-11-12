@@ -12,6 +12,7 @@ from eva_workflow_sdk.contracts import bound_value
 from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
 
 from .contracts import Denied, Operation, Workflow, digest, encoded
+from .validation import check_projection
 
 if TYPE_CHECKING:
     from .runtime import Studio
@@ -123,6 +124,7 @@ def prepare(s: "Studio", team: str, run_id: str, node_id: str, epoch: int) -> di
             exists, value = bound_value(payload, source)
             if exists:
                 fields[name], origins[name] = value, origin
+        check_projection(spec, rel["material"]["operations"], node, fields)
         timestamp = s.clock()
         review_id = "rev_" + uuid4().hex[:24]
         packet = {

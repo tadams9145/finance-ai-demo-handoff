@@ -170,7 +170,7 @@ def _compare_operations(
 def _compare_published(
     comparison: _Comparison, before: WorkflowBundle, after: WorkflowBundle
 ) -> None:
-    old, new = _published_fields(before), _published_fields(after)
+    old, new = _published_fields(before.content), _published_fields(after.content)
     left_nodes = {node.id: node for node in before.content.workflow.nodes}
     right_nodes = {node.id: node for node in after.content.workflow.nodes}
     left_review = next((node for node in left_nodes.values() if node.kind == "review"), None)

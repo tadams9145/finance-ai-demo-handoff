@@ -416,7 +416,7 @@ def assignable(source: ValueSchema, target: ValueSchema) -> bool:
     return True
 
 
-def loads_document(text: str | bytes) -> dict[str, Any]:
+def loads_document(text: str | bytes, *, max_bytes: int = 65536) -> dict[str, Any]:
     """Decode bounded plain JSON, refusing duplicate keys and non-finite numbers."""
 
     def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -431,7 +431,7 @@ def loads_document(text: str | bytes) -> dict[str, Any]:
         raise ValueError("Non-finite JSON value.")
 
     try:
-        if len(text.encode() if isinstance(text, str) else text) > 65536:
+        if len(text.encode() if isinstance(text, str) else text) > max_bytes:
             raise ValueError("Document is too large.")
         result = json.loads(text, object_pairs_hook=pairs, parse_constant=invalid)
         if type(result) is not dict:
