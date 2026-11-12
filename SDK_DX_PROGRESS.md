@@ -42,7 +42,7 @@
 
 GPT-6 Astra high independent review found no additional must-fix source defects.
 The lead-owned P2 doctor capability gap was independently reproduced and fixed;
-focused final artifact re-review passed and closed the finding. No confirmed engineering finding remains open. M3 is ready for its authorized local delivery commit.
+focused final artifact re-review passed and closed the finding. No confirmed engineering finding remains open. M3 was committed locally as `bceb70a`. All authorized milestones are implemented; the documented environment and human-verification gaps remain unqualified.
 
 Live HTTP/new-listener checks remain blocked by EPERM. Full automated browser,
 current visual pixels and new focus-regression browser paths remain incomplete.

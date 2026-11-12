@@ -11,7 +11,7 @@ multiple distributed workers remain outside this experiment.
 | M0 | 506b92b | Baseline and shared contract established |
 | M1 / 0.6.0 | 34820b5, 376b1a6 | Implemented; qualified by source and installed ASGI tests; browser gaps remain |
 | M2 / 0.7.0 | 94955d7 | Implemented; installed CLI, compatibility and simulation checks pass; browser gaps remain |
-| M3 / 0.8.0 | M3 delivery commit in Git log | Implemented; final installed checks and independent artifact re-review pass; qualification gaps remain |
+| M3 / 0.8.0 | `bceb70a` | Implemented; final installed checks and independent artifact re-review pass; qualification gaps remain |
 
 The durable progress record is SDK_DX_PROGRESS.md. Public interfaces and ownership
 are in SDK_DX_CONTRACT.md. Each milestone's provenance directory preserves exact
