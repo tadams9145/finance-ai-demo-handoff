@@ -61,32 +61,47 @@ export function wireFloat(value: object, key: string): boolean {
   return floatFields.get(value)?.has(key) ?? false;
 }
 
-export function canonicalJson(value: unknown, preserveFloats = true): string {
+function encodeJson(
+  value: unknown,
+  preserveFloats: boolean,
+  canonical: boolean,
+): string {
   if (value === null || typeof value === "boolean") return String(value);
-  if (typeof value === "string") return quote(value);
+  const quoteString = canonical ? quote : JSON.stringify;
+  if (typeof value === "string") return quoteString(value);
   if (typeof value === "number") return numberText(value, false);
   const fields = value as Record<string, unknown>;
-  const child = (key: string, item: unknown): string =>
-    typeof item === "number"
-      ? numberText(
-          item,
-          preserveFloats && (floatFields.get(fields)?.has(key) ?? false),
-        )
-      : canonicalJson(item, preserveFloats);
-  if (Array.isArray(value))
-    return (
-      "[" +
-      value.map((item, index) => child(String(index), item)).join(",") +
-      "]"
-    );
+  const child = (key: string, item: unknown): string => {
+    if (typeof item !== "number")
+      return encodeJson(item, preserveFloats, canonical);
+    const floating = preserveFloats && wireFloat(fields, key);
+    return canonical || (floating && Number.isInteger(item))
+      ? numberText(item, floating)
+      : String(item);
+  };
+  if (Array.isArray(value)) {
+    const items = [];
+    for (let index = 0; index < value.length; index++)
+      items.push(child(String(index), value[index]));
+    return "[" + items.join(",") + "]";
+  }
+  const keys = Object.keys(fields);
+  if (canonical) keys.sort(codePointOrder);
   return (
     "{" +
-    Object.keys(fields)
-      .sort(codePointOrder)
-      .map((key) => quote(key) + ":" + child(key, fields[key]))
+    keys
+      .map((key) => quoteString(key) + ":" + child(key, fields[key]))
       .join(",") +
     "}"
   );
+}
+
+export function canonicalJson(value: unknown, preserveFloats = true): string {
+  return encodeJson(value, preserveFloats, true);
+}
+
+export function compactWireJson(value: unknown): string {
+  return encodeJson(value, true, false);
 }
 
 export async function sha256(value: unknown): Promise<string> {

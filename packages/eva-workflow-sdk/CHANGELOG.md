@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.8.1 · Finance consumer and validation parity
+
+- Preserve parsed JSON numeric tokens when the TypeScript release-bound client
+  validates and snapshots inputs. Integer fields reject float/exponent wire tokens
+  consistently with Python and Studio, including nested fields and array values.
+  Ordinary JavaScript integer values remain supported; the public API is unchanged.
+- The local developer runtime includes New workflow and typed input/example
+  authoring. The synthetic Finance Desk consumes an immutable ACR review release
+  with durable intent, independent review, event recovery and local dispositions.
+- Python SDK, TypeScript client and developer runtime stay version-aligned. Previous
+  0.8.0 artifacts are preserved; fresh generated consumer artifacts record 0.8.1.
+
 ## 0.8.0 · Retained run events and optional tracing
 
 - Read strict event pages from synchronous, asynchronous, and release-bound

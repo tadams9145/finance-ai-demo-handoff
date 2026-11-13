@@ -294,6 +294,118 @@ test("validates nested optional, nullable, enum, date, decimal, exact keys and b
   assert.equal(calls.length, 0);
 });
 
+test("rejects parsed decimal and exponent tokens for integer inputs before dispatch", async () => {
+  const { wire } = makeRelease(false, (material) => {
+    material.spec.inputs.push(field("revision", "integer"));
+    material.spec.inputs[1] = {
+      ...profile,
+      properties: [...profile.properties, field("revision", "integer")],
+    };
+    material.spec.example_input = {
+      ...inputs,
+      revision: 3,
+      profile: { ...inputs.profile, revision: 3 },
+    };
+  });
+  const { client, calls } = fixture(() => assert.fail("unexpected request"));
+  const bound = bindWorkflow(client, wire);
+  const valid = {
+    revision: 3,
+    ...inputs,
+    profile: { ...inputs.profile, revision: 3 },
+  };
+  assert.deepEqual(bound.validateInputs(valid), valid);
+  const validWire = JSON.stringify(valid);
+  for (const token of ["3.0", "3e0"]) {
+    for (const [badWire, field] of [
+      [validWire.replace('"revision":3', `"revision":${token}`), "revision"],
+      [validWire.replace('"revision":3}}', `"revision":${token}}}`), "profile"],
+      [validWire.replace('"counts":[1,2]', `"counts":[1,${token}]`), "profile"],
+    ]) {
+      const bad = parseWireJson(badWire);
+      const expected = { code: "invalid_inputs", outcome: "not_sent", field };
+      assert.throws(() => bound.validateInputs(bad), expected);
+      await assert.rejects(bound.submit(bad, { requestKey: key }), {
+        ...expected,
+        requestKey: key,
+      });
+    }
+  }
+  assert.equal(calls.length, 0);
+});
+
+test("preserves parsed number tokens through validation, snapshotting and dispatch", async () => {
+  const { wire, digest } = makeRelease(false, (material) => {
+    material.spec.inputs[1] = {
+      ...profile,
+      properties: [
+        ...profile.properties,
+        field("measurement", "number", { required: false }),
+        field("samples", "array", { required: false, items: schema("number") }),
+      ],
+    };
+  });
+  const inputWire = JSON.stringify(inputs).replace(
+    '"counts":[1,2]',
+    '"counts":[1,2],"measurement":3e0,"samples":[3.0,3,0.0,-0.0]',
+  );
+  const parsed = parseWireJson(inputWire);
+  const responseWire = JSON.stringify(snapshot(digest)).replace(
+    `"inputs":${JSON.stringify(inputs)}`,
+    `"inputs":${inputWire}`,
+  );
+  let sentBody;
+  const { client } = fixture((_path, { body }) => {
+    sentBody = body;
+    return responseWire;
+  });
+  const bound = bindWorkflow(client, wire);
+  const validated = bound.validateInputs(parsed);
+  parsed.profile.measurement = 7;
+  parsed.profile.samples[0] = 8;
+  assert.equal(validated.profile.measurement, 3);
+  assert.equal(validated.profile.samples[0], 3);
+  const pending = bound.submit(validated, { requestKey: key });
+  validated.profile.samples[1] = 9;
+  assert.equal((await pending).id, runId);
+  assert.match(sentBody, /"measurement":3\.0/);
+  assert.match(sentBody, /"samples":\[3\.0,3,0\.0,-0\.0\]/);
+});
+
+test("rejects caller serialization hooks and accessors before taking a snapshot", async () => {
+  const { wire } = makeRelease();
+  const { client, calls } = fixture(() => assert.fail("unexpected request"));
+  const bound = bindWorkflow(client, wire);
+  let invoked = 0;
+  const hook = () => {
+    invoked++;
+    return null;
+  };
+  const withGetter = {
+    ...inputs,
+    profile: {
+      ...inputs.profile,
+      get date() {
+        return hook();
+      },
+    },
+  };
+  const withHook = { ...inputs, profile: { ...inputs.profile } };
+  Object.defineProperty(withHook.profile, "toJSON", { value: hook });
+  for (const bad of [withGetter, withHook]) {
+    assert.throws(() => bound.validateInputs(bad), {
+      code: "invalid_inputs",
+      outcome: "not_sent",
+    });
+    await assert.rejects(bound.submit(bad, { requestKey: key }), {
+      code: "invalid_inputs",
+      outcome: "not_sent",
+    });
+  }
+  assert.equal(invoked, 0);
+  assert.equal(calls.length, 0);
+});
+
 test("snapshots mutable inputs, retains ambiguous keys, and reopens without writing", async () => {
   const { wire, digest } = makeRelease();
   const { client, calls } = fixture((path) =>

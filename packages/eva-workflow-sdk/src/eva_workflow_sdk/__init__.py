@@ -50,7 +50,7 @@ from .transports import LoopbackTransport
 from .validation import validate
 from .workflow_diff import WorkflowChange, WorkflowDiff, compare_workflows, format_workflow_diff
 
-__version__ = "0.8.0"
+__version__ = "0.8.1"
 __all__ = [
     "AsyncClient",
     "BoundWorkflow",

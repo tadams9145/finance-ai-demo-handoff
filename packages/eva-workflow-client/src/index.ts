@@ -36,6 +36,7 @@ export type {
 
 import {
   canonicalJson,
+  compactWireJson,
   parseWireJson,
   sha256,
   wireFloat,
@@ -597,7 +598,10 @@ export class Client {
     try {
       if (body !== undefined) {
         jsonData(body);
-        encoded = JSON.stringify(body);
+        encoded =
+          method === "POST" && (path === "/submissions" || path === "/runs")
+            ? compactWireJson(body)
+            : JSON.stringify(body);
         if (new TextEncoder().encode(encoded).length > 65536)
           throw invalidRequest("Studio request is too large.");
       }

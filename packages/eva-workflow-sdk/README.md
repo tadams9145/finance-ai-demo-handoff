@@ -1,4 +1,4 @@
-# EVA Workflow SDK 0.8.0
+# EVA Workflow SDK 0.8.1
 
 Developer preview for synthetic EVA workflows. The Python 3.12 core depends on
 Pydantic. It provides local authoring, validation, type generation, bundle

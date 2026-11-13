@@ -1,4 +1,4 @@
-import { canonicalJson } from "./canonical.js";
+import { canonicalJson, compactWireJson, parseWireJson } from "./canonical.js";
 import { invalidRequest, StudioRequestError } from "./errors.js";
 import type { Client } from "./index.js";
 import { iterateEventPages } from "./events.js";
@@ -108,7 +108,7 @@ export function bindWorkflow<
   function validateInputs(inputs: unknown): Inputs {
     try {
       jsonData(inputs);
-      const snapshot: unknown = JSON.parse(JSON.stringify(inputs));
+      const snapshot = parseWireJson(compactWireJson(inputs));
       checkPayload(release.material.spec.inputs, snapshot);
       return snapshot as Inputs;
     } catch (error) {

@@ -1,4 +1,4 @@
-# @eva/workflow-client 0.8.0
+# @eva/workflow-client 0.8.1
 
 Dependency-free TypeScript client for the synthetic EVA Studio API. The Node
 package supports Node 22 and later. Install
