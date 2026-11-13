@@ -194,3 +194,27 @@ query across workspace navigation, and offers immediate clear and retry actions.
 Search uses endpoint methods, paths, summaries, and referenced schema names.
 Endpoint disclosures show request and response declarations, including any
 referenced local definitions. Looking up an endpoint never calls it.
+
+## Visual input authoring
+
+New workflow opens the shared dialog from Builder or API & SDK. Create draft
+submits revision 0 through the revisioned workflow API and opens the saved draft
+in Builder. The initial editable Save result step satisfies the required first
+step. The author maps fields and connects steps before publishing. A failed save
+keeps the submitted name, ID and description in the dialog.
+
+Edit workflow inputs opens the shared dialog from the canvas toolbar or Workflow
+inputs in API & SDK. Field names, types and required status use shared form
+controls. Advanced schema JSON supports nested properties, array items, nullable
+values, formats, enums and array limits. Apply validates both the schema and the
+example and records a single draft edit. Save draft persists that edit. The Test
+run panel loads the applied example only through Use example inputs, preserving
+any independently entered run input text.
+
+Unapplied text survives closing and reopening the dialog and switching workspace
+views. Apply or discard before switching workflows, importing a replacement draft
+or switching fixture identities. Publication waits for unapplied edits to be
+resolved. Removed or renamed mapped fields and inaccessible nested paths are
+listed with their step and target field. Authors can close the dialog and repair
+the mappings in Builder, then resume the input edit. No binding, scenario, run or
+example value is rewritten automatically. Closing restores focus to the trigger.

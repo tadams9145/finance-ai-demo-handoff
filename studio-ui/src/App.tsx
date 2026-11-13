@@ -97,6 +97,14 @@ import {
 import type { PositionUpdates } from "./canvas-state";
 
 import { responseError } from "../../packages/eva-workflow-client/src/errors";
+import { NewWorkflowDialog } from "./NewWorkflowDialog";
+import { WorkflowInputs } from "./WorkflowInputs";
+import {
+  authoringWire,
+  formatAuthoringJson,
+  inputSchemaVersion,
+} from "./workflow-authoring";
+import { parseWireJson } from "../../packages/eva-workflow-client/src/canonical.js";
 import { ApiReference } from "./ApiReference";
 import { IntegrationWorkbench } from "./IntegrationWorkbench";
 import { ReviewInbox } from "./ReviewInbox";
@@ -249,6 +257,9 @@ function jsonObject(
   return value as Record<string, unknown>;
 }
 
+const decodeDraft = async <T,>(text: string): Promise<T> =>
+  parseWireJson(text) as T;
+
 const utc = (value: string) =>
   new Date(value).toLocaleTimeString("en-US", {
     timeZone: "UTC",
@@ -282,6 +293,14 @@ function StudioApp() {
   const [dirty, setDirty] = useState(false),
     [undo, setUndo] = useState<Workflow[]>([]),
     [issues, setIssues] = useState<Issue[]>([]);
+  const [workspaceReady, setWorkspaceReady] = useState(false);
+  const [newWorkflowOpen, setNewWorkflowOpen] = useState(false);
+  const [workflowInputsOpen, setWorkflowInputsOpen] = useState(false);
+  const [inputEditsPending, setInputEditsPending] = useState(false);
+  const newWorkflowTrigger = useRef<HTMLButtonElement>(null);
+  const workflowInputsTrigger = useRef<HTMLButtonElement>(null);
+  const newWorkflowCreated = useRef(false);
+  const blockWorkflowSwitch = dirty || inputEditsPending;
   const [release, setRelease] = useState<Release | null>(null),
     [run, setRun] = useState<Run | null>(null),
     [receipt, setReceipt] = useState<Receipt | null>(null);
@@ -546,6 +565,7 @@ function StudioApp() {
   };
   const load = useCallback(async () => {
     setLoading(true);
+    setWorkspaceReady(false);
     setError("");
     try {
       const session = await api<{
@@ -558,7 +578,7 @@ function StudioApp() {
       csrf.current = session.csrf;
       setIdentity(session);
       const [flows, items, logs] = await Promise.all([
-        api<Draft[]>("/workflows"),
+        api<Draft[]>("/workflows", "GET", undefined, decodeDraft),
         api<CatalogItem[]>("/catalog"),
         api<Run[]>("/runs"),
       ]);
@@ -568,10 +588,11 @@ function StudioApp() {
       setDraft(current ?? null);
       if (current) {
         markStepSelected(current.spec.nodes[0]?.id ?? "");
-        setRunInput(pretty(current.spec.example_input));
+        setRunInput(formatAuthoringJson(current.spec.example_input));
       }
       setCatalog(items);
       setHistory(logs);
+      setWorkspaceReady(true);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Unable to open the studio.");
     } finally {
@@ -583,14 +604,14 @@ function StudioApp() {
   }, [load]);
   useEffect(() => {
     const guard = (event: BeforeUnloadEvent) => {
-      if (dirty) {
+      if (blockWorkflowSwitch) {
         event.preventDefault();
         event.returnValue = "";
       }
     };
     window.addEventListener("beforeunload", guard);
     return () => window.removeEventListener("beforeunload", guard);
-  }, [dirty]);
+  }, [blockWorkflowSwitch]);
   const openWorkflow = useCallback(
     (target: Draft) => {
       setDraft(target);
@@ -606,17 +627,28 @@ function StudioApp() {
       receiptSequence.current++;
       setReceipt(null);
       setIssues([]);
-      setRunInput(pretty(target.spec.example_input));
+      setRunInput(formatAuthoringJson(target.spec.example_input));
     },
     [markStepSelected],
   );
 
   useEffect(() => {
-    if (!workflowId || loading || workflowId === spec?.id || dirty || busy)
+    if (
+      !workflowId ||
+      loading ||
+      workflowId === spec?.id ||
+      blockWorkflowSwitch ||
+      busy
+    )
       return;
     let current = true;
     setUnavailableWorkflow("");
-    void api<Draft>(`/workflows/${workflowId}`).then(
+    void api<Draft>(
+      `/workflows/${workflowId}`,
+      "GET",
+      undefined,
+      decodeDraft,
+    ).then(
       (target) => {
         if (!current) return;
         if (target?.spec?.id === workflowId) openWorkflow(target);
@@ -629,7 +661,15 @@ function StudioApp() {
     return () => {
       current = false;
     };
-  }, [api, workflowId, loading, spec?.id, dirty, busy, openWorkflow]);
+  }, [
+    api,
+    workflowId,
+    loading,
+    spec?.id,
+    blockWorkflowSwitch,
+    busy,
+    openWorkflow,
+  ]);
 
   useEffect(() => {
     if (loading || view !== "history") return;
@@ -726,6 +766,9 @@ function StudioApp() {
   const edit = (fn: (copy: Workflow) => void) => {
     if (!draft || busyRef.current || !canAuthor) return;
     const copy = structuredClone(draft.spec);
+    // Schema and example changes replace these values. Keep their decoded numeric tokens.
+    copy.inputs = draft.spec.inputs;
+    copy.example_input = draft.spec.example_input;
     fn(copy);
     setUndo((old) => [...old.slice(-24), draft.spec]);
     setDraft({ ...draft, spec: copy });
@@ -760,10 +803,15 @@ function StudioApp() {
   const save = async () => {
     if (!draft) throw new Error("Open a workflow first.");
     if (!dirty) return draft;
-    const saved = await api<Draft>(`/workflows/${draft.spec.id}`, "PUT", {
-      spec: draft.spec,
-      revision: draft.revision,
-    });
+    const saved = await api<Draft>(
+      `/workflows/${draft.spec.id}`,
+      "PUT",
+      authoringWire({
+        spec: draft.spec,
+        revision: draft.revision,
+      }),
+      decodeDraft,
+    );
     setDraft(saved);
     setWorkflows((old) => [
       saved,
@@ -776,7 +824,7 @@ function StudioApp() {
     const result = await api<{ valid: boolean; issues: Issue[] }>(
       "/validate",
       "POST",
-      spec,
+      authoringWire(spec),
     );
     setIssues(result.issues);
     if (!result.valid) {
@@ -790,6 +838,10 @@ function StudioApp() {
     );
   };
   const publish = async () => {
+    if (inputEditsPending)
+      throw new Error(
+        "Apply or discard pending input edits before publishing.",
+      );
     await check();
     const saved = await save();
     const published = await api<Release>(
@@ -869,7 +921,7 @@ function StudioApp() {
           : {}),
         position: {
           x: 50,
-          y: Math.max(...copy.nodes.map((n) => n.position.y)) + 190,
+          y: Math.max(0, ...copy.nodes.map((n) => n.position.y)) + 190,
         },
       });
     });
@@ -931,7 +983,7 @@ function StudioApp() {
   const bind = (field: string, value: string) => {
     const [source, fromField, ...path] = value.split("|");
     edit((copy) => {
-      if (path.length) copy.schema_version = 2;
+      if (path.length && copy.schema_version === 1) copy.schema_version = 2;
       const target = copy.nodes.find((n) => n.id === selected);
       if (target) target.bindings[field] = { source, field: fromField, path };
     });
@@ -1099,6 +1151,18 @@ function StudioApp() {
       !route.invalid &&
       (!workflowId || workflowId === spec?.id));
 
+  const showNewWorkflow =
+    workspaceReady &&
+    !loading &&
+    (view === "build" || view === "contract" || !spec);
+  const openInputs = () => setWorkflowInputsOpen(true);
+  const restoreNewWorkflowFocus = () => {
+    if (newWorkflowCreated.current) {
+      newWorkflowCreated.current = false;
+      workflowInputsTrigger.current?.focus();
+    } else newWorkflowTrigger.current?.focus();
+  };
+
   return (
     <div className="studio-shell">
       <header className="product-bar">
@@ -1152,11 +1216,11 @@ function StudioApp() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!!busy}
+              disabled={!!busy || inputEditsPending}
               aria-label="Duplicate workflow"
               title="Create an independent copy of this workflow"
               onClick={() => {
-                const copy = structuredClone(spec);
+                const copy = { ...spec };
                 copy.id = `flow-${crypto.randomUUID().slice(0, 8)}`;
                 copy.name = `${copy.name.slice(0, 65)} copy`;
                 setDraft({ spec: copy, revision: 0, saved_at: "" });
@@ -1190,7 +1254,7 @@ function StudioApp() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!!busy}
+              disabled={!!busy || inputEditsPending}
               onClick={() =>
                 void work("Publishing", async () => {
                   await publish();
@@ -1201,7 +1265,7 @@ function StudioApp() {
             </Button>
             <Button
               size="sm"
-              disabled={!!busy || !canSubmit}
+              disabled={!!busy || !canSubmit || inputEditsPending}
               className="run-button"
               aria-busy={busy === "Running"}
               onClick={() => void work("Running", () => execute())}
@@ -1216,6 +1280,25 @@ function StudioApp() {
           </fieldset>
         )}
         <div className="product-right">
+          {showNewWorkflow && canAuthor && (
+            <Button
+              ref={newWorkflowTrigger}
+              variant="outline"
+              size="sm"
+              disabled={!!busy || blockWorkflowSwitch}
+              title={
+                blockWorkflowSwitch
+                  ? "Apply or discard input edits and save the current draft first."
+                  : undefined
+              }
+              onClick={() => {
+                setError("");
+                setNewWorkflowOpen(true);
+              }}
+            >
+              <Plus size={15} aria-hidden="true" /> New workflow
+            </Button>
+          )}
           <span
             className="workspace-mode"
             title="Synthetic data and scripted AI. No live service connections."
@@ -1229,9 +1312,11 @@ function StudioApp() {
               variant="outline"
               size="sm"
               ref={identityTrigger}
-              disabled={!!busy || dirty}
+              disabled={!!busy || blockWorkflowSwitch}
               title={
-                dirty ? "Save the draft before switching identities" : undefined
+                blockWorkflowSwitch
+                  ? "Save the draft before switching identities"
+                  : undefined
               }
               onClick={() => setIdentityOpen(true)}
             >
@@ -1241,6 +1326,54 @@ function StudioApp() {
           )}
         </div>
       </header>
+      <NewWorkflowDialog
+        open={newWorkflowOpen}
+        busy={busy === "Creating draft"}
+        error={error}
+        onOpenChange={setNewWorkflowOpen}
+        restoreFocus={restoreNewWorkflowFocus}
+        onCreate={(next) =>
+          void work("Creating draft", async () => {
+            const saved = await api<Draft>(
+              `/workflows/${next.id}`,
+              "PUT",
+              { spec: next, revision: 0 },
+              decodeDraft,
+            );
+            openWorkflow(saved);
+            newWorkflowCreated.current = true;
+            navigate({ view: "build", workflowId: saved.spec.id });
+            setNewWorkflowOpen(false);
+            setNotice(
+              "Draft created. Define workflow inputs or add steps in Builder.",
+            );
+          })
+        }
+      />
+      {spec && (
+        <WorkflowInputs
+          key={spec.id}
+          spec={spec}
+          open={workflowInputsOpen}
+          disabled={!!busy || !canAuthor}
+          onOpenChange={setWorkflowInputsOpen}
+          onPendingChange={setInputEditsPending}
+          restoreFocus={() => workflowInputsTrigger.current?.focus()}
+          onApply={(fields, example) => {
+            edit((copy) => {
+              copy.inputs = fields;
+              copy.example_input = example;
+              copy.schema_version = inputSchemaVersion(
+                copy.schema_version,
+                fields,
+              );
+            });
+            setNotice(
+              "Inputs applied to the draft. Save draft to keep these changes.",
+            );
+          }}
+        />
+      )}
       <Dialog
         open={identityOpen}
         onOpenChange={(open) => {
@@ -1338,13 +1471,24 @@ function StudioApp() {
         </main>
       ) : !spec ? (
         <main className="loading-page">
-          <Unplug />
-          <h1>Workspace unavailable</h1>
-          <p role="alert">{error}</p>
-          <Button onClick={() => void load()}>
-            <RefreshCw size={16} aria-hidden="true" />
-            Try again
-          </Button>
+          {workspaceReady ? <WorkflowIcon /> : <Unplug />}
+          <h1>
+            {workspaceReady ? "No workflows yet" : "Workspace unavailable"}
+          </h1>
+          {!workspaceReady ? (
+            <>
+              <p role="alert">{error}</p>
+              <Button onClick={() => void load()}>
+                <RefreshCw size={16} aria-hidden="true" /> Try again
+              </Button>
+            </>
+          ) : (
+            <p>
+              {canAuthor
+                ? "Create a workflow to start building in this workspace."
+                : "Saved workflows will appear here when an author creates one."}
+            </p>
+          )}
         </main>
       ) : (
         <WorkspaceFrame
@@ -1422,12 +1566,12 @@ function StudioApp() {
           ) : view === "build" && workflowId && workflowId !== spec.id ? (
             <section className="run-empty" aria-label="Opening workflow">
               <div>
-                {dirty ? (
+                {blockWorkflowSwitch ? (
                   <>
                     <h2>Your draft has unsaved changes</h2>
                     <p>
-                      Return to your current draft and save it before opening
-                      this workflow.
+                      Return to your current draft, apply or discard input
+                      edits, and save it before opening this workflow.
                     </p>
                   </>
                 ) : unavailableWorkflow === workflowId ? (
@@ -1441,7 +1585,8 @@ function StudioApp() {
                 ) : (
                   <p role="status">Opening workflow…</p>
                 )}
-                {(dirty || unavailableWorkflow === workflowId) && (
+                {(blockWorkflowSwitch ||
+                  unavailableWorkflow === workflowId) && (
                   <Button
                     variant="outline"
                     onClick={() =>
@@ -1635,6 +1780,20 @@ function StudioApp() {
                     </div>
                     <div className="canvas-actions">
                       <Button
+                        ref={
+                          view === "build" ? workflowInputsTrigger : undefined
+                        }
+                        variant="ghost"
+                        size="sm"
+                        disabled={!!busy || !canAuthor}
+                        onClick={openInputs}
+                      >
+                        <Braces size={15} aria-hidden="true" />{" "}
+                        {inputEditsPending
+                          ? "Resume input edits"
+                          : "Edit workflow inputs"}
+                      </Button>
+                      <Button
                         variant="ghost"
                         size="sm"
                         aria-label="Undo last edit"
@@ -1645,7 +1804,7 @@ function StudioApp() {
                           setDraft({ ...draft!, spec: previous });
                           setUndo(undo.slice(0, -1));
                           if (!previous.nodes.some((n) => n.id === selected))
-                            markStepSelected(previous.nodes[0].id);
+                            markStepSelected(previous.nodes[0]?.id ?? "");
                           if (
                             selectedEdgeId &&
                             !previous.edges.some(
@@ -1725,15 +1884,19 @@ function StudioApp() {
                           );
                         })
                       }
-                      onNodesDelete={(deleted) =>
+                      onNodesDelete={(deleted) => {
+                        const ids = new Set(deleted.map((n) => n.id));
+                        if (spec.nodes.every((node) => ids.has(node.id))) {
+                          setError("Keep at least one step in the workflow.");
+                          return;
+                        }
                         edit((copy) => {
-                          const ids = new Set(deleted.map((n) => n.id));
                           copy.nodes = copy.nodes.filter((n) => !ids.has(n.id));
                           copy.edges = copy.edges.filter(
                             (e) => !ids.has(e.source) && !ids.has(e.target),
                           );
-                        })
-                      }
+                        });
+                      }}
                     />
                   </div>
                 </section>
@@ -2349,8 +2512,12 @@ function StudioApp() {
                       </p>
                     </div>
                     <div className="run-inputs">
-                      {spec.id === "service-brief" ||
-                      "case_id" in spec.example_input ? (
+                      {spec.id === "service-brief" &&
+                      spec.inputs.length === 1 &&
+                      spec.inputs[0].name === "case_id" &&
+                      spec.inputs[0].type === "string" &&
+                      !spec.inputs[0].format &&
+                      !spec.inputs[0].enum?.length ? (
                         <Choice
                           label="Demo scenario"
                           value={scenario}
@@ -2373,18 +2540,17 @@ function StudioApp() {
                             },
                           ]}
                         />
-                      ) : (
-                        <Button
-                          variant="outline"
-                          disabled={!!busy}
-                          onClick={() =>
-                            setRunInput(pretty(spec.example_input))
-                          }
-                        >
-                          <FileJson size={16} aria-hidden="true" /> Use example
-                          inputs
-                        </Button>
-                      )}
+                      ) : null}
+                      <Button
+                        variant="outline"
+                        disabled={!!busy}
+                        onClick={() =>
+                          setRunInput(formatAuthoringJson(spec.example_input))
+                        }
+                      >
+                        <FileJson size={16} aria-hidden="true" /> Use example
+                        inputs
+                      </Button>
                       <Textarea
                         aria-labelledby="test-run-inputs"
                         aria-describedby="test-run-inputs-note"
@@ -2399,7 +2565,7 @@ function StudioApp() {
                     <div className="run-setup-actions">
                       <Button
                         variant="outline"
-                        disabled={!!busy || !canSubmit}
+                        disabled={!!busy || !canSubmit || inputEditsPending}
                         onClick={() =>
                           void work("Submitting", () => execute(true))
                         }
@@ -2632,10 +2798,11 @@ function StudioApp() {
                   </Field>
                   <Field
                     label="Saved workflows"
-                    hint="Save your current draft before switching workflows."
+                    hint="Apply or discard input edits and save the draft before switching workflows."
                   >
                     <Choice
                       label="Saved workflows"
+                      disabled={blockWorkflowSwitch || !!busy}
                       value={
                         workflows.some((w) => w.spec.id === spec.id)
                           ? spec.id
@@ -2646,9 +2813,9 @@ function StudioApp() {
                         label: w.spec.name,
                       }))}
                       onChange={(id) => {
-                        if (dirty) {
+                        if (blockWorkflowSwitch) {
                           setError(
-                            "Save your current draft before switching workflows.",
+                            "Apply or discard input edits and save the draft before switching workflows.",
                           );
                           return;
                         }
@@ -2668,12 +2835,37 @@ function StudioApp() {
                   >
                     <Braces size={18} aria-hidden="true" /> Workflow inputs
                   </h3>
+                  <p className="section-description">
+                    {spec.inputs.length
+                      ? `${spec.inputs.length} ${spec.inputs.length === 1 ? "field" : "fields"} declared for this workflow.`
+                      : "This workflow accepts no inputs."}
+                  </p>
+                  {canAuthor && (
+                    <div className="contract-actions">
+                      <Button
+                        ref={
+                          view === "contract"
+                            ? workflowInputsTrigger
+                            : undefined
+                        }
+                        variant="outline"
+                        size="sm"
+                        disabled={!!busy}
+                        onClick={openInputs}
+                      >
+                        <Braces size={15} aria-hidden="true" />{" "}
+                        {inputEditsPending
+                          ? "Resume input edits"
+                          : "Edit workflow inputs"}
+                      </Button>
+                    </div>
+                  )}
                   <pre
                     className="code-block"
                     tabIndex={0}
                     aria-label="Workflow inputs JSON"
                   >
-                    {pretty(spec.example_input)}
+                    {formatAuthoringJson(spec.example_input)}
                   </pre>
                 </section>
                 {view === "contract" && (
@@ -2707,7 +2899,7 @@ function StudioApp() {
                       onClick={() => {
                         const a = document.createElement("a");
                         a.href = URL.createObjectURL(
-                          new Blob([pretty(spec)], {
+                          new Blob([formatAuthoringJson(spec)], {
                             type: "application/json",
                           }),
                         );
@@ -2722,7 +2914,7 @@ function StudioApp() {
                     <Button
                       variant="outline"
                       ref={importTrigger}
-                      disabled={!!busy || dirty || !canAuthor}
+                      disabled={!!busy || blockWorkflowSwitch || !canAuthor}
                       onClick={() => {
                         setImportOpen(true);
                         setImportPreview(null);
@@ -2873,9 +3065,14 @@ function StudioApp() {
                     disabled={!!busy || !importPreview?.valid}
                     onClick={() =>
                       void work("Importing", async () => {
-                        const imported = await api<Draft>("/imports", "POST", {
-                          document: importText,
-                        });
+                        const imported = await api<Draft>(
+                          "/imports",
+                          "POST",
+                          {
+                            document: importText,
+                          },
+                          decodeDraft,
+                        );
                         setDraft(imported);
                         setWorkflows((old) => [imported, ...old]);
                         markStepSelected(imported.spec.nodes[0].id);
@@ -2886,7 +3083,9 @@ function StudioApp() {
                         setRun(null);
                         receiptSequence.current++;
                         setReceipt(null);
-                        setRunInput(pretty(imported.spec.example_input));
+                        setRunInput(
+                          formatAuthoringJson(imported.spec.example_input),
+                        );
                         setImportOpen(false);
                         setImportText("");
                         setImportPreview(null);
