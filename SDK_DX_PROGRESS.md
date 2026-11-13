@@ -60,3 +60,15 @@ browser, current visual, or human usability gate is newly qualified. No applicat
 source changed; existing services remain untouched and no task-owned process remains.
 See `provenance/developer-experience/resume-verification/VERIFICATION.md` and its
 adjacent raw evidence.
+
+## Native visual follow-up — 13 November 2026
+
+Readable native screenshots now support a bounded visual inspection of the mocked
+API & SDK workbench at 1440px and 1024px. Both reported zero document overflow and
+zero targeted axe violations, with one unresolved incomplete rule each. This
+partially advances the visual gap; it does not qualify the complete final build,
+390px layout, pending focus races or HTTP acceptance. Native control stopped when
+the active browser surface changed to unrelated activity. Loopback binding still
+returns EPERM, and prior EVA services were no longer listening at initial inventory.
+No source changes or service mutations were made. Full details and the inspected
+harness are in `provenance/developer-experience/native-nov13/VERIFICATION.md`.
