@@ -1,0 +1,123 @@
+"""Foreground loopback host for the synthetic Finance Desk; Ctrl-C closes it."""
+
+import argparse
+import importlib.util
+import json
+import os
+import sys
+from collections.abc import Callable
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+from typing import Any
+
+from eva_workflow_sdk import Client, ReleaseContract, generate_client
+from fastapi.staticfiles import StaticFiles
+from fastapi.testclient import TestClient
+from finance_desk.app import create_app
+
+
+def load_application(
+    root: Path,
+    generated: Path,
+    database: Path,
+    origin: str,
+    *,
+    client_factory: Callable[[], Client] | None = None,
+) -> Any:
+    contract = ReleaseContract.load((generated / "release.contract.json").read_text())
+    module_path = generated / "workflow.py"
+    if module_path.read_text() != generate_client(contract, "python"):
+        raise ValueError("Generated client does not match its immutable release contract.")
+    spec = importlib.util.spec_from_file_location("finance_generated_workflow", module_path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    app = create_app(
+        client_factory=client_factory or (lambda: Client.loopback(origin)),
+        bind_workflow=module.bind,
+        release_contract=contract,
+        queue_records=json.loads((root / "queue.json").read_text()),
+        db_path=database,
+    )
+    app.mount("/", StaticFiles(directory=root / "frontend", html=True), name="frontend")
+    return app
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--studio-origin", required=True)
+    parser.add_argument("--database", required=True, type=Path)
+    parser.add_argument("--generated", type=Path)
+    parser.add_argument("--port", type=int, default=8844)
+    args = parser.parse_args()
+    if not 1024 <= args.port <= 65535:
+        parser.error("Use a verified unused loopback port between 1024 and 65535.")
+    root = Path(__file__).resolve().parent
+    os.environ["LANGSMITH_TRACING"] = "false"
+    os.environ["LANGCHAIN_TRACING_V2"] = "false"
+    app = load_application(
+        root, args.generated or root / "generated", args.database, args.studio_origin
+    )
+
+    class Handler(BaseHTTPRequestHandler):
+        def log_message(self, _format: str, *args: object) -> None:
+            pass
+
+        def handle_request(self) -> None:
+            host = self.headers.get("Host", "")
+            if host not in (f"127.0.0.1:{args.port}", f"localhost:{args.port}"):
+                self.send_error(403)
+                return
+            try:
+                length = int(self.headers.get("Content-Length", "0"))
+            except ValueError:
+                self.send_error(400)
+                return
+            if length < 0 or length > 65536 or self.headers.get("Transfer-Encoding"):
+                self.send_error(413)
+                return
+            # Each request has its own HTTP cookie jar. The outer context owns lifespan.
+            client = TestClient(app, base_url=f"http://{host}", raise_server_exceptions=False)
+            try:
+                response = client.request(
+                    self.command,
+                    self.path,
+                    content=self.rfile.read(length),
+                    headers=dict(self.headers),
+                    follow_redirects=False,
+                )
+            finally:
+                client.close()
+            self.send_response(response.status_code)
+            for key, value in response.headers.multi_items():
+                if key.lower() not in {
+                    "transfer-encoding",
+                    "content-length",
+                    "content-security-policy",
+                }:
+                    self.send_header(key, value)
+            self.send_header(
+                "Content-Security-Policy",
+                "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'",
+            )
+            self.send_header("X-Content-Type-Options", "nosniff")
+            self.send_header("Content-Length", str(len(response.content)))
+            self.end_headers()
+            self.wfile.write(response.content)
+
+        do_GET = handle_request
+        do_POST = handle_request
+        do_PUT = handle_request
+        do_DELETE = handle_request
+
+    with TestClient(app), ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
+        print(f"Synthetic Finance Desk: http://127.0.0.1:{args.port} — Ctrl-C to stop", flush=True)
+        try:
+            server.serve_forever()
+        except KeyboardInterrupt:
+            pass
+
+
+if __name__ == "__main__":
+    main()
