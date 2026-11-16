@@ -1,4 +1,10 @@
-import type { Assessment, FinanceFields, RunStatus, Session } from "./api";
+import type {
+  Assessment,
+  FinanceFields,
+  Inputs,
+  RunStatus,
+  Session,
+} from "./api";
 
 const date = new Intl.DateTimeFormat("en-US", {
   dateStyle: "medium",
@@ -14,6 +20,14 @@ export function utc(value: string | null | undefined) {
 
 export function recommendation(value: FinanceFields["recommendation"]) {
   return value === "return" ? "Return for changes" : "Continue";
+}
+
+export function confirmRequestText(input: Inputs, activeVersion?: number) {
+  const release =
+    activeVersion === undefined
+      ? "The Desk uses its active workflow release when it records this request."
+      : `The active workflow release is version ${activeVersion}.`;
+  return `${input.acr_id} · Revision ${input.revision} · Agreement ${input.agreement_id}. ${release}`;
 }
 
 export function role(session: Session) {

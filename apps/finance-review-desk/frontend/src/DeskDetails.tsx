@@ -60,10 +60,12 @@ function InputFacts({
   inputs,
   customer,
   source,
+  releaseVersion,
 }: {
   inputs: ACR | Assessment["inputs"];
   customer?: string;
   source?: string | null;
+  releaseVersion?: number;
 }) {
   return (
     <dl className="facts">
@@ -79,6 +81,12 @@ function InputFacts({
         <dt>Agreement ID</dt>
         <dd className="mono">{inputs.agreement_id}</dd>
       </div>
+      {releaseVersion !== undefined && (
+        <div>
+          <dt>Assessment release</dt>
+          <dd>Version {releaseVersion}</dd>
+        </div>
+      )}
       {customer && (
         <div>
           <dt>Customer</dt>
@@ -893,6 +901,7 @@ export function DeskDetails({
               inputs={input}
               customer={record?.customer}
               source={record?.source_as_of}
+              releaseVersion={item?.release_version}
             />
             {!item && !loading && !error && (
               <>
@@ -978,31 +987,37 @@ export function DeskDetails({
                     : "Request reassessment"}
                 </Button>
                 <p className="helper">
-                  A reassessment creates a new request linked to this record.
+                  {localCreatePending
+                    ? "Replay the original reassessment with its original request key."
+                    : "A reassessment creates a linked request using the active Desk release."}
                 </p>
               </div>
             )}
-            {run && (
+            {item && (
               <Disclosure title="Assessment and release identifiers">
                 <dl className="metadata">
                   <dt>Assessment ID</dt>
                   <dd>
-                    <code>{item?.id}</code>
+                    <code>{item.id}</code>
                   </dd>
-                  <dt>Run ID</dt>
-                  <dd>
-                    <code>{run.id}</code>
-                  </dd>
+                  {item.run_id && (
+                    <>
+                      <dt>Run ID</dt>
+                      <dd>
+                        <code>{item.run_id}</code>
+                      </dd>
+                    </>
+                  )}
                   <dt>Release ID</dt>
                   <dd>
-                    <code>{run.release_id}</code> · v{run.version}
+                    <code>{item.release_id}</code>
                   </dd>
                   <dt>Release digest</dt>
                   <dd>
-                    <code>{run.release_digest}</code>
+                    <code>{item.release_digest}</code>
                   </dd>
                   <dt>Requested at</dt>
-                  <dd>{utc(item?.created_at)}</dd>
+                  <dd>{utc(item.created_at)}</dd>
                 </dl>
               </Disclosure>
             )}
@@ -1065,7 +1080,9 @@ export function DeskDetails({
                     onClick={() => onOpen(entry.id)}
                     disabled={Boolean(busy) || entry.id === item?.id}
                   >
-                    {utc(entry.created_at)} <span>· {execution(entry)}</span>{" "}
+                    {utc(entry.created_at)}{" "}
+                    <span>· Release v{entry.release_version}</span>
+                    <span>· {execution(entry)}</span>
                     {entry.id !== item?.id && (
                       <ArrowUpRight aria-hidden="true" />
                     )}

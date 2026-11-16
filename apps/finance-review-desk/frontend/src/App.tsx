@@ -13,6 +13,7 @@ import type {
   CreateBody,
   Decision,
   DecisionBody,
+  DeskReleases,
   Evidence,
   Inputs,
   Session,
@@ -22,9 +23,12 @@ import type { DecisionDraft, DeskAction } from "./DeskDetails";
 import { Identity } from "./Identity";
 import { matches, Queue, views } from "./Queue";
 import type { QueueRow, View } from "./Queue";
+import { ReleaseOverview } from "./ReleaseOverview";
+import type { ReleaseStatus } from "./ReleaseOverview";
 import { Button, Loading, Modal, Notice, SyntheticBanner } from "./ui";
 import {
   activeRun,
+  confirmRequestText,
   recommendation,
   reviewCandidate,
   role,
@@ -102,6 +106,14 @@ export function App() {
   const [listLoading, setListLoading] = useState(false);
   const [listError, setListError] = useState("");
   const listRequest = useRef<AbortController | null>(null);
+  const [releaseSnapshot, setReleaseSnapshot] = useState<{
+    actor: string;
+    catalog: DeskReleases | null;
+    status: ReleaseStatus;
+  } | null>(null);
+  const releaseRequest = useRef<AbortController | null>(null);
+  const deskReleases =
+    releaseSnapshot?.actor === actor ? releaseSnapshot : null;
 
   const [detail, setDetail] = useState<{
     item: Assessment;
@@ -254,10 +266,12 @@ export function App() {
       !sessionRecovery.current
     ) {
       listRequest.current?.abort();
+      releaseRequest.current?.abort();
       detailRequest.current?.abort();
       evidenceRequest.current?.abort();
       setACRs([]);
       setAssessments([]);
+      setReleaseSnapshot(null);
       setDetail(null);
       setEvidence(null);
       setSession(
@@ -290,8 +304,43 @@ export function App() {
     }
   }, []);
 
+  const loadReleases = useCallback(async () => {
+    if (!actor) return;
+    releaseRequest.current?.abort();
+    const controller = new AbortController();
+    releaseRequest.current = controller;
+    setReleaseSnapshot((previous) => ({
+      actor,
+      catalog: previous?.actor === actor ? previous.catalog : null,
+      status: "loading",
+    }));
+    try {
+      const catalog = await request<DeskReleases>("/releases", {
+        signal: controller.signal,
+      });
+      if (!controller.signal.aborted)
+        setReleaseSnapshot({ actor, catalog, status: "ready" });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      const inaccessible =
+        error instanceof DeskRequestError &&
+        [401, 403, 404].includes(error.status);
+      setReleaseSnapshot((previous) =>
+        previous?.actor === actor
+          ? {
+              ...previous,
+              catalog: inaccessible ? null : previous.catalog,
+              status: "unavailable",
+            }
+          : previous,
+      );
+      refreshIfExpired(error);
+    }
+  }, [actor, refreshIfExpired]);
+
   const loadList = useCallback(async () => {
     if (!actor) return;
+    void loadReleases();
     listRequest.current?.abort();
     const controller = new AbortController();
     listRequest.current = controller;
@@ -325,7 +374,7 @@ export function App() {
       }
     }
     setListLoading(false);
-  }, [actor, refreshIfExpired]);
+  }, [actor, loadReleases, refreshIfExpired]);
 
   const commit = useCallback((value: Assessment) => {
     setAssessments((previous) => {
@@ -400,7 +449,10 @@ export function App() {
 
   useEffect(() => {
     void loadList();
-    return () => listRequest.current?.abort();
+    return () => {
+      listRequest.current?.abort();
+      releaseRequest.current?.abort();
+    };
   }, [loadList]);
 
   useEffect(() => {
@@ -483,10 +535,12 @@ export function App() {
 
   function clearWorkspace() {
     listRequest.current?.abort();
+    releaseRequest.current?.abort();
     detailRequest.current?.abort();
     evidenceRequest.current?.abort();
     setACRs([]);
     setAssessments([]);
+    setReleaseSnapshot(null);
     setDetail(null);
     setDecisionDrafts({});
     setCreateRequests({});
@@ -661,6 +715,13 @@ export function App() {
         await loadDetail(item.id);
       }
       if (create && !uncertain && item === null) void loadList();
+      if (
+        action === "reassess" &&
+        error instanceof DeskRequestError &&
+        error.detail.code === "desk_release_changed"
+      ) {
+        void loadReleases();
+      }
       setActionError(
         uncertain && (create || action === "decide")
           ? "The acknowledgement is unknown. Refresh to check the saved state or explicitly replay the original request."
@@ -789,13 +850,15 @@ export function App() {
       : confirmation?.action === "reassess"
         ? "Request reassessment"
         : "Request assessment";
+  const activeRelease =
+    deskReleases?.status === "ready" ? deskReleases.catalog?.active : undefined;
   const confirmationText =
     confirmation?.action === "decide"
       ? confirmation.decision === "reject"
         ? "Reject the exact reviewed packet. The run ends without a published disposition."
         : "Approve the exact reviewed packet as a local COE disposition. Springboard and SAP remain disconnected."
       : confirmation
-        ? `${confirmation.input.acr_id} · Revision ${confirmation.input.revision} · Agreement ${confirmation.input.agreement_id}`
+        ? confirmRequestText(confirmation.input, activeRelease?.version)
         : "";
 
   return (
@@ -920,6 +983,10 @@ export function App() {
                 </a>
               ))}
             </nav>
+            <ReleaseOverview
+              catalog={deskReleases?.catalog ?? null}
+              status={deskReleases?.status ?? "loading"}
+            />
             <div className="workspace">
               <Queue
                 view={route.view}

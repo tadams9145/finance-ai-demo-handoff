@@ -9,6 +9,7 @@ from eva_workflow_sdk import (
     BoundWorkflow,
     Client,
     DecisionRequest,
+    ReleaseContract,
     ReviewRecord,
     RunHandle,
     StudioRequestError,
@@ -72,6 +73,12 @@ class Desk:
         self.bind_workflow = bind_workflow
         self.workflow_id = workflow_id
 
+    def bind_retained(self, client: Client, row: sqlite3.Row) -> BoundWorkflow[Any, Any]:
+        try:
+            return BoundWorkflow(client, self.store.contract(row))
+        except ValueError:
+            raise integrity() from None
+
     def summaries(self, client: Client, principal: Identity) -> list[dict[str, Any]]:
         rows = self.store.list(principal.team)
         summaries = [self.store.view(row) for row in rows]
@@ -83,7 +90,8 @@ class Desk:
                 if item is None:
                     continue
                 if (
-                    (packet.release_id, packet.release_digest) != self.store.release
+                    (packet.release_id, packet.release_digest)
+                    != (item["release_id"], item["release_digest"])
                     or packet.workflow_id != self.workflow_id
                     or packet.submitter != item["subject"]
                     or item["review_summary"] is not None
@@ -110,14 +118,19 @@ class Desk:
         inputs: dict[str, Any],
         supersedes: str | None,
     ) -> dict[str, Any]:
-        bound = self.bind_workflow(client)
-        inputs = bound.validate_inputs(inputs)
         if supersedes is not None:
             old = self.get(principal, supersedes)
             if json.loads(old["inputs"])["acr_id"] != inputs["acr_id"]:
                 raise DeskError(409, "invalid_supersession", "Reassess the same ACR.")
+
+        def validate(contract: ReleaseContract, values: dict[str, Any]) -> dict[str, Any]:
+            retained: BoundWorkflow[dict[str, Any], Any] = BoundWorkflow(client, contract)
+            snapshot = retained.validate_inputs(values)
+            self.bind_workflow(client).validate_inputs(values)
+            return snapshot
+
         row, created = self.store.prepare(
-            principal.team, principal.subject, key, inputs, supersedes
+            principal.team, principal.subject, key, inputs, supersedes, validate_inputs=validate
         )
         if (
             row["subject"] != principal.subject
@@ -126,7 +139,7 @@ class Desk:
         ):
             raise DeskError(409, "idempotency_conflict", "This key belongs to a different intent.")
         if created:
-            self.submit(bound, row)
+            self.submit(self.bind_retained(client, row), row)
         return self.view(client, principal, self.get(principal, row["id"]))
 
     def submit(self, bound: BoundWorkflow[Any, Any], row: sqlite3.Row) -> None:
@@ -155,10 +168,10 @@ class Desk:
         if row["run_id"] is None:
             raise DeskError(409, "run_unavailable", "This assessment has no acknowledged run.")
         started = now()
-        handle = self.bind_workflow(client).reopen(row["run_id"])
+        handle = self.bind_retained(client, row).reopen(row["run_id"])
         run = handle.inspect()
         if (
-            (run.release_id, run.release_digest) != self.store.release
+            (run.release_id, run.release_digest) != (row["release_id"], row["release_digest"])
             or run.inputs != json.loads(row["inputs"])
             or run.id != row["run_id"]
         ):
@@ -170,7 +183,8 @@ class Desk:
             if (
                 packet.run_id != run.id
                 or packet.workflow_id != self.workflow_id
-                or (packet.release_id, packet.release_digest) != self.store.release
+                or (packet.release_id, packet.release_digest)
+                != (row["release_id"], row["release_digest"])
                 or packet.submitter != row["subject"]
                 or review.packet_digest != run.approval.packet_digest
             ):
@@ -192,7 +206,7 @@ class Desk:
         if row["subject"] != principal.subject:
             raise DeskError(403, "permission_denied", "Only the original submitter can replay.")
         if row["run_id"] is None:
-            self.submit(self.bind_workflow(client), row)
+            self.submit(self.bind_retained(client, row), row)
         return self.view(client, principal, self.get(principal, row["id"]))
 
     def decide(
@@ -332,7 +346,10 @@ class Desk:
             if error.code == "cursor_expired":
                 self.store.expire_events(row)
             raise
-        if page.run_id != run.id or (page.release_id, page.release_digest) != self.store.release:
+        if page.run_id != run.id or (page.release_id, page.release_digest) != (
+            row["release_id"],
+            row["release_digest"],
+        ):
             raise integrity()
         snapshot = None
         if reconcile:

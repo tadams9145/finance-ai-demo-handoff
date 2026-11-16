@@ -280,6 +280,49 @@ h4 {
   color: var(--selected-ink);
   border-bottom-color: var(--focus);
 }
+.release-overview {
+  margin-bottom: 16px;
+  padding: 10px 14px;
+}
+.release-summary,
+.release-status {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+.release-summary h2,
+.release-summary h3 {
+  font-size: 14px;
+  letter-spacing: normal;
+}
+.release-status {
+  color: var(--muted);
+  font-size: 12px;
+}
+.release-overview > .helper {
+  margin-top: 3px;
+}
+.release-overview > .disclosure {
+  margin-top: 6px;
+  padding-block: 2px 0;
+}
+.release-list {
+  display: grid;
+  gap: 8px;
+  list-style: none;
+  padding: 0 0 6px;
+}
+.release-list li {
+  padding: 8px 10px;
+  background: var(--chrome);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  min-width: 0;
+}
+.release-list .metadata {
+  margin-top: 5px;
+}
 .workspace {
   display: grid;
   grid-template-columns: minmax(248px, 31%) minmax(0, 1fr);
@@ -430,6 +473,7 @@ textarea[readonly] {
 }
 .queue-id > span,
 .row-customer,
+.row-release,
 .row-bottom time {
   color: var(--muted);
   font:

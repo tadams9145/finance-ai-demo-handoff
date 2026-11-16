@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import tomllib
 from pathlib import Path
 
 from sdk05_package_check import copy_dependencies, wheel_requirements
@@ -38,10 +39,19 @@ def main() -> None:
     project = output / "project"
     project.mkdir()
     app = ROOT / "apps/finance-review-desk"
+    application_version = tomllib.loads((app / "backend/pyproject.toml").read_text())["project"][
+        "version"
+    ]
+    if json.loads((app / "frontend/package.json").read_text())["version"] != application_version:
+        parser.error("Backend and frontend application versions must match.")
     for path in (app / "project").glob("*"):
         if path.is_file():
             shutil.copyfile(path, project / path.name)
     shutil.copyfile(app / "README.md", project / "README.md")
+    shutil.copyfile(app / "LAUNCHER.md", project / "LAUNCHER.md")
+    shutil.copytree(ROOT / "docs/finance-rehearsal", project / "rehearsal")
+    for name in ("workflow.v2.bundle.json", "workflow.breaking.bundle.json", "EVOLUTION.md"):
+        shutil.copyfile(ROOT / "examples/finance_review" / name, project / name)
     shutil.copytree(frontend, project / "frontend")
     shutil.copytree(
         app / "backend",
@@ -71,7 +81,7 @@ def main() -> None:
     provided = {
         "eva-workflow-sdk": "0.8.1",
         "eva-workflow-dev": "0.8.1",
-        "eva-finance-desk": "0.1.0",
+        "eva-finance-desk": application_version,
     }
     with tempfile.TemporaryDirectory(prefix="eva-finance-dependencies-") as directory:
         staging = Path(directory)
@@ -123,7 +133,7 @@ def main() -> None:
     }
     manifest = {
         "schema_version": 1,
-        "application_version": "0.1.0",
+        "application_version": application_version,
         "sdk_version": "0.8.1",
         "release_id": contract.release.id,
         "release_digest": contract.release.digest,
@@ -135,7 +145,11 @@ def main() -> None:
     }
     (project / "project-manifest.json").write_text(json.dumps(manifest, indent=2) + "\n")
     sources = {}
-    for source_directory in (app, ROOT / "examples/finance_review"):
+    for source_directory in (
+        app,
+        ROOT / "examples/finance_review",
+        ROOT / "docs/finance-rehearsal",
+    ):
         for path in sorted(source_directory.rglob("*")):
             if (
                 path.is_file()
@@ -152,10 +166,22 @@ def main() -> None:
     for path in (
         Path(__file__),
         ROOT / "FINANCE_DESK_CONTRACT.md",
+        ROOT / "FINANCE_EVOLUTION_PLAN.md",
+        ROOT / "DESIGN.md",
+        ROOT / "UX-CONTRACT.md",
         ROOT / "scripts/sdk05_package_check.py",
+        ROOT / "scripts/finance_evolution_check.py",
+        ROOT / "scripts/finance_launcher_check.py",
+        ROOT / "tests/test_finance_evolution_journey.py",
+        ROOT / "tests/test_finance_consumer_journey.py",
+        ROOT / "scripts/finance_consumer_check.py",
+        ROOT / "scripts/finance_schema_check.py",
+        ROOT / "tests/test_finance_host_startup.py",
+        ROOT / "tests/test_finance_release_evolution.py",
+        ROOT / "tests/test_finance_launcher.py",
     ):
         sources[str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
-    archive_path = output / "eva-finance-desk-0.1.0-project.tar.gz"
+    archive_path = output / f"eva-finance-desk-{application_version}-project.tar.gz"
     with tarfile.open(archive_path, "w:gz") as archive:
         archive.add(project, arcname="finance-review-desk")
     (output / "build-manifest.json").write_text(

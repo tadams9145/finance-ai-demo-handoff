@@ -2,16 +2,22 @@
 
 import json
 import sqlite3
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, cast
 from uuid import uuid4
 
-from eva_workflow_sdk import DecisionRequest, EventPage, ReviewRecord
+from eva_workflow_sdk import (
+    DecisionRequest,
+    EventPage,
+    ReleaseContract,
+    ReviewRecord,
+    compare_releases,
+)
 
-from .web import DeskError
+from .web import DeskError, unavailable
 
 
 def now() -> str:
@@ -23,18 +29,29 @@ def encode(value: Any) -> str:
 
 
 class Store:
-    def __init__(self, path: str | Path, release_id: str, release_digest: str):
+    def __init__(
+        self,
+        path: str | Path,
+        contract: ReleaseContract,
+        *,
+        adopt_release: bool = False,
+        acknowledge_behavior_change: bool = False,
+    ) -> None:
         self.path = Path(path)
-        self.release = (release_id, release_digest)
+        release = contract.release
+        self.configured_release = (release.id, release.digest)
+        self.team = release.material.team
         with self.write() as db:
             db.execute(
                 "CREATE TABLE IF NOT EXISTS desk_release "
                 "(singleton INTEGER PRIMARY KEY CHECK (singleton = 1), id TEXT, digest TEXT)"
             )
-            db.execute("INSERT OR IGNORE INTO desk_release VALUES (1, ?, ?)", self.release)
-            saved = db.execute("SELECT id, digest FROM desk_release").fetchone()
-            if tuple(saved) != self.release:
-                raise ValueError("Use a desk database pinned to this generated release.")
+            db.execute("""
+                CREATE TABLE IF NOT EXISTS desk_releases (
+                    id TEXT PRIMARY KEY, digest TEXT NOT NULL, team TEXT NOT NULL,
+                    contract TEXT NOT NULL
+                )
+                """)
             db.execute("""
                 CREATE TABLE IF NOT EXISTS assessments (
                     id TEXT PRIMARY KEY, team TEXT NOT NULL, subject TEXT NOT NULL,
@@ -71,6 +88,136 @@ class Store:
                 )
                 """)
 
+            self._configure_release(db, contract, adopt_release, acknowledge_behavior_change)
+
+    def _configure_release(
+        self,
+        db: sqlite3.Connection,
+        contract: ReleaseContract,
+        adopt_release: bool,
+        acknowledge_behavior_change: bool,
+    ) -> None:
+        saved = db.execute("SELECT id, digest FROM desk_release WHERE singleton=1").fetchone()
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(assessments)")}
+        if "release_id" not in columns:
+            if saved is not None and tuple(saved) != self.configured_release:
+                raise ValueError("Open the legacy desk database with its original pinned release.")
+            if saved is None and db.execute("SELECT 1 FROM assessments LIMIT 1").fetchone():
+                raise ValueError("The desk database is missing its original pinned release.")
+            self._retain(db, contract)
+            db.execute(
+                "ALTER TABLE assessments ADD COLUMN release_id TEXT REFERENCES desk_releases(id)"
+            )
+            db.execute("ALTER TABLE assessments ADD COLUMN release_digest TEXT")
+            db.execute(
+                "UPDATE assessments SET release_id=?,release_digest=?", self.configured_release
+            )
+            db.execute("""
+                CREATE TRIGGER assessment_release_required BEFORE INSERT ON assessments
+                WHEN NOT EXISTS (
+                    SELECT 1 FROM desk_releases WHERE id=NEW.release_id AND digest=NEW.release_digest
+                )
+                BEGIN SELECT RAISE(ABORT, 'Assessment requires a retained release'); END
+                """)
+            db.execute("""
+                CREATE TRIGGER assessment_release_immutable
+                BEFORE UPDATE OF release_id,release_digest ON assessments
+                WHEN OLD.release_id IS NOT NEW.release_id OR OLD.release_digest IS NOT NEW.release_digest
+                BEGIN SELECT RAISE(ABORT, 'Assessment release is immutable'); END
+                """)
+            if saved is None:
+                db.execute("INSERT INTO desk_release VALUES (1, ?, ?)", self.configured_release)
+            return
+        if saved is None:
+            raise ValueError("The desk database is missing its active release.")
+        current = self._load_retained(db, saved["id"], saved["digest"])
+        if tuple(saved) == self.configured_release:
+            self._retain(db, contract)
+            return
+        if not adopt_release:
+            raise ValueError("Use the pinned release or explicitly adopt the candidate release.")
+        status = compare_releases(current, contract).status
+        if status == "breaking":
+            raise ValueError("The candidate release has breaking changes.")
+        if status == "review_required" and not acknowledge_behavior_change:
+            raise ValueError(
+                "Acknowledge the candidate release's behavior changes before adopting it."
+            )
+        self._retain(db, contract)
+        db.execute(
+            "UPDATE desk_release SET id=?,digest=? WHERE singleton=1", self.configured_release
+        )
+
+    @staticmethod
+    def _retain(db: sqlite3.Connection, contract: ReleaseContract) -> None:
+        release = contract.release
+        content = contract.dumps()
+        existing = db.execute(
+            "SELECT digest,team,contract FROM desk_releases WHERE id=?", (release.id,)
+        ).fetchone()
+        records = (release.digest, release.material.team, content)
+        if existing is None:
+            db.execute("INSERT INTO desk_releases VALUES (?, ?, ?, ?)", (release.id, *records))
+        elif tuple(existing) != records:
+            raise ValueError("The candidate conflicts with an immutable retained release.")
+
+    @staticmethod
+    def _verified(row: sqlite3.Row) -> ReleaseContract:
+        contract = ReleaseContract.load(row["contract"])
+        release = contract.release
+        if (release.id, release.digest, release.material.team) != (
+            row["id"],
+            row["digest"],
+            row["team"],
+        ):
+            raise ValueError("The retained release does not match its stored identity.")
+        return contract
+
+    @classmethod
+    def _load_retained(
+        cls, db: sqlite3.Connection, release_id: str, release_digest: str
+    ) -> ReleaseContract:
+        row = db.execute(
+            "SELECT * FROM desk_releases WHERE id=? AND digest=?", (release_id, release_digest)
+        ).fetchone()
+        if row is None:
+            raise ValueError("The desk database is missing a retained release.")
+        return cls._verified(row)
+
+    def contract(self, row: sqlite3.Row) -> ReleaseContract:
+        with self.connection() as db:
+            return self._load_retained(db, row["release_id"], row["release_digest"])
+
+    def releases(self, team: str) -> dict[str, Any]:
+        if team != self.team:
+            raise unavailable()
+        with self.connection() as db, db:
+            db.execute("BEGIN")
+            current = db.execute("SELECT id,digest FROM desk_release WHERE singleton=1").fetchone()
+            contract = self._load_retained(db, current["id"], current["digest"])
+            if contract.release.material.team != team:
+                raise unavailable()
+            active = self._metadata(contract)
+            retained = [
+                self._metadata(self._verified(row))
+                for row in db.execute("SELECT * FROM desk_releases WHERE team=?", (team,))
+            ]
+        retained.sort(key=lambda item: (item["version"], item["id"]))
+        return {
+            "active": active,
+            "retained": [{**item, "active": item["id"] == active["id"]} for item in retained],
+        }
+
+    @staticmethod
+    def _metadata(contract: ReleaseContract) -> dict[str, Any]:
+        release = contract.release
+        return {
+            "id": release.id,
+            "digest": release.digest,
+            "version": release.version,
+            "workflow_id": release.workflow_id,
+        }
+
     @contextmanager
     def connection(self) -> Iterator[sqlite3.Connection]:
         with closing(sqlite3.connect(self.path, timeout=5)) as db:
@@ -101,23 +248,53 @@ class Store:
             ).fetchall()
 
     def prepare(
-        self, team: str, subject: str, key: str, inputs: dict[str, Any], supersedes: str | None
+        self,
+        team: str,
+        subject: str,
+        key: str,
+        inputs: dict[str, Any],
+        supersedes: str | None,
+        *,
+        validate_inputs: Callable[[ReleaseContract, dict[str, Any]], dict[str, Any]] | None = None,
     ) -> tuple[sqlite3.Row, bool]:
         with self.write() as db:
-            inserted = db.execute(
-                """
-                INSERT INTO assessments
-                    (id,team,subject,request_key,inputs,supersedes,created_at,intent_state)
-                VALUES (?,?,?,?,?,?,?,'prepared')
-                ON CONFLICT(team,request_key) DO NOTHING
-                """,
-                ("asm_" + uuid4().hex, team, subject, key, encode(inputs), supersedes, now()),
-            )
             row = db.execute(
                 "SELECT * FROM assessments WHERE team=? AND request_key=?", (team, key)
             ).fetchone()
+            if row is not None:
+                return row, False
+            if team != self.team:
+                raise unavailable()
+            active = db.execute("SELECT id,digest FROM desk_release WHERE singleton=1").fetchone()
+            if active is None or tuple(active) != self.configured_release:
+                raise DeskError(
+                    409, "desk_release_changed", "Restart the desk with the active release."
+                )
+            if validate_inputs is not None:
+                contract = self._load_retained(db, active["id"], active["digest"])
+                inputs = validate_inputs(contract, inputs)
+            assessment_id = "asm_" + uuid4().hex
+            db.execute(
+                """
+                INSERT INTO assessments
+                    (id,team,subject,request_key,inputs,supersedes,created_at,intent_state,
+                     release_id,release_digest)
+                VALUES (?,?,?,?,?,?,?,'prepared',?,?)
+                """,
+                (
+                    assessment_id,
+                    team,
+                    subject,
+                    key,
+                    encode(inputs),
+                    supersedes,
+                    now(),
+                    *self.configured_release,
+                ),
+            )
+            row = db.execute("SELECT * FROM assessments WHERE id=?", (assessment_id,)).fetchone()
             assert row is not None
-            return row, inserted.rowcount == 1
+            return cast(sqlite3.Row, row), True
 
     def run_outcome(
         self, row: sqlite3.Row, state: str, error: dict[str, str] | None, run_id: str | None = None
@@ -299,6 +476,9 @@ class Store:
             db.execute("BEGIN")
             latest = db.execute("SELECT * FROM assessments WHERE id=?", (assessment_id,)).fetchone()
             assert latest is not None
+            release = self._load_retained(
+                db, latest["release_id"], latest["release_digest"]
+            ).release
             handoff = db.execute(
                 "SELECT body FROM handoffs WHERE assessment_id=?", (assessment_id,)
             ).fetchone()
@@ -342,8 +522,9 @@ class Store:
         return {
             **body,
             "inputs": json.loads(latest["inputs"]),
-            "release_id": self.release[0],
-            "release_digest": self.release[1],
+            "release_id": release.id,
+            "release_digest": release.digest,
+            "release_version": release.version,
             "run": None,
             "review": None,
             "review_summary": None,

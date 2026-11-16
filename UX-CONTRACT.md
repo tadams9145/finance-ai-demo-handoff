@@ -218,3 +218,22 @@ resolved. Removed or renamed mapped fields and inaccessible nested paths are
 listed with their step and target field. Authors can close the dialog and repair
 the mappings in Builder, then resume the input edit. No binding, scenario, run or
 example value is rewritten automatically. Closing restores focus to the trigger.
+
+## Finance Desk release visibility
+
+The Desk release overview reads `/desk/releases` for the signed-in fixture
+identity. It shows the active release for new requests and exposes the identifiers
+of retained releases in a native disclosure. Publishing in Studio makes a version
+available for explicit operator adoption at Desk startup. Refresh queue rechecks
+the active release and preserves the open assessment, focus, review drafts and
+retry keys. A failed refresh marks same-identity release data as last checked.
+Expired or unauthorized sessions clear inaccessible release data.
+
+The Desk records the active release when it admits a new request or reassessment.
+The confirmation displays the verified release version when available. The server
+owns selection and admission. Queue rows and assessment history display each
+record's persisted release version. Assessment details show that version and its
+immutable ID and digest even while the original acknowledgement is unknown.
+Replaying a persisted intent uses its original key and release. Reassessment starts
+a new linked intent. Review, source evidence, execution diagnostics and publication
+receipts retain their existing controls and meaning.

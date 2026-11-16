@@ -123,15 +123,23 @@ def create_app(
     queue_records: Iterable[Mapping[str, object]],
     db_path: str | Path,
     origin: str | None = None,
+    adopt_release: bool = False,
+    acknowledge_behavior_change: bool = False,
 ) -> FastAPI:
-    """Create a same-origin desk bound to a public SDK release and local database."""
-    release = ReleaseContract.load(release_contract.dumps()).release
+    """Create a same-origin desk with a trusted generated binder for the supplied contract."""
+    contract = ReleaseContract.load(release_contract.dumps())
+    release = contract.release
     if release.workflow_id != "finance-acr-review":
         raise ValueError("Bind the Finance Desk to a published ACR Finance workflow.")
     queue = tuple(ACRRecord.model_validate(dict(record)).model_dump() for record in queue_records)
     if len(queue) > 200 or len({(r["acr_id"], r["revision"]) for r in queue}) != len(queue):
         raise ValueError("Use a bounded queue with unique ACR revisions.")
-    store = Store(db_path, release.id, release.digest)
+    store = Store(
+        db_path,
+        contract,
+        adopt_release=adopt_release,
+        acknowledge_behavior_change=acknowledge_behavior_change,
+    )
     desk = Desk(store, bind_workflow, release.workflow_id)
     sessions = Sessions(client_factory)
 
@@ -221,6 +229,12 @@ def create_app(
         with sessions.access(_token(request)) as record:
             current(request, record)
             return {"acrs": queue}
+
+    @app.get("/desk/releases")
+    def releases(request: Request) -> dict[str, Any]:
+        with sessions.access(_token(request)) as record:
+            _, principal = current(request, record)
+            return store.releases(principal.team)
 
     @app.get("/desk/assessments")
     def assessments(request: Request) -> dict[str, Any]:

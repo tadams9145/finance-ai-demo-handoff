@@ -23,22 +23,28 @@ def load_application(
     origin: str,
     *,
     client_factory: Callable[[], Client] | None = None,
+    adopt_release: bool = False,
+    acknowledge_behavior_change: bool = False,
 ) -> Any:
     contract = ReleaseContract.load((generated / "release.contract.json").read_text())
     module_path = generated / "workflow.py"
-    if module_path.read_text() != generate_client(contract, "python"):
+    source = module_path.read_bytes()
+    if source != generate_client(contract, "python").encode("utf-8"):
         raise ValueError("Generated client does not match its immutable release contract.")
     spec = importlib.util.spec_from_file_location("finance_generated_workflow", module_path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
-    spec.loader.exec_module(module)
+    # Execute the exact validated bytes; an old timestamp-compatible .pyc is not trusted.
+    exec(compile(source, str(module_path), "exec"), vars(module))
     app = create_app(
         client_factory=client_factory or (lambda: Client.loopback(origin)),
         bind_workflow=module.bind,
         release_contract=contract,
         queue_records=json.loads((root / "queue.json").read_text()),
         db_path=database,
+        adopt_release=adopt_release,
+        acknowledge_behavior_change=acknowledge_behavior_change,
     )
     app.mount("/", StaticFiles(directory=root / "frontend", html=True), name="frontend")
     return app
@@ -50,15 +56,14 @@ def main() -> None:
     parser.add_argument("--database", required=True, type=Path)
     parser.add_argument("--generated", type=Path)
     parser.add_argument("--port", type=int, default=8844)
+    parser.add_argument("--adopt-release", action="store_true")
+    parser.add_argument("--acknowledge-behavior-change", action="store_true")
     args = parser.parse_args()
     if not 1024 <= args.port <= 65535:
         parser.error("Use a verified unused loopback port between 1024 and 65535.")
     root = Path(__file__).resolve().parent
     os.environ["LANGSMITH_TRACING"] = "false"
     os.environ["LANGCHAIN_TRACING_V2"] = "false"
-    app = load_application(
-        root, args.generated or root / "generated", args.database, args.studio_origin
-    )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, _format: str, *args: object) -> None:
@@ -111,12 +116,26 @@ def main() -> None:
         do_PUT = handle_request
         do_DELETE = handle_request
 
-    with TestClient(app), ThreadingHTTPServer(("127.0.0.1", args.port), Handler) as server:
-        print(f"Synthetic Finance Desk: http://127.0.0.1:{args.port} — Ctrl-C to stop", flush=True)
-        try:
-            server.serve_forever()
-        except KeyboardInterrupt:
-            pass
+    with ThreadingHTTPServer(("127.0.0.1", args.port), Handler, bind_and_activate=False) as server:
+        # Reserve the port before any durable adoption; an occupied port must not mutate the Desk.
+        server.server_bind()
+        app = load_application(
+            root,
+            args.generated or root / "generated",
+            args.database,
+            args.studio_origin,
+            adopt_release=args.adopt_release,
+            acknowledge_behavior_change=args.acknowledge_behavior_change,
+        )
+        with TestClient(app):
+            server.server_activate()
+            print(
+                f"Synthetic Finance Desk: http://127.0.0.1:{args.port} — Ctrl-C to stop", flush=True
+            )
+            try:
+                server.serve_forever()
+            except KeyboardInterrupt:
+                pass
 
 
 if __name__ == "__main__":

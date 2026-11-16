@@ -3,6 +3,7 @@ import { test } from "node:test";
 import type { Assessment, FinanceFields, Review } from "./api";
 import {
   activeRun,
+  confirmRequestText,
   execution,
   fieldsOf,
   freshness,
@@ -45,6 +46,9 @@ const assessment: Assessment = {
   subject: "analyst",
   team: "team",
   intent_state: "accepted",
+  release_id: "finance-v1-release",
+  release_digest: "finance-v1-digest",
+  release_version: 1,
   run_id: "run",
   created_at,
   supersedes: null,
@@ -152,4 +156,15 @@ test("dates display as UTC and incomplete values remain unavailable", () => {
   assert.equal(utc("2026-11-13T03:00:00-05:00"), "Nov 13, 2026, 8:00 AM UTC");
   assert.equal(utc("not-a-date"), "Unavailable");
   assert.equal(utc(null), "Unavailable");
+});
+
+test("new request confirmation describes the verified active release when available", () => {
+  assert.equal(
+    confirmRequestText(inputs, 2),
+    "ACR-F01 · Revision 2 · Agreement AGR-F01. The active workflow release is version 2.",
+  );
+  assert.equal(
+    confirmRequestText(inputs),
+    "ACR-F01 · Revision 2 · Agreement AGR-F01. The Desk uses its active workflow release when it records this request.",
+  );
 });

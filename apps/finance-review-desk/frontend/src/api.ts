@@ -49,6 +49,16 @@ export type RunStatus =
   | "blocked"
   | "rejected";
 export type Decision = "approve" | "reject";
+export type DeskRelease = {
+  id: string;
+  digest: string;
+  version: number;
+  workflow_id: string;
+};
+export type DeskReleases = {
+  active: DeskRelease;
+  retained: Array<DeskRelease & { active: boolean }>;
+};
 export type DecisionBody = {
   packet_digest: string;
   decision: Decision;
@@ -122,6 +132,9 @@ export type Assessment = {
   subject: string;
   team: string;
   intent_state: IntentState;
+  release_id: string;
+  release_digest: string;
+  release_version: number;
   run_id: string | null;
   created_at: string;
   supersedes: string | null;

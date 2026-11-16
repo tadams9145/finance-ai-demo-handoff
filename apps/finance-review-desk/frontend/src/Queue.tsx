@@ -216,6 +216,11 @@ export function Queue({
                         ? reviewStatus(assessment, now)
                         : execution(assessment)}
                   </Badge>
+                  {assessment && (
+                    <span className="row-release">
+                      Release v{assessment.release_version}
+                    </span>
+                  )}
                   {view !== "queue" && (
                     <time dateTime={assessment?.created_at}>
                       {utc(assessment?.created_at)}

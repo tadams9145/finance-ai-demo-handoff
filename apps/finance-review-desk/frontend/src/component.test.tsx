@@ -2,9 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createRef } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import type { ACR, Assessment, FinanceFields, Session } from "./api";
+import type {
+  ACR,
+  Assessment,
+  DeskReleases,
+  FinanceFields,
+  Session,
+} from "./api";
 import { DeskDetails } from "./DeskDetails";
 import { Queue } from "./Queue";
+import { ReleaseOverview } from "./ReleaseOverview";
 import { SyntheticBanner } from "./ui";
 
 const now = Date.parse("2026-11-13T17:00:00Z");
@@ -34,6 +41,9 @@ const item: Assessment = {
   subject: "fixture-analyst",
   team: "fixture-team",
   intent_state: "accepted",
+  release_id: "finance-v1-release",
+  release_digest: "finance-v1-digest",
+  release_version: 1,
   run_id: "run",
   created_at: "2026-11-13T16:55:00Z",
   supersedes: null,
@@ -70,6 +80,30 @@ const reviewer: Session = {
   permissions: ["read", "review"],
   csrf: "",
   synthetic: true,
+};
+const analyst: Session = {
+  ...reviewer,
+  subject: item.subject,
+  permissions: ["read", "submit"],
+};
+const version1 = {
+  id: item.release_id,
+  digest: item.release_digest,
+  version: item.release_version,
+  workflow_id: "finance-acr-review",
+};
+const version2 = {
+  ...version1,
+  id: "finance-v2-release",
+  digest: "finance-v2-digest",
+  version: 2,
+};
+const catalog: DeskReleases = {
+  active: version2,
+  retained: [
+    { ...version1, active: false },
+    { ...version2, active: true },
+  ],
 };
 const noop = () => {};
 
@@ -158,7 +192,7 @@ test("queue and fixture boundary use semantic markup", () => {
       <SyntheticBanner />
       <Queue
         view="queue"
-        rows={[{ key: "queue-key", record, assessment: null }]}
+        rows={[{ key: "queue-key", record, assessment: item }]}
         total={1}
         query="ACR"
         selected="queue-key"
@@ -179,4 +213,55 @@ test("queue and fixture boundary use semantic markup", () => {
   );
   assert.match(markup, /aria-label="Clear search"/);
   assert.match(markup, /Scope description change/);
+  assert.match(markup, /<span class="row-release">Release v1<\/span>/);
+});
+
+test("new requests show the active release and earlier assessments keep their recorded release", () => {
+  const overview = renderToStaticMarkup(
+    <ReleaseOverview catalog={catalog} status="ready" />,
+  );
+  assert.match(overview, /Active release for new requests<\/h2>.*Version 2/);
+  assert.match(overview, /The Desk operator adopts it separately/);
+  assert.match(overview, /<h3>Version 2<\/h3>.*Active.*finance-v2-digest/);
+  assert.match(overview, /<h3>Version 1<\/h3>.*Retained.*finance-v1-digest/);
+
+  const pending = details(
+    { ...item, intent_state: "unknown", run_id: null, review: null },
+    analyst,
+  );
+  assert.match(pending, /<dt>Assessment release<\/dt><dd>Version 1<\/dd>/);
+  assert.match(pending, /<dt>Release ID<\/dt><dd><code>finance-v1-release/);
+  assert.match(pending, /<dt>Release digest<\/dt><dd><code>finance-v1-digest/);
+  assert.doesNotMatch(pending, /<dt>Run ID/);
+  assert.match(pending, /Replay original request/);
+  assert.doesNotMatch(pending, /Request reassessment/);
+
+  const denied = details(
+    { ...item, intent_state: "denied", review: null },
+    analyst,
+  );
+  assert.match(denied, /<dt>Assessment release<\/dt><dd>Version 1<\/dd>/);
+  assert.match(
+    denied,
+    /A reassessment creates a linked request using the active Desk release/,
+  );
+});
+
+test("release lookup shows loading, unavailable and last checked states", () => {
+  const loading = renderToStaticMarkup(
+    <ReleaseOverview catalog={null} status="loading" />,
+  );
+  assert.match(loading, /role="status">Checking release…/);
+  assert.doesNotMatch(loading, /Desk release history/);
+
+  const unavailable = renderToStaticMarkup(
+    <ReleaseOverview catalog={null} status="unavailable" />,
+  );
+  assert.match(unavailable, /Unavailable. Refresh queue to try again/);
+
+  const lastChecked = renderToStaticMarkup(
+    <ReleaseOverview catalog={catalog} status="unavailable" />,
+  );
+  assert.match(lastChecked, /Version 2<\/span>Last checked/);
+  assert.match(lastChecked, /Desk release history/);
 });
