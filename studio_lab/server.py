@@ -194,7 +194,7 @@ def run_server(
                     service.save("lab", spec, 0)
             access = {
                 secrets.token_urlsafe(24): ("lab", subject)
-                for subject in ("author", "reviewer", "observer")
+                for subject in ("author", "reviewer", "observer", "supervisor")
             }
         if bundle is not None:
             try:

@@ -68,6 +68,28 @@ _CODES_BY_STATUS = {
     500: {"service_unavailable"},
 }
 
+# Closed synthetic Finance diagnostics; never echo source/document text.
+_CODES_BY_STATUS[403].update(["finance_role_denied"])
+_CODES_BY_STATUS[404].update(["finance_case_unregistered"])
+_CODES_BY_STATUS[409].update(
+    [
+        "finance_case_superseded",
+        "finance_case_conflict",
+        "finance_revision_conflict",
+        "finance_release_untrusted",
+        "finance_run_integrity",
+        "finance_claim_unavailable",
+        "finance_case_limit",
+        "finance_event_conflict",
+        "finance_event_gap",
+        "finance_event_transition",
+        "finance_event_revision",
+        "finance_event_time",
+    ]
+)
+_CODES_BY_STATUS[422].update(["finance_invalid_dossier", "finance_reason_required"])
+_CODES_BY_STATUS[410].update(["finance_cursor_expired"])
+
 _REJECTED = {
     "origin_denied",
     "request_too_large",
@@ -92,6 +114,65 @@ _REJECTED = {
     "review_conflict",
     "review_not_waiting",
 }
+
+_REJECTED.update(
+    [
+        "finance_role_denied",
+        "finance_case_unregistered",
+        "finance_case_superseded",
+        "finance_case_conflict",
+        "finance_revision_conflict",
+        "finance_release_untrusted",
+        "finance_run_integrity",
+        "finance_claim_unavailable",
+        "finance_case_limit",
+        "finance_event_conflict",
+        "finance_event_gap",
+        "finance_event_transition",
+        "finance_event_revision",
+        "finance_event_time",
+        "finance_invalid_dossier",
+        "finance_reason_required",
+        "finance_cursor_expired",
+    ]
+)
+
+_CODES_BY_STATUS[409].update(
+    [
+        "invalid_dossier",
+        "invalid_source_time",
+        "incomplete_source",
+        "stale_source",
+        "future_source",
+        "missing_facts",
+        "conflicting_source",
+        "unsupported_document",
+        "unsupported_policy",
+        "unsupported_change",
+        "unsupported_unit",
+        "unsupported_currency",
+        "unsupported_opa",
+        "unsupported_amount",
+    ]
+)
+_REJECTED.update(
+    [
+        "invalid_dossier",
+        "invalid_source_time",
+        "incomplete_source",
+        "stale_source",
+        "future_source",
+        "missing_facts",
+        "conflicting_source",
+        "unsupported_document",
+        "unsupported_policy",
+        "unsupported_change",
+        "unsupported_unit",
+        "unsupported_currency",
+        "unsupported_opa",
+        "unsupported_amount",
+    ]
+)
 
 _MESSAGES = {
     "session_expired": "Open a new Studio session, then inspect the saved records.",

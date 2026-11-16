@@ -1,4 +1,4 @@
-# @eva/workflow-client 0.8.1
+# @eva/workflow-client 0.9.0
 
 Dependency-free TypeScript client for the synthetic EVA Studio API. The Node
 package supports Node 22 and later. Install
@@ -195,3 +195,19 @@ Workflow schemas v1 and v2 remain supported, and v3 adds a single independent
 review step. Use matching 0.5 Studio for the new features. For scaffold and
 offline rehearsal, install the Python SDK with its matching optional
 `eva-workflow-dev` runtime and use `eva-workflow init` and `eva-workflow test`.
+
+## Synthetic ACR business workspace (0.9)
+
+The optional Finance case API coordinates versioned synthetic dossiers, current
+case generations, independent review eligibility and verified local dispositions.
+It is separate from immutable generated workflow clients. Use a generated client
+for `finance-acr-business-v1` to validate/submit `{generation, dossier}` and inspect
+its run; use `FinanceClient` with the same signed-in client for case updates,
+consumption, assignment and downstream event simulation. Persist each mutation's
+request key and exact body before dispatch; uncertainty requires explicit identical
+replay. Reads never submit or reconcile automatically.
+
+The earlier `finance-acr-review` contract remains supported separately. An expanded
+business workspace is an explicit new workspace, not a breaking adoption into the
+legacy Desk database. Demonstration policy and roles are fictional. No Springboard
+write-back or SAP posting is performed. Final posting remains Springboard-owned.

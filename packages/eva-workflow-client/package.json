@@ -1,6 +1,6 @@
 {
   "name": "@eva/workflow-client",
-  "version": "0.8.1",
+  "version": "0.9.0",
   "description": "Injected-transport TypeScript client for the synthetic EVA workflow API",
   "type": "module",
   "exports": { ".": { "types": "./dist/index.d.ts", "import": "./dist/index.js" } },

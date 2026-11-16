@@ -1,0 +1,623 @@
+"""Trusted case generations and exact disposition claims for the offline ACR fixture."""
+
+from collections.abc import Iterator
+from contextlib import contextmanager
+from datetime import datetime
+from typing import TYPE_CHECKING, Any
+from uuid import uuid4
+
+from eva_workflow_sdk.release_contract import WireTimestamp
+from pydantic import TypeAdapter
+
+from . import reviews
+from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
+from .finance_models import (
+    MAX_SEQUENCE,
+    AgreementId,
+    CaseId,
+    CaseList,
+    CaseSnapshot,
+    CaseSummary,
+    CaseUpdate,
+    Claim,
+    Disposition,
+    PolicyView,
+    RequestIntent,
+    Revision,
+)
+
+if TYPE_CHECKING:
+    from .finance_domain import FinanceDomainError
+    from .runtime import Studio
+
+DISCLAIMER = (
+    "Fictional offline demonstration. This policy, routing and any downstream status are synthetic."
+)
+ROLES = {
+    "author": ("specialist", ("DEMO",)),
+    "reviewer": ("independent_coe", ("DEMO",)),
+    "observer": ("controls_observer", ("DEMO",)),
+    "supervisor": ("supervisor", ("DEMO",)),
+}
+WORKFLOW_ID = "finance-acr-business-v1"
+OPERATION_IDS = frozenset(
+    {"finance.acr.business.assess.v1", "finance.acr.business.opa-in-flight.v1"}
+)
+HISTORY_LIMIT = 50
+CASE_LIMIT = 100
+
+
+@contextmanager
+def transaction(s: "Studio") -> Iterator[None]:
+    # The owner lock protects the single Studio connection and BEGIN IMMEDIATE
+    # keeps checked facts and their writes in one SQLite transaction.
+    with s.lock, s.db:
+        s.db.execute("BEGIN IMMEDIATE")
+        yield
+
+
+def write(s: "Studio", team: str, kind: str, key: str, body: dict[str, Any]) -> None:
+    s.db.execute(
+        "INSERT INTO documents VALUES(?,?,?,?,?) ON CONFLICT(kind,id,team) "
+        "DO UPDATE SET body=excluded.body,digest=excluded.digest",
+        (kind, key, team, encoded(body), digest(body)),
+    )
+
+
+def authorize(
+    s: "Studio", team: str, subject: str, permission: str, division: str = "DEMO"
+) -> None:
+    subjects = {
+        "read": ROLES.keys(),
+        "submit": ("author", "supervisor"),
+        "review": ("reviewer",),
+        "finance_assign": ("supervisor",),
+    }[permission]
+    if subject not in subjects or division not in ROLES[subject][1]:
+        raise Denied("finance_role_denied", "This fixture role cannot act in this division.", 403)
+    reviews.authorize(s, team, subject, "read")
+    if permission != "read":
+        reviews.authorize(s, team, subject, permission)
+
+
+def policy(s: "Studio", team: str, subject: str) -> PolicyView:
+    from . import finance_domain as domain
+
+    with s.lock:
+        authorize(s, team, subject, "read")
+        roles = [
+            {"subject": key, "role": role, "divisions": list(divisions)}
+            for key, (role, divisions) in ROLES.items()
+        ]
+        return PolicyView.model_validate(
+            {
+                "policy": domain.demo_policy(),
+                "digest": domain.POLICY_DIGEST,
+                "disclaimer": DISCLAIMER,
+                "unresolved_decisions": ["C03", "C04", "C05", "C06", "C08", "C10", "C11", "C12"],
+                "roles": roles,
+            }
+        )
+
+
+def protected(workflow: Workflow) -> bool:
+    return workflow.id == WORKFLOW_ID or any(
+        node.operation in OPERATION_IDS for node in workflow.nodes
+    )
+
+
+def verify_operation(operation: Operation) -> None:
+    if operation.id not in OPERATION_IDS:
+        return
+    from . import finance_domain as domain
+
+    if digest(operation) != domain.operation_digests()[operation.id]:
+        raise release_error()
+
+
+def release_error() -> Denied:
+    return Denied(
+        "finance_release_untrusted",
+        "Use the pinned business workflow, operation definitions and demonstration evaluator.",
+        409,
+    )
+
+
+def release_pin(spec: Workflow, operations: dict[str, Any]) -> dict[str, Any] | None:
+    if not protected(spec):
+        return None
+    from . import finance_domain as domain
+
+    execution = domain.workflow_execution_digest(spec)
+    op_digests = {key: digest(value) for key, value in operations.items()}
+    if (
+        spec.id != domain.WORKFLOW_ID
+        or execution != domain.workflow_execution_digest(domain.business_workflow())
+        or op_digests != domain.operation_digests()
+    ):
+        raise release_error()
+    return {
+        "workflow_execution_digest": execution,
+        "operation_digests": op_digests,
+        "evaluator_id": domain.EVALUATOR_ID,
+        "evaluator_digest": domain.EVALUATOR_DIGEST,
+        "policy_digest": domain.POLICY_DIGEST,
+    }
+
+
+def verify_release(s: "Studio", team: str, release: dict[str, Any]) -> dict[str, Any]:
+    spec = Workflow.model_validate(release["material"]["spec"])
+    pin = release_pin(spec, release["material"]["operations"])
+    saved = s.get("finance_release", release["id"], team, required=False)
+    if pin is None or saved != {"release_digest": release["digest"], "pin": pin}:
+        raise release_error()
+    return pin
+
+
+def _domain_error(error: "FinanceDomainError") -> Denied:
+    return Denied(error.code, "The synthetic source or assessment failed a business check.", 409)
+
+
+def invoke(operation: Operation, values: dict[str, Any]) -> dict[str, Any]:
+    from . import finance_domain as domain
+
+    verify_operation(operation)
+    try:
+        if operation.id == domain.ASSESS_OPERATION:
+            return domain.evaluate(values["dossier"])
+        if operation.id == domain.OPA_OPERATION:
+            return domain.check_in_flight_opa(values["dossier"])
+    except domain.FinanceDomainError as error:
+        raise _domain_error(error) from None
+    raise release_error()
+
+
+def _fresh(dossier: dict[str, Any], now: str) -> None:
+    from . import finance_domain as domain
+
+    try:
+        domain.validate_freshness(dossier, now)
+    except domain.FinanceDomainError as error:
+        raise _domain_error(error) from None
+
+
+def case(s: "Studio", team: str, acr_id: str) -> dict[str, Any]:
+    saved = s.get("finance_case", acr_id, team, required=False)
+    if saved is None:
+        raise Denied("finance_case_unregistered", "The case is unavailable in this workspace.", 404)
+    if saved["dossier"]["acr_id"] != acr_id:
+        raise run_error()
+    return saved
+
+
+def run_error() -> Denied:
+    return Denied(
+        "finance_run_integrity", "The case and assessment binding failed verification.", 409
+    )
+
+
+def superseded() -> Denied:
+    return Denied(
+        "finance_case_superseded", "Use the current source generation and eligible assessment.", 409
+    )
+
+
+def bind_admission(
+    s: "Studio", team: str, actor: str, release: dict[str, Any], run: dict[str, Any]
+) -> None:
+    pin = verify_release(s, team, release)
+    dossier = run["inputs"]["dossier"]
+    generation = run["inputs"]["generation"]
+    authorize(s, team, actor, "submit", dossier["division"])
+    saved = case(s, team, dossier["acr_id"])
+    if generation != saved["generation"] or digest(dossier) != saved["dossier_digest"]:
+        raise superseded()
+    if saved["current_run_id"] is not None:
+        _archive(s, team, saved, s.clock(), "A replacement assessment was admitted.")
+    _fresh(dossier, s.clock())
+    run["_finance"] = {
+        "acr_id": dossier["acr_id"],
+        "division": dossier["division"],
+        "generation": generation,
+        "revision": dossier["revision"],
+        "source_as_of": dossier["source_as_of"],
+        "dossier_digest": saved["dossier_digest"],
+        "admitted_at": s.clock(),
+        "pin": pin,
+    }
+    saved["current_run_id"] = run["id"]
+    write(s, team, "finance_case", dossier["acr_id"], saved)
+
+
+def bound(run: dict[str, Any]) -> dict[str, Any]:
+    binding = run.get("_finance")
+    dossier = run["inputs"].get("dossier")
+    if (
+        not isinstance(binding, dict)
+        or not isinstance(dossier, dict)
+        or binding.get("generation") != run["inputs"].get("generation")
+        or binding.get("dossier_digest") != digest(dossier)
+        or any(
+            binding.get(field) != dossier.get(field)
+            for field in ("acr_id", "division", "revision", "source_as_of")
+        )
+    ):
+        raise run_error()
+    return binding
+
+
+def eligible(
+    s: "Studio",
+    team: str,
+    run: dict[str, Any],
+    *,
+    reviewer: str | None = None,
+    disposition: bool = False,
+) -> dict[str, Any]:
+    binding = bound(run)
+    saved = case(s, team, binding["acr_id"])
+    role = saved["current_disposition"] if disposition else saved["current_run_id"]
+    authority = role.get("run_id") if disposition and role is not None else role
+    if (
+        saved["generation"] != binding["generation"]
+        or saved["dossier_digest"] != binding["dossier_digest"]
+        or authority != run["id"]
+    ):
+        raise superseded()
+    authorize(s, team, run["_submitter"], "submit", binding["division"])
+    if reviewer is not None:
+        authorize(s, team, reviewer, "review", binding["division"])
+        if reviewer == run["_submitter"]:
+            raise Denied(
+                "independent_reviewer", "An independent fixture reviewer is required.", 403
+            )
+    release = s.release(team, run["release_id"])
+    if (
+        release["digest"] != run["release_digest"]
+        or verify_release(s, team, release) != binding["pin"]
+    ):
+        raise release_error()
+    _fresh(saved["dossier"], s.clock())
+    return saved
+
+
+def review_identity(s: "Studio", team: str, subject: str, packet: dict[str, Any]) -> None:
+    if packet["workflow_id"] == WORKFLOW_ID:
+        run = s.get("run", packet["run_id"], team)
+        authorize(s, team, subject, "review", bound(run)["division"])
+
+
+def record_disposition(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any]) -> None:
+    saved = eligible(s, team, run, reviewer=review["decision"]["reviewer"])
+    fields = run["result"]["fields"]
+    metadata = Disposition.model_validate(
+        {
+            "run_id": run["id"],
+            "generation": saved["generation"],
+            "review_id": review["packet"]["id"],
+            "decision_id": review["decision"]["id"],
+            "packet_digest": review["packet_digest"],
+            "result_digest": digest(fields),
+            "recommendation": fields["recommendation"],
+            "published_at": run["finished_at"],
+            "current": True,
+        }
+    ).model_dump()
+    saved["current_disposition"] = metadata
+    write(s, team, "finance_case", saved["dossier"]["acr_id"], saved)
+    write(s, team, "finance_disposition", run["id"], metadata)
+
+
+def _case_run(s: "Studio", team: str, run_id: str | None) -> dict[str, Any] | None:
+    if run_id is None:
+        return None
+    run = s.get("run", run_id, team)
+    return {
+        "run_id": run_id,
+        "release_id": run["release_id"],
+        "generation": bound(run)["generation"],
+        "status": run["status"],
+        "created_at": run["created_at"],
+        "finished_at": run["finished_at"],
+        "review_id": run.get("_review_id"),
+    }
+
+
+def _archive(s: "Studio", team: str, saved: dict[str, Any], when: str, reason: str) -> None:
+    dossier = saved["dossier"]
+    acr_id = dossier["acr_id"]
+    write(
+        s,
+        team,
+        "finance_history",
+        f"{acr_id}:{uuid4().hex}",
+        {
+            "generation": saved["generation"],
+            "revision": dossier["revision"],
+            "source_as_of": dossier["source_as_of"],
+            "changed_at": when,
+            "reason": reason,
+            "run_id": saved["current_run_id"],
+            "disposition": saved["current_disposition"],
+        },
+    )
+
+
+def _current_disposition(s: "Studio", team: str, saved: dict[str, Any]) -> dict[str, Any] | None:
+    metadata = saved["current_disposition"]
+    if metadata is None:
+        return None
+    current = _currently_eligible(s, team, metadata)
+    return {**metadata, "current": current}
+
+
+def _summary(s: "Studio", team: str, saved: dict[str, Any]) -> dict[str, Any]:
+    dossier = saved["dossier"]
+    now = s.clock()
+    try:
+        _fresh(dossier, now)
+        source_fresh = True
+    except Denied:
+        source_fresh = False
+    age = datetime.fromisoformat(now) - datetime.fromisoformat(saved["updated_at"])
+    return {
+        **{
+            k: dossier[k]
+            for k in ("acr_id", "revision", "division", "agreement_id", "source_as_of")
+        },
+        "generation": saved["generation"],
+        "source_fresh": source_fresh,
+        "updated_at": saved["updated_at"],
+        "age_seconds": max(0, int(age.total_seconds())),
+        "current_run": _case_run(s, team, saved["current_run_id"]),
+        "current_disposition": _current_disposition(s, team, saved),
+        "assignment": saved["assignment"],
+        "downstream": saved["downstream"],
+    }
+
+
+def _snapshot(s: "Studio", team: str, saved: dict[str, Any]) -> CaseSnapshot:
+    acr_id = saved["dossier"]["acr_id"]
+    prefix = acr_id + ":"
+    rows = s.db.execute(
+        "SELECT id FROM documents WHERE kind='finance_history' AND team=? "
+        "AND substr(id, 1, ?) = ? ORDER BY rowid DESC LIMIT ?",
+        (team, len(prefix), prefix, HISTORY_LIMIT + 1),
+    ).fetchall()
+    history = []
+    for (key,) in rows[:HISTORY_LIMIT]:
+        entry = s.get("finance_history", key, team)
+        run_id = entry.pop("run_id")
+        historical_disposition = entry.pop("disposition")
+        history.append(
+            {
+                **entry,
+                "run": _case_run(s, team, run_id),
+                "disposition": (
+                    {**historical_disposition, "current": False} if historical_disposition else None
+                ),
+            }
+        )
+    return CaseSnapshot.model_validate(
+        {
+            **_summary(s, team, saved),
+            "dossier": saved["dossier"],
+            "history": history,
+            "history_truncated": len(rows) > HISTORY_LIMIT,
+            "policy_disclaimer": DISCLAIMER,
+            "sla": "not_configured",
+            "risk": "not_configured",
+        }
+    )
+
+
+def list_cases(s: "Studio", team: str, subject: str) -> CaseList:
+    with s.lock:
+        authorize(s, team, subject, "read")
+        return CaseList(
+            cases=[
+                CaseSummary.model_validate(_summary(s, team, item))
+                for item in s.items("finance_case", team, CASE_LIMIT)
+            ]
+        )
+
+
+def read_case(s: "Studio", team: str, subject: str, acr_id: str) -> CaseSnapshot:
+    with s.lock:
+        authorize(s, team, subject, "read")
+        saved = case(s, team, acr_id)
+        authorize(s, team, subject, "read", saved["dossier"]["division"])
+        return _snapshot(s, team, saved)
+
+
+def intent(
+    s: "Studio", team: str, subject: str, action: str, target: str, body: RequestIntent
+) -> tuple[str, str, dict[str, Any] | None]:
+    key = digest([action, subject, body.request_key])
+    fingerprint = digest([target, body.model_dump(exclude={"request_key"})])
+    saved = s.get("finance_intent", key, team, required=False)
+    if saved and saved["fingerprint"] != fingerprint:
+        raise Denied("idempotency_conflict", "Use a new request key for changed inputs.", 409)
+    return key, fingerprint, saved["result"] if saved else None
+
+
+def save_intent(s: "Studio", team: str, key: str, fingerprint: str, result: dict[str, Any]) -> None:
+    s._insert("finance_intent", key, team, {"fingerprint": fingerprint, "result": result})
+
+
+def normalize_case_update(acr_id: str, body: CaseUpdate) -> None:
+    from . import finance_domain as domain
+
+    dossier = body.dossier
+    try:
+        check_payload(domain.dossier_fields(), dossier)
+        TypeAdapter(CaseId).validate_python(dossier["acr_id"], strict=True)
+        TypeAdapter(AgreementId).validate_python(dossier["agreement_id"], strict=True)
+        TypeAdapter(Revision).validate_python(dossier["revision"], strict=True)
+        TypeAdapter(WireTimestamp).validate_python(dossier["source_as_of"], strict=True)
+        datetime.fromisoformat(dossier["source_as_of"])
+        if dossier["acr_id"] != acr_id:
+            raise ValueError("Identity mismatch.")
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise Denied(
+            "finance_invalid_dossier", "Use a bounded dossier matching the case ID."
+        ) from None
+
+
+def update_case(
+    s: "Studio", team: str, subject: str, acr_id: str, body: CaseUpdate
+) -> CaseSnapshot:
+    with transaction(s):
+        authorize(s, team, subject, "submit")
+        normalize_case_update(acr_id, body)
+        authorize(s, team, subject, "submit", body.dossier["division"])
+        key, fingerprint, prior = intent(s, team, subject, "source", acr_id, body)
+        if prior is not None:
+            return CaseSnapshot.model_validate(prior)
+        saved = s.get("finance_case", acr_id, team, required=False)
+        actual_generation = saved["generation"] if saved else 0
+        if body.expected_generation != actual_generation:
+            raise Denied("finance_case_conflict", "Reload the current case generation.", 409)
+        dossier_hash = digest(body.dossier)
+        if saved is None or saved["dossier_digest"] != dossier_hash:
+            if actual_generation >= MAX_SEQUENCE or (
+                saved is None and len(s.items("finance_case", team, CASE_LIMIT)) >= CASE_LIMIT
+            ):
+                raise Denied(
+                    "finance_case_limit", "The local workspace case limit was reached.", 409
+                )
+            now = s.clock()
+            if saved is not None:
+                if body.dossier["revision"] < saved["dossier"]["revision"]:
+                    raise Denied(
+                        "finance_revision_conflict", "The source revision moved back.", 409
+                    )
+                if not body.reason or not body.reason.strip():
+                    raise Denied(
+                        "finance_reason_required", "Give a reason for the changed source facts."
+                    )
+                _archive(s, team, saved, now, body.reason)
+            replacement = {
+                "dossier": body.dossier,
+                "dossier_digest": dossier_hash,
+                "generation": actual_generation + 1,
+                "updated_at": now,
+                "current_run_id": None,
+                "current_disposition": None,
+                "assignment": saved["assignment"] if saved else None,
+                "downstream": saved["downstream"] if saved else None,
+            }
+            s._insert("finance_source", f"{acr_id}:{actual_generation + 1}", team, replacement)
+            write(s, team, "finance_case", acr_id, replacement)
+            saved = replacement
+        snapshot = _snapshot(s, team, saved)
+        save_intent(s, team, key, fingerprint, snapshot.model_dump())
+        return snapshot
+
+
+def _verified_disposition(
+    s: "Studio", team: str, run: dict[str, Any], metadata: dict[str, Any]
+) -> dict[str, Any]:
+    result = s.view(team, run["id"])["result"]
+    review = reviews.record(s, team, metadata["review_id"])
+    decision = review["decision"]
+    if (
+        run["status"] != "completed"
+        or not result
+        or result["review"] != "approved"
+        or review["status"] != "approved"
+        or decision["decision"] != "approve"
+        or decision["id"] != metadata["decision_id"]
+        or review["packet_digest"] != metadata["packet_digest"]
+        or digest(result["fields"]) != metadata["result_digest"]
+        or digest(review["packet"]["fields"]) != metadata["result_digest"]
+        or result["fields"]["recommendation"] != metadata["recommendation"]
+        or run["finished_at"] != metadata["published_at"]
+        or metadata["generation"] != bound(run)["generation"]
+    ):
+        raise run_error()
+    receipt_id = run["receipts"].get(review["packet"]["node_id"])
+    if receipt_id is None:
+        raise run_error()
+    receipt = s.receipt(team, run["id"], receipt_id)
+    if receipt["operation_id"] != "review" or receipt["payload"] != {
+        "review_id": metadata["review_id"],
+        "packet_digest": metadata["packet_digest"],
+        "decision_id": metadata["decision_id"],
+        "outcome": "approved",
+    }:
+        raise run_error()
+    return review
+
+
+def _consumable(
+    s: "Studio", team: str, run: dict[str, Any], metadata: dict[str, Any]
+) -> dict[str, Any]:
+    review = _verified_disposition(s, team, run, metadata)
+    saved = eligible(s, team, run, reviewer=review["decision"]["reviewer"], disposition=True)
+    if saved["current_disposition"] != metadata:
+        raise run_error()
+    release = s.release(team, run["release_id"])
+    for operation in release["material"]["operations"].values():
+        s._assert_approved(team, Operation.model_validate(operation))
+    return review
+
+
+def _currently_eligible(s: "Studio", team: str, metadata: dict[str, Any]) -> bool:
+    try:
+        _consumable(s, team, s.get("run", metadata["run_id"], team), metadata)
+    except Denied:
+        return False
+    return True
+
+
+def consume(s: "Studio", team: str, subject: str, run_id: str, body: RequestIntent) -> Claim:
+    with transaction(s):
+        authorize(s, team, subject, "submit")
+        key, fingerprint, prior = intent(s, team, subject, "claim", run_id, body)
+        if prior is not None:
+            disposition = s.get("finance_disposition", run_id, team)
+            exact_claim = s.get("finance_claim", run_id, team)
+            if prior != exact_claim:
+                raise run_error()
+            run = s.get("run", run_id, team)
+            _verified_disposition(s, team, run, disposition)
+            return Claim.model_validate(
+                {**prior, "current": _currently_eligible(s, team, disposition)}
+            )
+        run = s.get("run", run_id, team)
+        metadata = s.get("finance_disposition", run_id, team, required=False)
+        if metadata is None:
+            raise Denied(
+                "finance_claim_unavailable", "No approved business disposition is available.", 409
+            )
+        binding = bound(run)
+        authorize(s, team, subject, "submit", binding["division"])
+        _consumable(s, team, run, metadata)
+        saved = s.get("finance_claim", run_id, team, required=False)
+        if saved is None:
+            saved = {
+                **{
+                    k: metadata[k]
+                    for k in (
+                        "run_id",
+                        "generation",
+                        "review_id",
+                        "decision_id",
+                        "packet_digest",
+                        "result_digest",
+                        "recommendation",
+                    )
+                },
+                "claim_id": "clm_" + uuid4().hex[:24],
+                "acr_id": binding["acr_id"],
+                "release_id": run["release_id"],
+                "fields": run["result"]["fields"],
+                "claimed_at": s.clock(),
+                "current": True,
+                "synthetic": True,
+            }
+            s._insert("finance_claim", run_id, team, saved)
+        claim = Claim.model_validate(saved)
+        save_intent(s, team, key, fingerprint, claim.model_dump())
+        return claim

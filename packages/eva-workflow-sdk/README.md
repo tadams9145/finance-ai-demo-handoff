@@ -1,4 +1,4 @@
-# EVA Workflow SDK 0.8.1
+# EVA Workflow SDK 0.9.0
 
 Developer preview for synthetic EVA workflows. The Python 3.12 core depends on
 Pydantic. It provides local authoring, validation, type generation, bundle
@@ -271,3 +271,37 @@ The bundle wire format is unchanged. Workflow schemas v1 and v2 remain
 supported and v3 adds a single independent review step. Bundle, review
 packet, and receipt hashes check content consistency. Identity and
 execution remain synthetic and local.
+
+## Synthetic ACR business workspace (0.9)
+
+The optional Finance case API coordinates versioned synthetic dossiers, current
+case generations, independent review eligibility and verified local dispositions.
+It is separate from immutable generated workflow clients. Use a generated client
+for `finance-acr-business-v1` to validate/submit `{generation, dossier}` and inspect
+its run; use `FinanceClient` with the same signed-in client for case updates,
+consumption, assignment and downstream event simulation. Persist each mutation's
+request key and exact body before dispatch; uncertainty requires explicit identical
+replay. Reads never submit or reconcile automatically.
+
+The earlier `finance-acr-review` contract remains supported separately. An expanded
+business workspace is an explicit new workspace, not a breaking adoption into the
+legacy Desk database. Demonstration policy and roles are fictional. No Springboard
+write-back or SAP posting is performed. Final posting remains Springboard-owned.
+
+```python
+from eva_workflow_sdk import FinanceClient
+finance = FinanceClient(studio)
+case = finance.case("ACR-5101")
+# Register/update source intent explicitly; never as a side effect of inspection.
+case = finance.update_case("ACR-5101", dossier, expected_generation=0,
+                           request_key="source-intent-001")
+run = workflow.submit({"generation": case["generation"], "dossier": case["dossier"]},
+                      request_key="assessment-intent-001")
+# After independent approval and completion:
+claim = finance.consume(run.id, request_key="consume-intent-001")
+```
+
+`finance.events(acr_id, cursor=..., limit=40)` reads bounded retained simulation
+events. On `finance_cursor_expired`, inspect the case snapshot and explicitly
+reconcile application state before restarting without a cursor. Neither request
+repeats a source update or assessment. A historical claim may return `current=False`.

@@ -4,6 +4,7 @@ There is one reviewer per immutable packet. No endpoint edits a packet, changes
 roles, executes external effects, or accepts arbitrary graph resume state.
 """
 
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
@@ -11,7 +12,8 @@ from uuid import uuid4
 from eva_workflow_sdk.contracts import bound_value
 from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
 
-from .contracts import Denied, Operation, Workflow, digest, encoded
+from . import finance
+from .contracts import Denied, Operation, Workflow, digest
 from .validation import check_projection
 
 if TYPE_CHECKING:
@@ -26,13 +28,16 @@ def authorize(s: "Studio", team: str, subject: str, permission: str) -> None:
         )
 
 
-def atomic(s: "Studio", team: str, records: list[tuple[str, str, dict[str, Any]]]) -> None:
-    with s.db:
+def atomic(
+    s: "Studio",
+    team: str,
+    records: list[tuple[str, str, dict[str, Any]]],
+    *,
+    within_transaction: bool = False,
+) -> None:
+    with nullcontext() if within_transaction else s.db:
         for kind, key, body in records:
-            s.db.execute(
-                "INSERT INTO documents VALUES(?,?,?,?,?) ON CONFLICT(kind,id,team) DO UPDATE SET body=excluded.body,digest=excluded.digest",
-                (kind, key, team, encoded(body), digest(body)),
-            )
+            finance.write(s, team, kind, key, body)
 
 
 def record(s: "Studio", team: str, review_id: str) -> dict[str, Any]:
@@ -64,6 +69,9 @@ def binding(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any])
 def live(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any]) -> None:
     binding(s, team, run, review)
     packet = review["packet"]
+    if packet["workflow_id"] == finance.WORKFLOW_ID or run.get("_finance"):
+        decision = review["decision"]
+        finance.eligible(s, team, run, reviewer=decision["reviewer"] if decision else None)
     now = datetime.fromisoformat(s.clock())
     if now >= datetime.fromisoformat(packet["expires_at"]):
         raise Denied(
@@ -155,9 +163,16 @@ def prepare(s: "Studio", team: str, run_id: str, node_id: str, epoch: int) -> di
             "decision": None,
         }
         run["_review_id"] = review_id
-        live(s, team, run, saved)
         ReviewRecord.model_validate(saved)
-        atomic(s, team, [("review", review_id, saved), ("run", run_id, run)])
+        is_finance = spec.id == finance.WORKFLOW_ID
+        with finance.transaction(s) if is_finance else nullcontext():
+            live(s, team, run, saved)
+            atomic(
+                s,
+                team,
+                [("review", review_id, saved), ("run", run_id, run)],
+                within_transaction=is_finance,
+            )
         s._boundary("review_prepared", run_id, node_id)
         return {"review_id": review_id}
 
@@ -176,6 +191,7 @@ def decide(
                 "A different fixture identity must review this proposal.",
                 403,
             )
+        finance.review_identity(s, team, subject, packet)
         if request.packet_digest != saved["packet_digest"]:
             raise Denied("review_conflict", "This is not the packet that was reviewed.", 409)
         if saved["decision"]:
@@ -184,26 +200,37 @@ def decide(
                 all(prior[k] == v for k, v in request.model_dump().items())
                 and prior["reviewer"] == subject
             ):
+                if packet["workflow_id"] == finance.WORKFLOW_ID:
+                    binding(s, team, s.get("run", packet["run_id"], team), saved)
                 return saved
             raise Denied(
                 "review_conflict", "A decision already exists. Reload the recorded decision.", 409
             )
-        run = s.get("run", packet["run_id"], team)
-        if run["status"] != "awaiting_review" or saved["status"] != "pending":
-            raise Denied("review_not_waiting", "The run is not awaiting this review.", 409)
-        live(s, team, run, saved)
-        saved["decision"] = {
-            "id": "dec_" + uuid4().hex[:24],
-            "reviewer": subject,
-            "role": "reviewer",
-            "decided_at": s.clock(),
-            **request.model_dump(),
-        }
-        saved["status"] = "approved" if request.decision == "approve" else "rejected"
-        run["status"] = "queued"
-        run["_execution"]["epoch"] += 1
-        s._event(run, "review_decided")
-        atomic(s, team, [("review", review_id, saved), ("run", run["id"], run)])
+        is_finance = packet["workflow_id"] == finance.WORKFLOW_ID
+        with finance.transaction(s) if is_finance else nullcontext():
+            run = s.get("run", packet["run_id"], team)
+            if run["status"] != "awaiting_review" or saved["status"] != "pending":
+                raise Denied("review_not_waiting", "The run is not awaiting this review.", 409)
+            if is_finance:
+                finance.authorize(s, team, subject, "review", finance.bound(run)["division"])
+            live(s, team, run, saved)
+            saved["decision"] = {
+                "id": "dec_" + uuid4().hex[:24],
+                "reviewer": subject,
+                "role": "reviewer",
+                "decided_at": s.clock(),
+                **request.model_dump(),
+            }
+            saved["status"] = "approved" if request.decision == "approve" else "rejected"
+            run["status"] = "queued"
+            run["_execution"]["epoch"] += 1
+            s._event(run, "review_decided")
+            atomic(
+                s,
+                team,
+                [("review", review_id, saved), ("run", run["id"], run)],
+                within_transaction=is_finance,
+            )
         s._boundary("review_decided", run["id"], packet["node_id"])
         return saved
 
@@ -262,7 +289,16 @@ def finish(s: "Studio", team: str, run_id: str, node_id: str, epoch: int, decisi
         else:
             spec = Workflow.model_validate(s.release(team, run["release_id"])["material"]["spec"])
             run["next_node"] = next(e.target for e in spec.edges if e.source == node_id)
-        atomic(s, team, [("receipt", receipt_id, receipt), ("run", run_id, run)])
+        is_finance = saved["packet"]["workflow_id"] == finance.WORKFLOW_ID
+        with finance.transaction(s) if is_finance else nullcontext():
+            if is_finance:
+                live(s, team, run, saved)
+            atomic(
+                s,
+                team,
+                [("receipt", receipt_id, receipt), ("run", run_id, run)],
+                within_transaction=is_finance,
+            )
         s._boundary("review_completed", run_id, node_id)
         return str(outcome)
 

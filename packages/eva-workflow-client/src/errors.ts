@@ -83,6 +83,29 @@ const statusCodes: Record<number, readonly string[]> = {
   ],
   500: ["service_unavailable"],
 };
+statusCodes[403] = [...statusCodes[403], "finance_role_denied"];
+statusCodes[404] = [...statusCodes[404], "finance_case_unregistered"];
+statusCodes[409] = [
+  ...statusCodes[409],
+  "finance_case_superseded",
+  "finance_case_conflict",
+  "finance_revision_conflict",
+  "finance_release_untrusted",
+  "finance_run_integrity",
+  "finance_claim_unavailable",
+  "finance_case_limit",
+  "finance_event_conflict",
+  "finance_event_gap",
+  "finance_event_transition",
+  "finance_event_revision",
+  "finance_event_time",
+];
+statusCodes[422] = [
+  ...statusCodes[422],
+  "finance_invalid_dossier",
+  "finance_reason_required",
+];
+statusCodes[410] = [...statusCodes[410], "finance_cursor_expired"];
 
 const admissionCodes = new Set([
   "session_expired",
@@ -111,6 +134,47 @@ const admissionCodes = new Set([
   "review_conflict",
   "review_not_waiting",
 ]);
+
+statusCodes[409] = [
+  ...statusCodes[409],
+  "invalid_dossier",
+  "invalid_source_time",
+  "incomplete_source",
+  "stale_source",
+  "future_source",
+  "missing_facts",
+  "conflicting_source",
+  "unsupported_document",
+  "unsupported_policy",
+  "unsupported_change",
+  "unsupported_unit",
+  "unsupported_currency",
+  "unsupported_opa",
+  "unsupported_amount",
+];
+for (const values of Object.values(statusCodes))
+  for (const code of values) {
+    if (
+      code.startsWith("finance_") ||
+      [
+        "invalid_dossier",
+        "invalid_source_time",
+        "incomplete_source",
+        "stale_source",
+        "future_source",
+        "missing_facts",
+        "conflicting_source",
+        "unsupported_document",
+        "unsupported_policy",
+        "unsupported_change",
+        "unsupported_unit",
+        "unsupported_currency",
+        "unsupported_opa",
+        "unsupported_amount",
+      ].includes(code)
+    )
+      admissionCodes.add(code);
+  }
 
 export function invalidRequest(
   message: string,

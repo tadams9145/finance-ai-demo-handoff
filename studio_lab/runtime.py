@@ -22,7 +22,7 @@ from eva_workflow_sdk.contracts import (
 )
 from eva_workflow_sdk.event_models import EventPage, EventType
 
-from . import reviews
+from . import finance, reviews
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
 from .run_events import append_event, event_page, workspace_key
@@ -88,6 +88,7 @@ class Studio:
                 "author": ["read", "author", "submit"],
                 "reviewer": ["read", "review"],
                 "observer": ["read"],
+                "supervisor": ["read", "submit", "finance_assign"],
             }.items():
                 if self.get("principal", subject, team, required=False) is None:
                     self.put(
@@ -227,6 +228,7 @@ class Studio:
 
     def register(self, team: str, op: Operation) -> dict[str, Any]:
         with self.lock:
+            finance.verify_operation(op)
             if self.get("operation", op.id, team, required=False):
                 raise Denied(
                     "operation_exists", "That operation version already exists. Use a new ID.", 409
@@ -246,6 +248,7 @@ class Studio:
     def approve(self, team: str, operation_id: str) -> dict[str, Any]:
         with self.lock:
             record = self.get("operation", operation_id, team)
+            finance.verify_operation(Operation.model_validate(record["operation"]))
             record["status"] = "approved"
             self.put("operation", operation_id, team, record)
             return record
@@ -253,6 +256,8 @@ class Studio:
     def register_connector(self, team: str, pack: ConnectorPack) -> dict[str, Any]:
         """Register an entire data-only extension atomically; approval stays separate."""
         with self.lock:
+            for op in pack.operations:
+                finance.verify_operation(op)
             if any(self.get("operation", op.id, team, required=False) for op in pack.operations):
                 raise Denied(
                     "operation_exists", "An operation version already exists. Use new IDs.", 409
@@ -291,6 +296,8 @@ class Studio:
                 )
             else:
                 spec, ops, tests = Workflow.model_validate(data), [], []
+            for op in ops:
+                finance.verify_operation(op)
             issues = validate(spec, {**self.catalog(team), **{op.id: op for op in ops}})
         except (ValueError, TypeError, RecursionError):
             raise Denied(
@@ -395,12 +402,15 @@ class Studio:
             pinned = {
                 n.operation: catalog[n.operation].model_dump() for n in spec.nodes if n.operation
             }
+            finance_pin = finance.release_pin(spec, pinned)
             material = {"spec": spec.model_dump(), "operations": pinned, "team": team}
             existing = [
                 r for r in self.items("release", team, -1) if r["workflow_id"] == workflow_id
             ]
             for old in existing:
                 if old["digest"] == digest(material):
+                    if finance_pin is not None:
+                        finance.verify_release(self, team, old)
                     return old
             record: dict[str, Any] = {
                 "id": "rel_" + uuid4().hex[:24],
@@ -410,7 +420,17 @@ class Studio:
                 "material": material,
                 "created_at": now(),
             }
-            self.put("release", record["id"], team, record)
+            if finance_pin is None:
+                self.put("release", record["id"], team, record)
+            else:
+                with finance.transaction(self):
+                    self._insert("release", record["id"], team, record)
+                    self._insert(
+                        "finance_release",
+                        record["id"],
+                        team,
+                        {"release_digest": record["digest"], "pin": finance_pin},
+                    )
             return record
 
     def release(self, team: str, release_id: str) -> dict[str, Any]:
@@ -419,6 +439,12 @@ class Studio:
             raise Denied(
                 "release_integrity", "The published version failed its integrity check.", 409
             )
+        if release["workflow_id"] == finance.WORKFLOW_ID or finance.OPERATION_IDS.intersection(
+            release["material"]["operations"]
+        ):
+            pin = self.get("finance_release", release_id, team, required=False)
+            if pin is None or pin.get("release_digest") != release["digest"]:
+                raise finance.release_error()
         return release
 
     def _assert_approved(self, team: str, operation: Operation) -> None:
@@ -449,6 +475,15 @@ class Studio:
             prior = self.get("request", key, team, required=False)
             if prior:
                 original = self.view(team, prior["run_id"])
+                raw = self.get("run", prior["run_id"], team)
+                if raw.get("_finance"):
+                    finance.authorize(self, team, actor, "submit", finance.bound(raw)["division"])
+                    if not durable or actor != raw["_submitter"]:
+                        raise Denied(
+                            "finance_role_denied",
+                            "Use the original fixture submission identity.",
+                            403,
+                        )
                 if prior["digest"] != digest(
                     {"release": original["release_id"], "inputs": original["inputs"]}
                 ):
@@ -464,6 +499,7 @@ class Studio:
                 return original
             release = self.release(team, release_id)
             spec = Workflow.model_validate(release["material"]["spec"])
+            is_finance = finance.protected(spec)
             needs_review = any(n.kind == "review" for n in spec.nodes)
             if needs_review:
                 if not durable:
@@ -497,7 +533,7 @@ class Studio:
                 "receipts": {},
                 "result": None,
                 "reason": None,
-                "created_at": now(),
+                "created_at": self.clock() if is_finance else now(),
                 "finished_at": None,
             }
             if needs_review:
@@ -515,16 +551,12 @@ class Studio:
                 }
                 if needs_review:
                     run["_execution"]["max_attempts"] = 6
-            self._event(run, "submitted")
-            with self.db:
-                for kind, identifier, body in [
-                    ("run", run_id, run),
-                    ("request", key, {"digest": request_hash, "run_id": run_id}),
-                ]:
-                    self.db.execute(
-                        "INSERT INTO documents VALUES(?,?,?,?,?)",
-                        (kind, identifier, team, encoded(body), digest(body)),
-                    )
+            with finance.transaction(self) if is_finance else self.db:
+                if is_finance:
+                    finance.bind_admission(self, team, actor, release, run)
+                self._event(run, "submitted")
+                self._insert("run", run_id, team, run)
+                self._insert("request", key, team, {"digest": request_hash, "run_id": run_id})
             return self.view(team, run_id)
 
     def submit(
@@ -565,7 +597,7 @@ class Studio:
     clock = staticmethod(now)
 
     def _event(self, run: dict[str, Any], code: EventType) -> None:
-        timestamp = now()
+        timestamp = self.clock() if run.get("_finance") else now()
         prior = None
         if code != "submitted" and "_event_feed" not in run:
             prior = self.get("run", run["id"], run["team"])
@@ -777,6 +809,10 @@ class Studio:
                 )
             spec = Workflow.model_validate(release["material"]["spec"])
             node = next(n for n in spec.nodes if n.id == node_id)
+            is_finance = finance.protected(spec)
+            timestamp = self.clock if is_finance else now
+            if is_finance:
+                finance.eligible(self, team, run)
             values, lineage, classes = {}, {}, {}
             for field, binding in node.bindings.items():
                 if binding.source == "input":
@@ -850,7 +886,7 @@ class Studio:
                     "node_id": node_id,
                     "label": node.label,
                     "status": "started",
-                    "time": now(),
+                    "time": timestamp(),
                     "invocation_id": invocation,
                 }
             )
@@ -929,7 +965,7 @@ class Studio:
                 "origin": origin,
                 "payload": payload,
                 "lineage": lineage,
-                "captured_at": now(),
+                "captured_at": timestamp(),
                 "integrity": "verified",
             }
             run["receipts"][node_id] = receipt_id
@@ -939,11 +975,12 @@ class Studio:
                     "node_id": node_id,
                     "label": node.label,
                     "status": "completed",
-                    "time": now(),
+                    "time": timestamp(),
                     "receipt_id": receipt_id,
                     "outcome": outcome,
                 }
             )
+            saved = None
             if node.kind == "publish":
                 if run.get("_review_id"):
                     saved = reviews.record(self, team, run["_review_id"])
@@ -960,7 +997,7 @@ class Studio:
                     "receipt_id": receipt_id,
                     "review": "approved" if run.get("_review_id") else "pending",
                 }
-                run["status"], run["next_node"], run["finished_at"] = "completed", None, now()
+                run["status"], run["next_node"], run["finished_at"] = "completed", None, timestamp()
                 self._event(run, "completed")
             else:
                 run["next_node"] = next(
@@ -968,28 +1005,42 @@ class Studio:
                 )
             if execution:
                 self._boundary("before_commit", run_id, node_id)
-                assert epoch is not None
-                self._assert_invocation(team, run_id, epoch, invocation)
-                if operation:
+            # Review checks, the disposition pointer, and the receipt commit together.
+            with finance.transaction(self) if is_finance else self.db:
+                if execution:
+                    assert epoch is not None
+                    self._assert_invocation(team, run_id, epoch, invocation)
+                if is_finance:
+                    finance.eligible(self, team, run)
+                if operation and execution:
                     self._assert_approved(team, operation)
-                elif node.kind == "publish":
+                if node.kind == "publish" and execution:
                     for pinned in release["material"]["operations"].values():
                         self._assert_approved(team, Operation.model_validate(pinned))
-                    if run.get("_review_id"):
-                        reviews.live(self, team, run, reviews.record(self, team, run["_review_id"]))
-            # Receipt and its visible transition commit together.
-            with self.db:
-                for kind, key, body in [("receipt", receipt_id, receipt), ("run", run_id, run)]:
-                    self.db.execute(
-                        "INSERT INTO documents VALUES(?,?,?,?,?) ON CONFLICT(kind,id,team) DO UPDATE SET body=excluded.body,digest=excluded.digest",
-                        (kind, key, team, encoded(body), digest(body)),
-                    )
+                    if saved is not None:
+                        saved = reviews.record(self, team, run["_review_id"])
+                        reviews.live(self, team, run, saved)
+                if is_finance and node.kind == "publish":
+                    if (
+                        saved is None
+                        or saved["status"] != "approved"
+                        or digest(values) != digest(saved["packet"]["fields"])
+                    ):
+                        raise finance.run_error()
+                    finance.record_disposition(self, team, run, saved)
+                finance.write(self, team, "receipt", receipt_id, receipt)
+                finance.write(self, team, "run", run_id, run)
             if execution:
                 self._boundary("after_commit", run_id, node_id)
             return outcome
 
     @staticmethod
     def invoke(operation: Operation, values: dict[str, Any]) -> dict[str, Any]:
+        if operation.id in finance.OPERATION_IDS:
+            try:
+                return finance.invoke(operation, values)
+            except Denied as error:
+                raise _FixtureRefusal(error.code, error.message, error.status) from None
         response: dict[str, Any] = json.loads(encoded(operation.fixture_response))
         if operation.connection == "synthetic-fixture" and operation.fixture_cases:
             key = comparison_key(values)

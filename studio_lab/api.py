@@ -9,7 +9,7 @@ from typing import Annotated, Any, Literal
 
 from eva_workflow_sdk.bundles import ConnectorPack, WorkflowBundle
 from eva_workflow_sdk.event_models import EVENT_CURSOR_PATTERN, EventPage
-from eva_workflow_sdk.models import Evidence, RunView
+from eva_workflow_sdk.models import Evidence, RunId, RunView
 from eva_workflow_sdk.release_contract import ReleaseContract, ReleaseRecord
 from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
 from fastapi import Depends, FastAPI, Query, Request
@@ -17,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field
 
-from . import __version__, reviews
+from . import __version__, finance, reviews
 from .api_audit import AuditedAPI
 from .api_models import (
     Capabilities,
@@ -35,6 +35,15 @@ from .api_models import (
     runtime_capabilities,
 )
 from .contracts import Denied, Operation, RunRequest, Wire, Workflow, json_schema
+from .finance_models import (
+    CaseId,
+    CaseList,
+    CaseSnapshot,
+    CaseUpdate,
+    Claim,
+    PolicyView,
+    RequestIntent,
+)
 from .runtime import Studio
 from .strict_json import StrictJSONRoute
 from .validation import validate
@@ -160,14 +169,21 @@ def create_app(
                 permission = (
                     "review"
                     if request.url.path.startswith("/api/reviews/")
+                    else "finance_assign"
+                    if request.url.path.startswith("/api/finance/")
+                    and request.url.path.endswith("/assignment")
                     else "submit"
                     if request.url.path in ("/api/runs", "/api/submissions")
+                    or request.url.path.startswith("/api/finance/")
                     else "author"
                 )
                 reviews.authorize(service, record["team"], record["subject"], permission)
         return str(record["team"])
 
     Team = Annotated[str, Depends(principal)]
+
+    def subject(request: Request) -> str:
+        return str(sessions.lookup(request.cookies.get("studio_session"))["subject"])
 
     @app.get("/api/session", response_model=SessionResponse)
     def session(request: Request) -> JSONResponse:
@@ -416,5 +432,27 @@ def create_app(
     )
     def receipt(run_id: str, receipt_id: str, team: Team) -> dict[str, Any]:
         return service.receipt(team, run_id, receipt_id)
+
+    @app.get("/api/finance/cases")
+    def finance_cases(request: Request, team: Team) -> CaseList:
+        return finance.list_cases(service, team, subject(request))
+
+    @app.get("/api/finance/cases/{acr_id}")
+    def finance_case(acr_id: CaseId, request: Request, team: Team) -> CaseSnapshot:
+        return finance.read_case(service, team, subject(request), acr_id)
+
+    @app.put("/api/finance/cases/{acr_id}")
+    def finance_update(
+        acr_id: CaseId, body: CaseUpdate, request: Request, team: Team
+    ) -> CaseSnapshot:
+        return finance.update_case(service, team, subject(request), acr_id, body)
+
+    @app.post("/api/finance/runs/{run_id}/consume")
+    def finance_consume(run_id: RunId, body: RequestIntent, request: Request, team: Team) -> Claim:
+        return finance.consume(service, team, subject(request), run_id, body)
+
+    @app.get("/api/finance/policy")
+    def finance_policy(request: Request, team: Team) -> PolicyView:
+        return finance.policy(service, team, subject(request))
 
     return app

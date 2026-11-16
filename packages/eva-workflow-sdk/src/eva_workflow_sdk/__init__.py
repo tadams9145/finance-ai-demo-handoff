@@ -20,6 +20,7 @@ from .contracts import (
 )
 from .errors import RequestOutcome
 from .event_models import EventPage, RunEvent
+from .finance import FinanceClient
 from .instrumentation import (
     Instrumentation,
     InstrumentationEvent,
@@ -50,8 +51,9 @@ from .transports import LoopbackTransport
 from .validation import validate
 from .workflow_diff import WorkflowChange, WorkflowDiff, compare_workflows, format_workflow_diff
 
-__version__ = "0.8.1"
+__version__ = "0.9.0"
 __all__ = [
+    "FinanceClient",
     "AsyncClient",
     "BoundWorkflow",
     "ReleaseChange",

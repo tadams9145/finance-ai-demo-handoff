@@ -51,10 +51,15 @@ _DYNAMIC = {
     "/api/reviews/{review_id}": "Proposal fields follow the pinned review bindings and are checked against the packet digest.",
     "/api/reviews/{review_id}/decisions": "Proposal fields follow the pinned review bindings. Decisions require the current packet digest and an independent reviewer.",
     "/api/operations/{operation_id}/approve": "Example and fixture values follow the operation's input and output declarations.",
+    "/api/finance/cases/{acr_id}": "Dossiers follow the pinned business release's dossier schema. Material updates use a compare-and-set generation and a durable request key.",
+    "/api/finance/runs/{run_id}/consume": "Handoff fields follow the pinned release result schema. The current flag reports eligibility separately from historical acknowledgement.",
+    "/api/finance/policy": "The policy object describes the pinned synthetic evaluator and unresolved owner decisions.",
 }
 
 
 def _request_examples() -> dict[str, Any]:
+    from .finance_domain import example_dossier
+
     workflow = template().model_dump(mode="json")
     operation = (
         operations()[0]
@@ -90,6 +95,12 @@ def _request_examples() -> dict[str, Any]:
         "/api/validate": workflow,
         "/api/runs": submission,
         "/api/submissions": submission,
+        "/api/finance/cases/{acr_id}": {
+            "dossier": example_dossier(),
+            "expected_generation": 0,
+            "request_key": "example-source-key",
+        },
+        "/api/finance/runs/{run_id}/consume": {"request_key": "example-claim-key"},
     }
 
 

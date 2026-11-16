@@ -48,7 +48,7 @@ const eventIdPattern = /^evt_[a-f0-9]{24}$/;
 const cursorPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const digestPattern = /^[a-f0-9]{64}$/;
 const eventPath =
-  /^\/api\/runs\/run_[a-f0-9]{24}\/events\?limit=(?:[1-9][0-9]?|100)(?:&cursor=[A-Za-z0-9_-]{1,128})?$/;
+  /^\/api\/(?:runs\/run_[a-f0-9]{24}|finance\/cases\/ACR-[0-9]{1,24})\/events\?limit=(?:[1-9][0-9]?|100)(?:&cursor=[A-Za-z0-9_-]{1,128})?$/;
 type Data = Record<string, unknown>;
 
 export function isEventPath(path: string): boolean {

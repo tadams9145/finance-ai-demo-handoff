@@ -578,6 +578,20 @@ export class Client {
       );
     }
   }
+  /** Internal namespace transport used by FinanceClient; no automatic retry. */
+  async financeRequest(
+    method: string,
+    path: string,
+    body?: unknown,
+  ): Promise<unknown> {
+    if (
+      !/^(GET|POST|PUT)$/.test(method) ||
+      !/^\/(policy|cases|runs)(?:[/?]|$)/.test(path) ||
+      path.includes("..")
+    )
+      throw invalidRequest("Invalid Finance request.");
+    return this.call("/finance" + path, method, body);
+  }
   private async call(
     path: string,
     method = "GET",
@@ -1272,3 +1286,5 @@ export class Client {
     );
   }
 }
+
+export { FinanceClient } from "./finance.js";

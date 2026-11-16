@@ -1,4 +1,4 @@
-# EVA workflow developer runtime 0.8.1
+# EVA workflow developer runtime 0.9.0
 
 Optional synthetic runtime for `eva-workflow test` and `eva-workflow dev`.
 The wheel includes Studio and its locally built UI. The lightweight
@@ -50,3 +50,19 @@ and team scope as run inspection. No webhook sender or distributed worker exists
 The optional SDK OpenTelemetry adapter accepts a caller-owned tracer. It does not
 import or configure an exporter/provider, capture payloads or create evidence
 receipts. Callback failures do not repeat or approve execution.
+
+## Synthetic ACR business workspace (0.9)
+
+The optional Finance case API coordinates versioned synthetic dossiers, current
+case generations, independent review eligibility and verified local dispositions.
+It is separate from immutable generated workflow clients. Use a generated client
+for `finance-acr-business-v1` to validate/submit `{generation, dossier}` and inspect
+its run; use `FinanceClient` with the same signed-in client for case updates,
+consumption, assignment and downstream event simulation. Persist each mutation's
+request key and exact body before dispatch; uncertainty requires explicit identical
+replay. Reads never submit or reconcile automatically.
+
+The earlier `finance-acr-review` contract remains supported separately. An expanded
+business workspace is an explicit new workspace, not a breaking adoption into the
+legacy Desk database. Demonstration policy and roles are fictional. No Springboard
+write-back or SAP posting is performed. Final posting remains Springboard-owned.

@@ -18,7 +18,7 @@ from .event_models import EVENT_CURSOR_PATTERN
 
 _MAX_RESPONSE = 8 * 1024 * 1024
 _SESSION_PATHS = {"/api/session", "/api/session/identity"}
-_EVENT_PATH = r"/api/runs/run_[a-f0-9]{24}/events"
+_EVENT_PATH = r"/api/(?:runs/run_[a-f0-9]{24}|finance/cases/ACR-[0-9]{1,24})/events"
 _EVENT_QUERY = rf"limit=(?:[1-9][0-9]?|100)(?:&cursor={EVENT_CURSOR_PATTERN[1:-1]})?"
 
 

@@ -1,5 +1,17 @@
 # Changelog
 
+## 0.9.0 · Synthetic ACR business coordination
+
+- Add Python and TypeScript FinanceClient case coordination APIs, scoped to an
+  existing explicit Studio session, with original request keys and bounded errors.
+- Add runtime-owned case generations, deterministic business operations and exact
+  local disposition claims for the separately versioned ACR business workflow.
+- Preserve existing generated workflow APIs and legacy Finance contracts. Richer
+  business input/output requires a separate explicit workspace, not an implicit
+  breaking adoption.
+- All rules, fixture roles and downstream statuses remain synthetic; no live
+  connectors, enterprise identity, Springboard write-back or SAP posting.
+
 ## 0.8.1 · Finance consumer and validation parity
 
 - Preserve parsed JSON numeric tokens when the TypeScript release-bound client

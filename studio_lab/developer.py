@@ -7,7 +7,7 @@ from tempfile import TemporaryDirectory
 from typing import Any, cast
 from uuid import uuid4
 
-from eva_workflow_sdk import Client, WorkflowBundle
+from eva_workflow_sdk import Client, FinanceClient, WorkflowBundle
 from eva_workflow_sdk.client import Transport
 from eva_workflow_sdk.contracts import comparison_key, digest
 
@@ -37,6 +37,7 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
     from fastapi.testclient import TestClient
 
     from .api import create_app
+    from .finance import WORKFLOW_ID
     from .runtime import Studio
 
     reports = []
@@ -47,8 +48,27 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
                 client = Client(cast(Transport, transport))
                 workflow = bundle.content.workflow
                 release = publish_test_bundle(client, bundle)
+                business = FinanceClient(client) if workflow.id == WORKFLOW_ID else None
+                case_generations: dict[str, int] = {}
                 for case in bundle.content.tests:
                     publish_node = None
+                    if business is not None:
+                        dossier = case.inputs["dossier"]
+                        source_time = str(dossier["source_as_of"])
+
+                        def scenario_clock(value: str = source_time) -> str:
+                            return value
+
+                        service.clock = scenario_clock
+                        acr_id = dossier["acr_id"]
+                        registered = business.update_case(
+                            acr_id,
+                            dossier,
+                            expected_generation=case_generations.get(acr_id, 0),
+                            request_key=uuid4().hex,
+                            reason="Apply the next synthetic bundle scenario.",
+                        )
+                        case_generations[acr_id] = registered["generation"]
                     if any(n.kind == "review" for n in workflow.nodes):
                         run = client.submit_run(release, case.inputs, uuid4().hex)
                         service.work_next()
