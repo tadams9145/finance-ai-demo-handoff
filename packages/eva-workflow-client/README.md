@@ -211,3 +211,8 @@ The earlier `finance-acr-review` contract remains supported separately. An expan
 business workspace is an explicit new workspace, not a breaking adoption into the
 legacy Desk database. Demonstration policy and roles are fictional. No Springboard
 write-back or SAP posting is performed. Final posting remains Springboard-owned.
+
+Finance responses validate nested wire fields and bounds. Consuming a claim also
+performs read-only validation against its immutable release, completed run and exact
+approved review. If acknowledgement or post-write validation fails, keep the write
+unknown and retain its original key; a later read failure does not undo acceptance.

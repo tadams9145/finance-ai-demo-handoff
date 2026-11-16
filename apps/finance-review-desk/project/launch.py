@@ -22,7 +22,7 @@ from eva_workflow_sdk import ReleaseContract, generate_client
 
 HOST = "127.0.0.1"
 FIXTURE_LINE = re.compile(
-    r"Synthetic (author|reviewer|observer) access code \(this process only\): [A-Za-z0-9_-]+"
+    r"Synthetic (author|reviewer|observer|supervisor) access code \(this process only\): [A-Za-z0-9_-]+"
 )
 
 
@@ -186,6 +186,10 @@ def preflight(
     contract = ReleaseContract.load((generated / "release.contract.json").read_bytes())
     if (generated / "workflow.py").read_bytes() != generate_client(contract, "python").encode():
         raise LaunchError("Generated client does not match its immutable release contract.")
+    mode = getattr(args, "workspace_mode", "legacy")
+    expected_workflow = "finance-acr-business-v1" if mode == "business" else "finance-acr-review"
+    if contract.release.workflow_id != expected_workflow:
+        raise LaunchError("Choose the workspace mode matching the generated workflow contract.")
     workspace = args.workspace.resolve()
     verify_workspace(workspace, contract)
     for port in ports:
@@ -230,6 +234,11 @@ def preflight(
                 str(generated),
                 "--port",
                 str(desk_port),
+                *(
+                    ("--workspace-mode", "business")
+                    if getattr(args, "workspace_mode", "legacy") == "business"
+                    else ()
+                ),
                 *adoption,
             ),
             f"Synthetic Finance Desk: {desk_origin} — Ctrl-C to stop",
@@ -328,6 +337,7 @@ def main() -> None:
     parser.add_argument("--studio-port", type=int, default=8843)
     parser.add_argument("--desk-port", type=int, default=8844)
     parser.add_argument("--generated", type=Path)
+    parser.add_argument("--workspace-mode", choices=["legacy", "business"], default="legacy")
     parser.add_argument("--adopt-release", action="store_true")
     parser.add_argument("--acknowledge-behavior-change", action="store_true")
     args = parser.parse_args()

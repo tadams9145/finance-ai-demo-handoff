@@ -1,10 +1,30 @@
 """Explicit synthetic Finance case operations using an existing Studio session."""
 
+from collections.abc import Callable
+from copy import deepcopy
 from typing import Any
 from urllib.parse import urlencode
 
-from .client import Client, _identifier, _record
+from .bound_workflow import BoundWorkflow
+from .client import Client, _identifier, _read_model
+from .contracts import Wire, digest
 from .errors import StudioRequestError
+from .event_models import EVENT_CURSOR_PATTERN
+from .finance_models import (
+    MAX_SEQUENCE,
+    CaseList,
+    CaseSnapshot,
+    Claim,
+    DownstreamPage,
+    DownstreamSnapshot,
+    PolicyView,
+)
+
+_WORKFLOW_ID = "finance-acr-business-v1"
+
+
+def _invalid_response() -> StudioRequestError:
+    return StudioRequestError("Invalid Finance response shape, identity or evidence.")
 
 
 class FinanceClient:
@@ -14,37 +34,47 @@ class FinanceClient:
         self.client = client
 
     def _request(
-        self, method: str, path: str, shape: dict[str, Any], body: Any = None
+        self,
+        method: str,
+        path: str,
+        model: type[Wire],
+        body: dict[str, Any] | None = None,
+        *,
+        expected: dict[str, Any] | None = None,
+        verify: Callable[[dict[str, Any]], None] | None = None,
     ) -> dict[str, Any]:
-        key = body.get("request_key") if isinstance(body, dict) else None
-        if key is not None:
-            _identifier(key, r"[A-Za-z0-9_-]{8,80}")
+        key = _identifier(body["request_key"], r"[A-Za-z0-9_-]{8,80}") if body else None
         try:
-            result = _record(self.client._call(method, "/api/finance" + path, body), shape)
-            for field, prefix in (("acr_id", "/cases/"), ("run_id", "/runs/")):
-                if field in shape and path.startswith(prefix):
-                    expected = path[len(prefix) :].split("/")[0].split("?")[0]
-                    if result[field] != expected:
-                        raise StudioRequestError("Finance response identity did not match.")
-            return result
+            raw = self.client._call(method, "/api/finance" + path, body)
         except StudioRequestError as error:
-            if method != "GET":
-                error.mark_dispatched()
+            if key is not None:
                 error.request_key = key
             raise
 
+        try:
+            result = _read_model(model, raw)
+            value = result.model_dump()
+            if expected is not None and any(value.get(k) != v for k, v in expected.items()):
+                raise _invalid_response()
+            if verify is not None:
+                verify(value)
+            return value
+        except (StudioRequestError, ValueError, TypeError, RecursionError):
+            invalid = _invalid_response()
+            if key is not None:
+                invalid.mark_dispatched()
+                invalid.request_key = key
+            raise invalid from None
+
     def policy(self) -> dict[str, Any]:
-        return self._request("GET", "/policy", {"policy": dict, "digest": str})
+        return self._request("GET", "/policy", PolicyView)
 
     def cases(self) -> dict[str, Any]:
-        return self._request("GET", "/cases", {"cases": list})
+        return self._request("GET", "/cases", CaseList)
 
     def case(self, acr_id: str) -> dict[str, Any]:
         _identifier(acr_id, r"ACR-[0-9]{1,24}")
-        result = self._request("GET", f"/cases/{acr_id}", {"acr_id": str, "generation": int})
-        if result["acr_id"] != acr_id:
-            raise StudioRequestError("Finance case identity did not match.")
-        return result
+        return self._request("GET", f"/cases/{acr_id}", CaseSnapshot, expected={"acr_id": acr_id})
 
     def update_case(
         self,
@@ -56,28 +86,70 @@ class FinanceClient:
         reason: str | None = None,
     ) -> dict[str, Any]:
         _identifier(acr_id, r"ACR-[0-9]{1,24}")
-        if type(expected_generation) is not int or expected_generation < 0:
+        if type(expected_generation) is not int or not 0 <= expected_generation <= MAX_SEQUENCE:
             raise ValueError("Use a nonnegative case generation.")
+        snapshot = deepcopy(dossier)
         body: dict[str, Any] = {
-            "dossier": dossier,
+            "dossier": deepcopy(snapshot),
             "expected_generation": expected_generation,
             "request_key": request_key,
         }
         if reason is not None:
             body["reason"] = reason
-        return self._request("PUT", f"/cases/{acr_id}", {"acr_id": str, "generation": int}, body)
+
+        def verify(value: dict[str, Any]) -> None:
+            if value["generation"] not in (expected_generation, expected_generation + 1) or digest(
+                value["dossier"]
+            ) != digest(snapshot):
+                raise _invalid_response()
+
+        return self._request(
+            "PUT",
+            f"/cases/{acr_id}",
+            CaseSnapshot,
+            body,
+            expected={"acr_id": acr_id},
+            verify=verify,
+        )
+
+    def _verify_claim(self, claim: dict[str, Any]) -> None:
+        contract = self.client.get_release_contract(claim["release_id"])
+        if contract.release.workflow_id != _WORKFLOW_ID:
+            raise _invalid_response()
+        workflow = BoundWorkflow[dict[str, Any], dict[str, Any]](self.client, contract)
+        run = workflow.reopen(claim["run_id"]).inspect()
+        dossier = run.inputs.get("dossier")
+        if (
+            run.status != "completed"
+            or run.result is None
+            or run.result.review != "approved"
+            or run.approval is None
+            or run.approval.review_id != claim["review_id"]
+            or run.approval.packet_digest != claim["packet_digest"]
+            or run.inputs.get("generation") != claim["generation"]
+            or not isinstance(dossier, dict)
+            or dossier.get("acr_id") != claim["acr_id"]
+            or digest(run.result.fields) != claim["result_digest"]
+        ):
+            raise _invalid_response()
+        review = self.client.get_review(claim["review_id"])
+        if (
+            review.status != "approved"
+            or review.decision is None
+            or review.decision.id != claim["decision_id"]
+            or review.packet_digest != claim["packet_digest"]
+        ):
+            raise _invalid_response()
 
     def consume(self, run_id: str, *, request_key: str) -> dict[str, Any]:
         _identifier(run_id, r"run_[a-f0-9]{24}")
         return self._request(
             "POST",
             f"/runs/{run_id}/consume",
-            {
-                "run_id": str,
-                "fields": dict,
-                "current": bool,
-            },
+            Claim,
             {"request_key": request_key},
+            expected={"run_id": run_id},
+            verify=self._verify_claim,
         )
 
     def append_event(
@@ -87,12 +159,11 @@ class FinanceClient:
         return self._request(
             "POST",
             f"/cases/{acr_id}/events",
-            {
-                "revision": int,
-                "sequence": int,
-                "status": str,
-            },
+            DownstreamSnapshot,
             {**event, "request_key": request_key},
+            expected={
+                name: event.get(name) for name in ("revision", "sequence", "status", "source_time")
+            },
         )
 
     def events(self, acr_id: str, *, cursor: str | None = None, limit: int = 40) -> dict[str, Any]:
@@ -101,25 +172,36 @@ class FinanceClient:
             raise ValueError("Use a page limit from 1 to 100.")
         query: dict[str, str | int] = {"limit": limit}
         if cursor is not None:
-            if not isinstance(cursor, str) or len(cursor) > 128:
-                raise ValueError("Use a bounded Finance cursor.")
+            _identifier(cursor, EVENT_CURSOR_PATTERN)
             query["cursor"] = cursor
-        return self._request("GET", f"/cases/{acr_id}/events?{urlencode(query)}", {"events": list})
+
+        def verify(value: dict[str, Any]) -> None:
+            if len(value["events"]) > limit:
+                raise _invalid_response()
+
+        return self._request(
+            "GET", f"/cases/{acr_id}/events?{urlencode(query)}", DownstreamPage, verify=verify
+        )
 
     def assign(
         self, acr_id: str, assignee: str, *, expected_generation: int, request_key: str
     ) -> dict[str, Any]:
         _identifier(acr_id, r"ACR-[0-9]{1,24}")
+
+        def verify(value: dict[str, Any]) -> None:
+            assignment = value["assignment"]
+            if assignment is None or assignment["assignee"] != assignee:
+                raise _invalid_response()
+
         return self._request(
             "POST",
             f"/cases/{acr_id}/assignment",
-            {
-                "acr_id": str,
-                "generation": int,
-            },
+            CaseSnapshot,
             {
                 "assignee": assignee,
                 "expected_generation": expected_generation,
                 "request_key": request_key,
             },
+            expected={"acr_id": acr_id, "generation": expected_generation},
+            verify=verify,
         )

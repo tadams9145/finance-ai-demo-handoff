@@ -6,15 +6,12 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
-from eva_workflow_sdk.release_contract import WireTimestamp
-from pydantic import TypeAdapter
-
 from . import reviews
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .finance_models import (
     MAX_SEQUENCE,
-    AgreementId,
-    CaseId,
+    Assignment,
+    CaseAssignment,
     CaseList,
     CaseSnapshot,
     CaseSummary,
@@ -23,7 +20,7 @@ from .finance_models import (
     Disposition,
     PolicyView,
     RequestIntent,
-    Revision,
+    SourceDossier,
 )
 
 if TYPE_CHECKING:
@@ -34,11 +31,13 @@ DISCLAIMER = (
     "Fictional offline demonstration. This policy, routing and any downstream status are synthetic."
 )
 ROLES = {
-    "author": ("specialist", ("DEMO",)),
-    "reviewer": ("independent_coe", ("DEMO",)),
-    "observer": ("controls_observer", ("DEMO",)),
-    "supervisor": ("supervisor", ("DEMO",)),
+    "author": "specialist",
+    "reviewer": "independent_coe",
+    "observer": "controls_observer",
+    "supervisor": "supervisor",
 }
+DIVISION = "DEMO"
+APPROVAL_LEVEL = "DEMO-ZCAF-1"
 WORKFLOW_ID = "finance-acr-business-v1"
 OPERATION_IDS = frozenset(
     {"finance.acr.business.assess.v1", "finance.acr.business.opa-in-flight.v1"}
@@ -64,8 +63,22 @@ def write(s: "Studio", team: str, kind: str, key: str, body: dict[str, Any]) -> 
     )
 
 
+def provision(s: "Studio", team: str) -> None:
+    for subject in ROLES:
+        if s.get("finance_grant", subject, team, required=False) is None:
+            s.put(
+                "finance_grant",
+                subject,
+                team,
+                {
+                    "divisions": [DIVISION],
+                    "approval_levels": [APPROVAL_LEVEL] if subject == "reviewer" else [],
+                },
+            )
+
+
 def authorize(
-    s: "Studio", team: str, subject: str, permission: str, division: str = "DEMO"
+    s: "Studio", team: str, subject: str, permission: str, division: str = DIVISION
 ) -> None:
     subjects = {
         "read": ROLES.keys(),
@@ -73,7 +86,14 @@ def authorize(
         "review": ("reviewer",),
         "finance_assign": ("supervisor",),
     }[permission]
-    if subject not in subjects or division not in ROLES[subject][1]:
+    grant = s.get("finance_grant", subject, team, required=False)
+    if (
+        subject not in subjects
+        or division != DIVISION
+        or not grant
+        or division not in grant["divisions"]
+        or (permission == "review" and APPROVAL_LEVEL not in grant["approval_levels"])
+    ):
         raise Denied("finance_role_denied", "This fixture role cannot act in this division.", 403)
     reviews.authorize(s, team, subject, "read")
     if permission != "read":
@@ -85,10 +105,11 @@ def policy(s: "Studio", team: str, subject: str) -> PolicyView:
 
     with s.lock:
         authorize(s, team, subject, "read")
-        roles = [
-            {"subject": key, "role": role, "divisions": list(divisions)}
-            for key, (role, divisions) in ROLES.items()
-        ]
+        roles = []
+        for key, role in ROLES.items():
+            grant = s.get("finance_grant", key, team, required=False)
+            if grant is not None:
+                roles.append({"subject": key, "role": role, **grant})
         return PolicyView.model_validate(
             {
                 "policy": domain.demo_policy(),
@@ -181,6 +202,14 @@ def _fresh(dossier: dict[str, Any], now: str) -> None:
         raise _domain_error(error) from None
 
 
+def _is_fresh(dossier: dict[str, Any], now: str) -> bool:
+    try:
+        _fresh(dossier, now)
+    except Denied:
+        return False
+    return True
+
+
 def case(s: "Studio", team: str, acr_id: str) -> dict[str, Any]:
     saved = s.get("finance_case", acr_id, team, required=False)
     if saved is None:
@@ -221,7 +250,9 @@ def bind_admission(
         "generation": generation,
         "revision": dossier["revision"],
         "source_as_of": dossier["source_as_of"],
+        "coverage_complete": dossier["coverage_complete"],
         "dossier_digest": saved["dossier_digest"],
+        "collected_at": saved["updated_at"],
         "admitted_at": s.clock(),
         "pin": pin,
     }
@@ -347,18 +378,25 @@ def _current_disposition(s: "Studio", team: str, saved: dict[str, Any]) -> dict[
     metadata = saved["current_disposition"]
     if metadata is None:
         return None
-    current = _currently_eligible(s, team, metadata)
+    current = disposition_current(s, team, metadata)
     return {**metadata, "current": current}
+
+
+def downstream_view(saved: dict[str, Any], report: dict[str, Any]) -> dict[str, Any]:
+    latest = saved["downstream"]
+    return {
+        **report,
+        "current": bool(
+            latest
+            and report["generation"] == saved["generation"]
+            and report["sequence"] == latest["sequence"]
+        ),
+    }
 
 
 def _summary(s: "Studio", team: str, saved: dict[str, Any]) -> dict[str, Any]:
     dossier = saved["dossier"]
     now = s.clock()
-    try:
-        _fresh(dossier, now)
-        source_fresh = True
-    except Denied:
-        source_fresh = False
     age = datetime.fromisoformat(now) - datetime.fromisoformat(saved["updated_at"])
     return {
         **{
@@ -366,26 +404,31 @@ def _summary(s: "Studio", team: str, saved: dict[str, Any]) -> dict[str, Any]:
             for k in ("acr_id", "revision", "division", "agreement_id", "source_as_of")
         },
         "generation": saved["generation"],
-        "source_fresh": source_fresh,
+        "source_fresh": _is_fresh(dossier, now),
         "updated_at": saved["updated_at"],
         "age_seconds": max(0, int(age.total_seconds())),
         "current_run": _case_run(s, team, saved["current_run_id"]),
         "current_disposition": _current_disposition(s, team, saved),
         "assignment": saved["assignment"],
-        "downstream": saved["downstream"],
+        "downstream": downstream_view(saved, saved["downstream"]) if saved["downstream"] else None,
     }
+
+
+def _history_rows(s: "Studio", team: str, kind: str, acr_id: str) -> list[str]:
+    prefix = acr_id + ":"
+    rows = s.db.execute(
+        "SELECT id FROM documents WHERE kind=? AND team=? "
+        "AND substr(id, 1, ?) = ? ORDER BY rowid DESC LIMIT ?",
+        (kind, team, len(prefix), prefix, HISTORY_LIMIT + 1),
+    ).fetchall()
+    return [key for (key,) in rows]
 
 
 def _snapshot(s: "Studio", team: str, saved: dict[str, Any]) -> CaseSnapshot:
     acr_id = saved["dossier"]["acr_id"]
-    prefix = acr_id + ":"
-    rows = s.db.execute(
-        "SELECT id FROM documents WHERE kind='finance_history' AND team=? "
-        "AND substr(id, 1, ?) = ? ORDER BY rowid DESC LIMIT ?",
-        (team, len(prefix), prefix, HISTORY_LIMIT + 1),
-    ).fetchall()
+    rows = _history_rows(s, team, "finance_history", acr_id)
     history = []
-    for (key,) in rows[:HISTORY_LIMIT]:
+    for key in rows[:HISTORY_LIMIT]:
         entry = s.get("finance_history", key, team)
         run_id = entry.pop("run_id")
         historical_disposition = entry.pop("disposition")
@@ -398,12 +441,18 @@ def _snapshot(s: "Studio", team: str, saved: dict[str, Any]) -> CaseSnapshot:
                 ),
             }
         )
+    assignments = _history_rows(s, team, "finance_assignment", acr_id)
     return CaseSnapshot.model_validate(
         {
             **_summary(s, team, saved),
             "dossier": saved["dossier"],
             "history": history,
             "history_truncated": len(rows) > HISTORY_LIMIT,
+            "assignment_history": [
+                s.get("finance_assignment", assignment, team)
+                for assignment in assignments[:HISTORY_LIMIT]
+            ],
+            "assignment_history_truncated": len(assignments) > HISTORY_LIMIT,
             "policy_disclaimer": DISCLAIMER,
             "sla": "not_configured",
             "risk": "not_configured",
@@ -451,17 +500,33 @@ def normalize_case_update(acr_id: str, body: CaseUpdate) -> None:
     dossier = body.dossier
     try:
         check_payload(domain.dossier_fields(), dossier)
-        TypeAdapter(CaseId).validate_python(dossier["acr_id"], strict=True)
-        TypeAdapter(AgreementId).validate_python(dossier["agreement_id"], strict=True)
-        TypeAdapter(Revision).validate_python(dossier["revision"], strict=True)
-        TypeAdapter(WireTimestamp).validate_python(dossier["source_as_of"], strict=True)
-        datetime.fromisoformat(dossier["source_as_of"])
+        SourceDossier.model_validate(dossier)
         if dossier["acr_id"] != acr_id:
             raise ValueError("Identity mismatch.")
     except (ValueError, TypeError, KeyError, RecursionError):
         raise Denied(
             "finance_invalid_dossier", "Use a bounded dossier matching the case ID."
         ) from None
+
+
+def _replay_snapshot(s: "Studio", team: str, acr_id: str, original: dict[str, Any]) -> CaseSnapshot:
+    current = case(s, team, acr_id)
+    prior = CaseSnapshot.model_validate(
+        {"assignment_history": [], "assignment_history_truncated": False, **original}
+    ).model_dump()
+    prior["source_fresh"] = _is_fresh(prior["dossier"], s.clock())
+    if prior["current_run"] is not None and (
+        prior["generation"] != current["generation"]
+        or prior["current_run"]["run_id"] != current["current_run_id"]
+    ):
+        prior["current_run"] = None
+    if prior["current_disposition"] is not None:
+        prior["current_disposition"]["current"] = disposition_current(
+            s, team, {**prior["current_disposition"], "current": True}
+        )
+    if prior["downstream"] is not None:
+        prior["downstream"] = downstream_view(current, prior["downstream"])
+    return CaseSnapshot.model_validate(prior)
 
 
 def update_case(
@@ -473,7 +538,7 @@ def update_case(
         authorize(s, team, subject, "submit", body.dossier["division"])
         key, fingerprint, prior = intent(s, team, subject, "source", acr_id, body)
         if prior is not None:
-            return CaseSnapshot.model_validate(prior)
+            return _replay_snapshot(s, team, acr_id, prior)
         saved = s.get("finance_case", acr_id, team, required=False)
         actual_generation = saved["generation"] if saved else 0
         if body.expected_generation != actual_generation:
@@ -510,6 +575,30 @@ def update_case(
             s._insert("finance_source", f"{acr_id}:{actual_generation + 1}", team, replacement)
             write(s, team, "finance_case", acr_id, replacement)
             saved = replacement
+        snapshot = _snapshot(s, team, saved)
+        save_intent(s, team, key, fingerprint, snapshot.model_dump())
+        return snapshot
+
+
+def assign(s: "Studio", team: str, subject: str, acr_id: str, body: CaseAssignment) -> CaseSnapshot:
+    with transaction(s):
+        authorize(s, team, subject, "finance_assign")
+        saved = case(s, team, acr_id)
+        division = saved["dossier"]["division"]
+        authorize(s, team, subject, "finance_assign", division)
+        key, fingerprint, prior = intent(s, team, subject, "assignment", acr_id, body)
+        if prior is not None:
+            return _replay_snapshot(s, team, acr_id, prior)
+        if body.expected_generation != saved["generation"]:
+            raise Denied("finance_case_conflict", "Reload the current case generation.", 409)
+        authorize(s, team, body.assignee, "submit", division)
+        if saved["assignment"] is None or saved["assignment"]["assignee"] != body.assignee:
+            assignment = Assignment(
+                assignee=body.assignee, assigned_by=subject, assigned_at=s.clock()
+            ).model_dump()
+            s._insert("finance_assignment", f"{acr_id}:{uuid4().hex}", team, assignment)
+            saved["assignment"] = assignment
+            write(s, team, "finance_case", acr_id, saved)
         snapshot = _snapshot(s, team, saved)
         save_intent(s, team, key, fingerprint, snapshot.model_dump())
         return snapshot
@@ -563,7 +652,7 @@ def _consumable(
     return review
 
 
-def _currently_eligible(s: "Studio", team: str, metadata: dict[str, Any]) -> bool:
+def disposition_current(s: "Studio", team: str, metadata: dict[str, Any]) -> bool:
     try:
         _consumable(s, team, s.get("run", metadata["run_id"], team), metadata)
     except Denied:
@@ -583,7 +672,7 @@ def consume(s: "Studio", team: str, subject: str, run_id: str, body: RequestInte
             run = s.get("run", run_id, team)
             _verified_disposition(s, team, run, disposition)
             return Claim.model_validate(
-                {**prior, "current": _currently_eligible(s, team, disposition)}
+                {**prior, "current": disposition_current(s, team, disposition)}
             )
         run = s.get("run", run_id, team)
         metadata = s.get("finance_disposition", run_id, team, required=False)

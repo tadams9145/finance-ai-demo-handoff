@@ -19,6 +19,7 @@ import type {
   Session,
 } from "./api";
 import { DeskDetails } from "./DeskDetails";
+import { BusinessDesk } from "./BusinessDesk";
 import type { DecisionDraft, DeskAction } from "./DeskDetails";
 import { Identity } from "./Identity";
 import { matches, Queue, views } from "./Queue";
@@ -86,6 +87,8 @@ export function App() {
   const [loadingSession, setLoadingSession] = useState(true);
   const [switching, setSwitching] = useState(false);
   const [signingIn, setSigningIn] = useState(false);
+  const [businessDirty, setBusinessDirty] = useState(false);
+  const [businessBusy, setBusinessBusy] = useState(false);
   const identityPending = useRef(false);
   const identityTrigger = useRef<HTMLButtonElement>(null);
   const sessionRecovery = useRef<Promise<Session> | null>(null);
@@ -94,6 +97,7 @@ export function App() {
     session?.authenticated && session.permissions.includes("read")
       ? JSON.stringify([session.team, session.subject])
       : null;
+  const business = session?.workspace_mode === "business";
 
   const [route, setRoute] = useState<Route>(readRoute);
   const [queries, setQueries] = useState<Record<View, string>>({
@@ -339,7 +343,7 @@ export function App() {
   }, [actor, refreshIfExpired]);
 
   const loadList = useCallback(async () => {
-    if (!actor) return;
+    if (!actor || business) return;
     void loadReleases();
     listRequest.current?.abort();
     const controller = new AbortController();
@@ -374,7 +378,7 @@ export function App() {
       }
     }
     setListLoading(false);
-  }, [actor, loadReleases, refreshIfExpired]);
+  }, [actor, business, loadReleases, refreshIfExpired]);
 
   const commit = useCallback((value: Assessment) => {
     setAssessments((previous) => {
@@ -408,7 +412,7 @@ export function App() {
 
   const loadDetail = useCallback(
     async (id: string, quiet = false) => {
-      if (!actor) return;
+      if (!actor || business) return;
       detailRequest.current?.abort();
       const controller = new AbortController();
       detailRequest.current = controller;
@@ -444,7 +448,7 @@ export function App() {
         if (!controller.signal.aborted) setDetailLoading(false);
       }
     },
-    [actor, commit, refreshIfExpired],
+    [actor, business, commit, refreshIfExpired],
   );
 
   useEffect(() => {
@@ -518,6 +522,7 @@ export function App() {
   const belongsToActor = (key: string) =>
     Boolean(actorKey && key.startsWith("[" + actorKey + ","));
   const hasDraft =
+    businessDirty ||
     Object.entries(decisionDrafts).some(
       ([key, value]) => belongsToActor(key) && value.reason.trim(),
     ) ||
@@ -891,14 +896,17 @@ export function App() {
                 <span>
                   <strong>{session.subject}</strong>
                   <span>
-                    {role(session)} · {session.team}
+                    {business && session.permissions.includes("finance_assign")
+                      ? "Supervisor"
+                      : role(session)}{" "}
+                    · {session.team}
                   </span>
                 </span>
               </div>
               <Button
                 ref={identityTrigger}
                 tone="ghost"
-                disabled={Boolean(busy)}
+                disabled={Boolean(busy) || businessBusy}
                 onClick={() => setSwitching(true)}
               >
                 Switch identity
@@ -941,6 +949,14 @@ export function App() {
               )}
             </div>
           </div>
+        ) : business ? (
+          <BusinessDesk
+            key={actor}
+            session={session}
+            onSessionError={refreshIfExpired}
+            onDirty={setBusinessDirty}
+            onBusy={setBusinessBusy}
+          />
         ) : (
           <>
             <div className="desk-intro">

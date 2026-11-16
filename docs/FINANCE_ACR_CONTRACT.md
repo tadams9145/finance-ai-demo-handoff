@@ -41,6 +41,25 @@ Existing SDK submit/get/review/events methods handle workflow runs. New Python F
 
 A3/A4 follow A2: status simulator uses source sequence plus immutable event IDs; conflict/gaps cannot silently advance. Retain bounded events and require explicit snapshot reconciliation after expiry. Roles are illustrative fixture mappings (author specialist, reviewer independent COE, observer Controls; supervisor separately provisioned fixture) with current permissions and division eligibility. Assignment, age and disposition mix are deterministic; no invented business SLA or risk score. Unconfigured SLA/risk show not configured.
 
+Integrated A3 contract: retain the last100 case events, ordered by consecutive
+sequence. Cursor scope binds team, case and stream namespace with an authenticated
+opaque token; it survives server restart. Expired cursors return410
+finance_cursor_expired. Explicit reconciliation reads the current snapshot before
+restarting at retained events. Duplicate identity with identical body acknowledges
+the original event. Deduplication identities remain durable beyond page retention;
+production retention/deletion policy remains unresolved. Conflicting duplicates, gaps, backward source time and invalid
+transitions reject. Reports carry revision, generation, source_time, received_at
+and current. A prior-generation report cannot represent current posting state,
+including after same-revision material changes. An older report within the active
+generation is historical once a later report is accepted.
+
+Case update/assignment replay retains original generation/dossier/outcome, while
+recomputing source freshness and disposition/downstream current eligibility at
+observation time. SDKs validate bounded nested responses; a malformed successful
+write acknowledgement remains unknown with its original request key. Claims also
+validate against the immutable release, completed run and exact approved packet.
+Read-only validation failures after a write cannot imply that write was rejected.
+
 ## Exclusive ownership
 
 Lead: docs/FINANCE_ACR_*.md (except scope review), packages/, project scripts, build scripts, manifests/versioning, integration, commits.

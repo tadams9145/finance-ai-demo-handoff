@@ -131,6 +131,8 @@ class Store:
         if saved is None:
             raise ValueError("The desk database is missing its active release.")
         current = self._load_retained(db, saved["id"], saved["digest"])
+        if current.release.workflow_id != contract.release.workflow_id:
+            raise ValueError("Use a separate desk database for a different workflow.")
         if tuple(saved) == self.configured_release:
             self._retain(db, contract)
             return
@@ -240,11 +242,15 @@ class Store:
                 ).fetchone(),
             )
 
-    def list(self, team: str) -> list[sqlite3.Row]:
+    def list(self, team: str, *, unacknowledged_subject: str | None = None) -> list[sqlite3.Row]:
         with self.connection() as db:
             return db.execute(
-                "SELECT * FROM assessments WHERE team=? ORDER BY created_at DESC, id LIMIT 200",
-                (team,),
+                """
+                SELECT * FROM assessments
+                WHERE team=? AND (? IS NULL OR subject=? OR run_id IS NOT NULL)
+                ORDER BY created_at DESC, id LIMIT 200
+                """,
+                (team, unacknowledged_subject, unacknowledged_subject),
             ).fetchall()
 
     def prepare(
@@ -390,10 +396,14 @@ class Store:
 
     def save_handoff(self, row: sqlite3.Row, handoff: dict[str, Any]) -> None:
         with self.write() as db:
-            db.execute(
-                "INSERT INTO handoffs VALUES (?,?,?,?) ON CONFLICT(team,run_id) DO NOTHING",
-                (row["id"], row["team"], row["run_id"], encode(handoff)),
-            )
+            self._save_handoff(db, row, handoff)
+
+    @staticmethod
+    def _save_handoff(db: sqlite3.Connection, row: sqlite3.Row, handoff: dict[str, Any]) -> None:
+        db.execute(
+            "INSERT INTO handoffs VALUES (?,?,?,?) ON CONFLICT(team,run_id) DO NOTHING",
+            (row["id"], row["team"], row["run_id"], encode(handoff)),
+        )
 
     def expire_events(self, row: sqlite3.Row) -> None:
         with self.write() as db:

@@ -66,3 +66,33 @@ For a Desk 0.1.0 database, first start Desk 0.2.0 with its **original generated 
 Source is included under `source/` in the delivered project. The backend depends on the packaged public SDK, FastAPI and HTTPX; it imports no Studio runtime internals. The generated module is checked against the immutable contract before loading. Browser assets are bundled from locally available React, Radix and Lucide dependencies. No remote fonts, CDN dependencies or automatic telemetry are used.
 
 In the source repository, lead-owned scripts build new isolated Studio/Desk UI directories, `scripts/build_sdk.py` packages SDK/runtime artifacts, and `scripts/build_finance_desk.py` creates the independent project with source/build/package SHA-256 manifests. Existing artifacts and user databases are preserved.
+
+## Expanded synthetic ACR business workspace (0.3)
+
+Use the separately packaged business project and a new workspace. Its immutable
+workflow is `finance-acr-business-v1`; the earlier `finance-acr-review` and Desk
+history remain separate. Do not adopt the richer contract into a legacy database.
+
+```sh
+python3.12 bootstrap.py --environment .venv --workspace workspace
+.venv/bin/python launch.py --workspace workspace --workspace-mode business --studio-port 8853 --desk-port 8854
+```
+
+Verify those ports are unused first. Keep the launcher in its foreground session;
+Ctrl-C stops its children. No background service is installed. Fixture identity
+codes are printed only in the process console. Do not store them in documents.
+
+In the business Desk, explicitly load/edit a synthetic dossier, register its
+source generation, then request an assessment. Refreshing source time is a source
+change, never an automatic freshness repair. Inspect cited change lines and
+calculated comparisons, switch to an independent eligible fixture reviewer, and
+approve the exact route/return proposal or reject the assessment. Only a completed
+approved eligible result can be claimed as a local disposition. A later material
+source update retires its current eligibility while preserving the historical
+record. Publication of another software release alone does not update source facts.
+
+The bounded pipe-delimited document grammar and all DEMO policy/routing values
+are fictional. The local downstream simulator records external-status examples;
+it never calls Springboard or SAP. Draft write-back remains unresolved; final SAP
+posting remains Springboard-owned. Finance acceptance and human usability require
+separate measured rehearsals.

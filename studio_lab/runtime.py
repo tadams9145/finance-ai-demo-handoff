@@ -94,6 +94,7 @@ class Studio:
                     self.put(
                         "principal", subject, team, {"enabled": True, "permissions": permissions}
                     )
+            finance.provision(self, team)
             for op in operations():
                 if self.get("operation", op.id, team, required=False) is None:
                     self.put(

@@ -17,7 +17,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field
 
-from . import __version__, finance, reviews
+from . import __version__, finance, finance_events, reviews
 from .api_audit import AuditedAPI
 from .api_models import (
     Capabilities,
@@ -36,11 +36,15 @@ from .api_models import (
 )
 from .contracts import Denied, Operation, RunRequest, Wire, Workflow, json_schema
 from .finance_models import (
+    CaseAssignment,
     CaseId,
     CaseList,
     CaseSnapshot,
     CaseUpdate,
     Claim,
+    DownstreamAppend,
+    DownstreamPage,
+    DownstreamSnapshot,
     PolicyView,
     RequestIntent,
 )
@@ -185,6 +189,19 @@ def create_app(
     def subject(request: Request) -> str:
         return str(sessions.lookup(request.cookies.get("studio_session"))["subject"])
 
+    def authorize_run_read(team: str, actor: str, run: dict[str, Any]) -> None:
+        if run.get("_finance"):
+            finance.authorize(service, team, actor, "read", finance.bound(run)["division"])
+
+    def may_read_run(team: str, actor: str, run: dict[str, Any]) -> bool:
+        try:
+            authorize_run_read(team, actor, run)
+        except Denied as error:
+            if error.status != 403:
+                raise
+            return False
+        return True
+
     @app.get("/api/session", response_model=SessionResponse)
     def session(request: Request) -> JSONResponse:
         token = request.cookies.get("studio_session")
@@ -243,29 +260,29 @@ def create_app(
     @app.get("/api/reviews", response_model=list[ReviewRecord], response_model_exclude_unset=True)
     def review_inbox(request: Request, team: Team) -> list[dict[str, Any]]:
         with service.lock:
-            reviews.authorize(
-                service,
-                team,
-                sessions.lookup(request.cookies.get("studio_session"))["subject"],
-                "read",
-            )
-            return [
-                reviews.record(service, team, r["packet"]["id"])
-                for r in service.items("review", team)
-            ]
+            actor = subject(request)
+            reviews.authorize(service, team, actor, "read")
+            visible = []
+            for r in service.items("review", team):
+                packet = r["packet"]
+                if packet["workflow_id"] != finance.WORKFLOW_ID or may_read_run(
+                    team, actor, service.get("run", packet["run_id"], team)
+                ):
+                    visible.append(reviews.record(service, team, packet["id"]))
+            return visible
 
     @app.get(
         "/api/reviews/{review_id}", response_model=ReviewRecord, response_model_exclude_unset=True
     )
     def review_packet(review_id: str, request: Request, team: Team) -> dict[str, Any]:
         with service.lock:
-            reviews.authorize(
-                service,
-                team,
-                sessions.lookup(request.cookies.get("studio_session"))["subject"],
-                "read",
-            )
-            return reviews.record(service, team, review_id)
+            actor = subject(request)
+            reviews.authorize(service, team, actor, "read")
+            review = reviews.record(service, team, review_id)
+            packet = review["packet"]
+            if packet["workflow_id"] == finance.WORKFLOW_ID:
+                authorize_run_read(team, actor, service.get("run", packet["run_id"], team))
+            return review
 
     @app.post(
         "/api/reviews/{review_id}/decisions",
@@ -396,15 +413,23 @@ def create_app(
         )
 
     @app.get("/api/runs", response_model=list[RunSummary])
-    def runs(team: Team) -> list[dict[str, Any]]:
-        return [
-            {k: r[k] for k in ("id", "workflow_name", "version", "status", "created_at", "reason")}
-            for r in service.items("run", team)
-        ]
+    def runs(request: Request, team: Team) -> list[dict[str, Any]]:
+        with service.lock:
+            actor = subject(request)
+            return [
+                {
+                    k: r[k]
+                    for k in ("id", "workflow_name", "version", "status", "created_at", "reason")
+                }
+                for r in service.items("run", team)
+                if may_read_run(team, actor, r)
+            ]
 
     @app.get("/api/runs/{run_id}", response_model=RunView, response_model_exclude_unset=True)
-    def view(run_id: str, team: Team) -> dict[str, Any]:
-        return service.view(team, run_id)
+    def view(run_id: str, request: Request, team: Team) -> dict[str, Any]:
+        with service.lock:
+            authorize_run_read(team, subject(request), service.get("run", run_id, team))
+            return service.view(team, run_id)
 
     @app.get("/api/runs/{run_id}/events")
     def run_events(
@@ -423,6 +448,7 @@ def create_app(
         with service.lock:
             actor = sessions.lookup(request.cookies.get("studio_session"))["subject"]
             reviews.authorize(service, team, actor, "read")
+            authorize_run_read(team, actor, service.get("run", run_id, team))
             return service.events(team, run_id, cursor, limit)
 
     @app.get(
@@ -430,8 +456,10 @@ def create_app(
         response_model=Evidence,
         response_model_exclude_unset=True,
     )
-    def receipt(run_id: str, receipt_id: str, team: Team) -> dict[str, Any]:
-        return service.receipt(team, run_id, receipt_id)
+    def receipt(run_id: str, receipt_id: str, request: Request, team: Team) -> dict[str, Any]:
+        with service.lock:
+            authorize_run_read(team, subject(request), service.get("run", run_id, team))
+            return service.receipt(team, run_id, receipt_id)
 
     @app.get("/api/finance/cases")
     def finance_cases(request: Request, team: Team) -> CaseList:
@@ -454,5 +482,34 @@ def create_app(
     @app.get("/api/finance/policy")
     def finance_policy(request: Request, team: Team) -> PolicyView:
         return finance.policy(service, team, subject(request))
+
+    @app.post("/api/finance/cases/{acr_id}/events")
+    def finance_event_append(
+        acr_id: CaseId, body: DownstreamAppend, request: Request, team: Team
+    ) -> DownstreamSnapshot:
+        return finance_events.append(service, team, subject(request), acr_id, body)
+
+    @app.get("/api/finance/cases/{acr_id}/events")
+    def finance_event_page(
+        acr_id: CaseId,
+        request: Request,
+        team: Team,
+        cursor: Annotated[
+            str | None,
+            Query(
+                max_length=128,
+                description="Use a next_cursor issued for this case.",
+                json_schema_extra={"pattern": EVENT_CURSOR_PATTERN},
+            ),
+        ] = None,
+        limit: Annotated[int, Query(ge=1, le=100)] = 40,
+    ) -> DownstreamPage:
+        return finance_events.page(service, team, subject(request), acr_id, cursor, limit)
+
+    @app.post("/api/finance/cases/{acr_id}/assignment")
+    def finance_assign(
+        acr_id: CaseId, body: CaseAssignment, request: Request, team: Team
+    ) -> CaseSnapshot:
+        return finance.assign(service, team, subject(request), acr_id, body)
 
     return app

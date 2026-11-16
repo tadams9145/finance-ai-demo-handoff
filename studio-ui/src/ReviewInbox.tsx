@@ -13,6 +13,13 @@ import {
   X,
 } from "lucide-react";
 import { WorkflowGlyph } from "./workflow-icons";
+import {
+  AcrBusinessEvidence,
+  AcrCaseState,
+  acrBusinessWorkflow,
+  useAcrCase,
+} from "./AcrBusinessEvidence";
+import { StudioRequestError } from "../../packages/eva-workflow-client/src/errors";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { Badge, badgeVariants } from "@/components/ui/badge";
@@ -102,6 +109,9 @@ export function ReviewInbox({
   const acknowledgedDecision = useRef<string | null>(null);
   const sequence = useRef(0);
   const requests = useRef(new Map<string, string>());
+  const [businessReplays, setBusinessReplays] = useState<
+    Record<string, DecisionRequest>
+  >({});
   const detailReady = !reviewId || detail?.id === reviewId;
   const detailUnavailable = reviewId && detailReady && !detail?.available;
   const active =
@@ -109,6 +119,13 @@ export function ReviewInbox({
       ? items.find((r) => r.packet.id === selected)
       : undefined;
   const pendingCount = items.filter((item) => item.status === "pending").length;
+  const business = active?.packet.workflow_id === acrBusinessWorkflow;
+  const businessCase = useAcrCase(
+    api,
+    business ? active.packet.fields.acr_id : undefined,
+    activeView && fresh && business ? active : null,
+  );
+  const businessReplay = active && businessReplays[active.packet_digest];
 
   const reload = async () => {
     const generation = ++sequence.current;
@@ -184,18 +201,30 @@ export function ReviewInbox({
         ? "This packet has expired. Start a new run with current evidence."
         : !fresh
           ? "Refresh this inbox before deciding."
-          : "";
+          : business && !businessCase.snapshot
+            ? "Refresh the case to verify current eligibility."
+            : business &&
+                businessCase.snapshot?.current_run?.run_id !==
+                  active.packet.run_id
+              ? "This assessment is historical. Open the current assessment to record a decision."
+              : business && !businessCase.snapshot?.source_fresh
+                ? "The case source is stale or incomplete. Review requires a current source dossier."
+                : "";
 
-  const decide = async (decision: "approve" | "reject") => {
+  const decide = async (
+    decision: "approve" | "reject",
+    replay?: DecisionRequest,
+  ) => {
     if (
       !activeView ||
       !active ||
       active.status !== "pending" ||
-      blockedReason ||
+      (!replay && Boolean(blockedReason || businessReplay)) ||
+      (replay && (!canReview || active.packet.submitter === subject)) ||
       busy
     )
       return;
-    if (!reason.trim()) {
+    if (!replay && !reason.trim()) {
       setDraft(selected, reason, true);
       reasonRef.current?.focus();
       return;
@@ -209,18 +238,42 @@ export function ReviewInbox({
     ]);
     const key = requests.current.get(fingerprint) || crypto.randomUUID();
     requests.current.set(fingerprint, key);
-    const body: DecisionRequest = {
+    const body: DecisionRequest = replay ?? {
       packet_digest: active.packet_digest,
       decision,
       reason,
       idempotency_key: key,
     };
     await work("Recording decision", async () => {
-      const result = await api<ReviewRecord>(
-        `/reviews/${active.packet.id}/decisions`,
-        "POST",
-        body,
-      );
+      let result: ReviewRecord;
+      try {
+        result = await api<ReviewRecord>(
+          `/reviews/${active.packet.id}/decisions`,
+          "POST",
+          body,
+        );
+      } catch (error) {
+        if (
+          business &&
+          (!(error instanceof StudioRequestError) ||
+            error.outcome === "unknown")
+        ) {
+          setBusinessReplays((current) => ({
+            ...current,
+            [active.packet_digest]: body,
+          }));
+        } else if (business) {
+          setBusinessReplays((current) =>
+            Object.fromEntries(
+              Object.entries(current).filter(
+                ([digest]) => digest !== active.packet_digest,
+              ),
+            ),
+          );
+          void reload();
+        }
+        throw error;
+      }
       acknowledgedDecision.current = result.decision?.id ?? null;
       setItems((old) =>
         old.map((item) =>
@@ -228,6 +281,14 @@ export function ReviewInbox({
         ),
       );
       requests.current.delete(fingerprint);
+      if (business)
+        setBusinessReplays((current) =>
+          Object.fromEntries(
+            Object.entries(current).filter(
+              ([digest]) => digest !== active.packet_digest,
+            ),
+          ),
+        );
       setDraft(active.packet.id, "");
     });
   };
@@ -336,6 +397,9 @@ export function ReviewInbox({
                   </div>
                 </dl>
               </header>
+              {business && (
+                <AcrCaseState {...businessCase} runId={active.packet.run_id} />
+              )}
               <section
                 className="review-proposal"
                 aria-labelledby="proposal-title"
@@ -343,31 +407,59 @@ export function ReviewInbox({
                 <h4 id="proposal-title">
                   <ClipboardList size={16} aria-hidden="true" /> Exact proposal
                 </h4>
-                <div className="review-proposal-fields">
-                  {Object.entries(active.packet.fields).map(([key, value]) => (
-                    <div className="result-field" key={key}>
-                      <div>
-                        <strong>{key}</strong>
-                        <Badge variant="secondary">
-                          {active.packet.origins[key] === "ai_draft"
-                            ? "AI draft"
-                            : active.packet.origins[key].replaceAll("_", " ")}
-                        </Badge>
-                      </div>
-                      {typeof value === "object" && value !== null ? (
-                        <pre
-                          className="code-block"
-                          tabIndex={0}
-                          aria-label={`${key} proposed value`}
-                        >
-                          {JSON.stringify(value, null, 2)}
-                        </pre>
-                      ) : (
-                        <p>{String(value)}</p>
-                      )}
-                    </div>
-                  ))}
-                </div>
+                {business ? (
+                  <>
+                    <AcrBusinessEvidence fields={active.packet.fields} />
+                    <details className="review-evidence acr-exact-fields">
+                      <summary>Exact field values and origins</summary>
+                      <pre
+                        className="code-block"
+                        tabIndex={0}
+                        aria-label="Exact packet fields and origins"
+                      >
+                        {JSON.stringify(
+                          {
+                            fields: active.packet.fields,
+                            origins: active.packet.origins,
+                          },
+                          null,
+                          2,
+                        )}
+                      </pre>
+                    </details>
+                  </>
+                ) : (
+                  <div className="review-proposal-fields">
+                    {Object.entries(active.packet.fields).map(
+                      ([key, value]) => (
+                        <div className="result-field" key={key}>
+                          <div>
+                            <strong>{key}</strong>
+                            <Badge variant="secondary">
+                              {active.packet.origins[key] === "ai_draft"
+                                ? "AI draft"
+                                : active.packet.origins[key].replaceAll(
+                                    "_",
+                                    " ",
+                                  )}
+                            </Badge>
+                          </div>
+                          {typeof value === "object" && value !== null ? (
+                            <pre
+                              className="code-block"
+                              tabIndex={0}
+                              aria-label={`${key} proposed value`}
+                            >
+                              {JSON.stringify(value, null, 2)}
+                            </pre>
+                          ) : (
+                            <p>{String(value)}</p>
+                          )}
+                        </div>
+                      ),
+                    )}
+                  </div>
+                )}
               </section>
               <div className="review-disclosures" key={active.packet.id}>
                 <details className="review-evidence">
@@ -495,9 +587,15 @@ export function ReviewInbox({
                   )}
                   <div className="review-decision-body">
                     <h4 ref={recordedDecisionRef} tabIndex={-1}>
-                      {active.status === "approved"
-                        ? "Approval recorded"
-                        : "Rejection recorded"}
+                      {business
+                        ? active.status === "approved"
+                          ? active.packet.fields.recommendation === "return"
+                            ? "Return for changes approved"
+                            : "Continue approved"
+                          : "Assessment rejected"
+                        : active.status === "approved"
+                          ? "Approval recorded"
+                          : "Rejection recorded"}
                     </h4>
                     <dl className="review-decision-meta">
                       <div>
@@ -522,7 +620,9 @@ export function ReviewInbox({
                       {active.decision.reason}
                     </p>
                     <p className="section-description">
-                      Check run history for the execution outcome.
+                      {business && active.status === "rejected"
+                        ? "This assessment ended without publishing its proposal."
+                        : "Check run history for the execution outcome."}
                     </p>
                     <dl className="review-decision-reference">
                       <dt>Decision ID</dt>
@@ -570,6 +670,7 @@ export function ReviewInbox({
                     maxLength={500}
                     rows={4}
                     disabled={!!busy}
+                    readOnly={Boolean(businessReplay)}
                     aria-required="true"
                     onChange={(event) => setDraft(selected, event.target.value)}
                     aria-invalid={invalid}
@@ -587,19 +688,47 @@ export function ReviewInbox({
                       ? "Enter a reason before recording a decision."
                       : "Your decision applies to this exact proposal."}
                   </p>
-                  <div className="review-actions">
-                    <Button type="submit" disabled={!!busy || !!blockedReason}>
-                      <CheckCheck size={16} aria-hidden="true" /> Approve packet
-                    </Button>
-                    <Button
-                      type="button"
-                      variant="outline"
-                      disabled={!!busy || !!blockedReason}
-                      onClick={() => void decide("reject")}
-                    >
-                      <X size={16} aria-hidden="true" /> Reject packet
-                    </Button>
-                  </div>
+                  {businessReplay ? (
+                    <div className="review-actions">
+                      <p className="section-description">
+                        The acknowledgement is unknown. Refresh to check the
+                        saved decision or replay the original packet, reason and
+                        key.
+                      </p>
+                      <Button
+                        type="button"
+                        disabled={!!busy || !canReview}
+                        onClick={() =>
+                          void decide(businessReplay.decision, businessReplay)
+                        }
+                      >
+                        Replay original decision
+                      </Button>
+                    </div>
+                  ) : (
+                    <div className="review-actions">
+                      <Button
+                        type="submit"
+                        disabled={!!busy || !!blockedReason}
+                      >
+                        <CheckCheck size={16} aria-hidden="true" />{" "}
+                        {business
+                          ? active.packet.fields.recommendation === "return"
+                            ? "Approve return for changes"
+                            : "Approve continue"
+                          : "Approve packet"}
+                      </Button>
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={!!busy || !!blockedReason}
+                        onClick={() => void decide("reject")}
+                      >
+                        <X size={16} aria-hidden="true" />{" "}
+                        {business ? "Reject assessment" : "Reject packet"}
+                      </Button>
+                    </div>
+                  )}
                 </form>
               ) : (
                 <div className="review-decision" data-status="expired">

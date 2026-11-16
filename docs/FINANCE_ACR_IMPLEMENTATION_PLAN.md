@@ -2,7 +2,8 @@
 
 Date: 16 November 2026
 
-Status: proposed; planning only; implementation not started
+Status: implementation authorized. This document preserves the planned scope;
+see FINANCE_ACR_PROGRESS.md and the final verification handoff for actual qualification.
 
 Baseline inspected: `43db824` — Desk 0.2.0, SDK/runtime 0.8.1
 

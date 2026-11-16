@@ -22,6 +22,9 @@ def main() -> None:
     parser.add_argument("--sdk-artifacts", type=Path, required=True)
     parser.add_argument("--frontend-directory", type=Path, required=True)
     parser.add_argument("--output", type=Path, required=True)
+    parser.add_argument(
+        "--business", action="store_true", help="Build separate expanded ACR workspace"
+    )
     args = parser.parse_args()
     sdk = args.sdk_artifacts.resolve()
     frontend = args.frontend_directory.resolve()
@@ -30,11 +33,15 @@ def main() -> None:
         parser.error("Choose a new output directory; previous artifacts are preserved.")
     if not (frontend / "index.html").is_file() or any(p.is_symlink() for p in frontend.rglob("*")):
         parser.error("Supply a completed isolated frontend build without symlinks.")
+    sdk_version = tomllib.loads((ROOT / "packages/eva-workflow-sdk/pyproject.toml").read_text())[
+        "project"
+    ]["version"]
     wheels = [
-        sdk / f"{name}-0.8.1-py3-none-any.whl" for name in ("eva_workflow_sdk", "eva_workflow_dev")
+        sdk / f"{name}-{sdk_version}-py3-none-any.whl"
+        for name in ("eva_workflow_sdk", "eva_workflow_dev")
     ]
     if not all(p.is_file() for p in wheels):
-        parser.error("Supply SDK and developer runtime 0.8.1 local wheels.")
+        parser.error("Supply matching SDK and developer runtime local wheels.")
     output.mkdir(parents=True)
     project = output / "project"
     project.mkdir()
@@ -45,12 +52,19 @@ def main() -> None:
     if json.loads((app / "frontend/package.json").read_text())["version"] != application_version:
         parser.error("Backend and frontend application versions must match.")
     for path in (app / "project").glob("*"):
-        if path.is_file():
+        if path.is_file() and not (args.business and path.name == "evolve.py"):
             shutil.copyfile(path, project / path.name)
-    shutil.copyfile(app / "README.md", project / "README.md")
-    shutil.copyfile(app / "LAUNCHER.md", project / "LAUNCHER.md")
+    shutil.copyfile(
+        app / ("BUSINESS_PROJECT.md" if args.business else "README.md"), project / "README.md"
+    )
+    if not args.business:
+        shutil.copyfile(app / "LAUNCHER.md", project / "LAUNCHER.md")
     shutil.copytree(ROOT / "docs/finance-rehearsal", project / "rehearsal")
-    for name in ("workflow.v2.bundle.json", "workflow.breaking.bundle.json", "EVOLUTION.md"):
+    for name in (
+        ()
+        if args.business
+        else ("workflow.v2.bundle.json", "workflow.breaking.bundle.json", "EVOLUTION.md")
+    ):
         shutil.copyfile(ROOT / "examples/finance_review" / name, project / name)
     shutil.copytree(frontend, project / "frontend")
     shutil.copytree(
@@ -67,7 +81,7 @@ def main() -> None:
     wheelhouse.mkdir()
     for path in wheels:
         shutil.copyfile(path, wheelhouse / path.name)
-    typescript_archive = sdk / "eva-workflow-client-0.8.1.tgz"
+    typescript_archive = sdk / f"eva-workflow-client-{sdk_version}.tgz"
     if not typescript_archive.is_file():
         parser.error("Supply the matching local TypeScript SDK tarball.")
     shutil.copyfile(typescript_archive, project / typescript_archive.name)
@@ -79,8 +93,8 @@ def main() -> None:
     )
     wheels = sorted(wheelhouse.glob("*.whl"))
     provided = {
-        "eva-workflow-sdk": "0.8.1",
-        "eva-workflow-dev": "0.8.1",
+        "eva-workflow-sdk": sdk_version,
+        "eva-workflow-dev": sdk_version,
         "eva-finance-desk": application_version,
     }
     with tempfile.TemporaryDirectory(prefix="eva-finance-dependencies-") as directory:
@@ -104,6 +118,36 @@ def main() -> None:
     from studio_lab.api import create_app
     from studio_lab.runtime import Studio
 
+    if args.business:
+        from examples.finance_review.business import install as business_install
+        from examples.finance_review.business import make_bundle as business_bundle
+
+        install = business_install
+        make_bundle = business_bundle
+        reference = (ROOT / "examples/finance_review/BUSINESS.md").read_text()
+        marker = "\n## Regenerate and check\n"
+        if marker not in reference:
+            raise ValueError("Review the packaged business reference after its structure changes.")
+        reference = reference.split(marker, 1)[0]
+        reference = reference.replace(
+            "Import and publish [workflow.business.bundle.json](workflow.business.bundle.json) "
+            "in a disposable\nStudio workspace.",
+            "The included [workflow.bundle.json](workflow.bundle.json) defines this project's\n"
+            "published seed release.",
+        ).replace(
+            "`example_dossier(now_iso)` creates a starting dossier using an injected UTC clock.\n"
+            "With no argument it returns the reproducible sample used in the bundle.",
+            "Use Desk's explicit Load synthetic example action for a starting dossier.\n"
+            "That action sets its source watermark once; later reads never refresh source facts.",
+        )
+        (project / "BUSINESS.md").write_text(
+            reference + "\n## Packaged workflow\n\n"
+            "Start this project's already-published release using README.md. The generated/\n"
+            "directory contains its exact immutable release contract and Python/TypeScript\n"
+            "bindings. project-manifest.json records file hashes. Repository-only evaluator\n"
+            "regeneration and test commands are not part of this standalone project.\n"
+        )
+
     seed = project / "seed"
     seed.mkdir()
     service = Studio(seed / "studio.sqlite")
@@ -125,7 +169,9 @@ def main() -> None:
     (generated / "workflow.ts").write_text(generate_client(contract, "typescript"))
     (generated / "release.contract.json").write_text(contract.dumps())
     (project / "workflow.bundle.json").write_text(make_bundle().dumps())
-    (project / "queue.json").write_text(json.dumps(queue_records(), indent=2) + "\n")
+    (project / "queue.json").write_text(
+        json.dumps([] if args.business else queue_records(), indent=2) + "\n"
+    )
     files = {
         str(p.relative_to(project)): hashlib.sha256(p.read_bytes()).hexdigest()
         for p in sorted(project.rglob("*"))
@@ -134,7 +180,8 @@ def main() -> None:
     manifest = {
         "schema_version": 1,
         "application_version": application_version,
-        "sdk_version": "0.8.1",
+        "workspace_mode": "business" if args.business else "legacy",
+        "sdk_version": sdk_version,
         "release_id": contract.release.id,
         "release_digest": contract.release.digest,
         "platform": {"system": platform.system(), "machine": platform.machine(), "python": "3.12"},
@@ -179,6 +226,11 @@ def main() -> None:
         ROOT / "tests/test_finance_host_startup.py",
         ROOT / "tests/test_finance_release_evolution.py",
         ROOT / "tests/test_finance_launcher.py",
+        ROOT / "docs/FINANCE_ACR_CONTRACT.md",
+        ROOT / "docs/FINANCE_ACR_IMPLEMENTATION_PLAN.md",
+        ROOT / "scripts/finance_business_check.py",
+        ROOT / "scripts/finance_business_live_check.py",
+        ROOT / "tests/test_finance_business_consumer.py",
     ):
         sources[str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
     archive_path = output / f"eva-finance-desk-{application_version}-project.tar.gz"

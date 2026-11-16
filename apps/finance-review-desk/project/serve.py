@@ -8,7 +8,7 @@ import sys
 from collections.abc import Callable
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from eva_workflow_sdk import Client, ReleaseContract, generate_client
 from fastapi.staticfiles import StaticFiles
@@ -23,6 +23,7 @@ def load_application(
     origin: str,
     *,
     client_factory: Callable[[], Client] | None = None,
+    workspace_mode: Literal["legacy", "business"] = "legacy",
     adopt_release: bool = False,
     acknowledge_behavior_change: bool = False,
 ) -> Any:
@@ -43,6 +44,7 @@ def load_application(
         release_contract=contract,
         queue_records=json.loads((root / "queue.json").read_text()),
         db_path=database,
+        workspace_mode=workspace_mode,
         adopt_release=adopt_release,
         acknowledge_behavior_change=acknowledge_behavior_change,
     )
@@ -56,6 +58,7 @@ def main() -> None:
     parser.add_argument("--database", required=True, type=Path)
     parser.add_argument("--generated", type=Path)
     parser.add_argument("--port", type=int, default=8844)
+    parser.add_argument("--workspace-mode", choices=["legacy", "business"], default="legacy")
     parser.add_argument("--adopt-release", action="store_true")
     parser.add_argument("--acknowledge-behavior-change", action="store_true")
     args = parser.parse_args()
@@ -119,11 +122,15 @@ def main() -> None:
     with ThreadingHTTPServer(("127.0.0.1", args.port), Handler, bind_and_activate=False) as server:
         # Reserve the port before any durable adoption; an occupied port must not mutate the Desk.
         server.server_bind()
+        mode: dict[str, Any] = (
+            {"workspace_mode": "business"} if args.workspace_mode == "business" else {}
+        )
         app = load_application(
             root,
             args.generated or root / "generated",
             args.database,
             args.studio_origin,
+            **mode,
             adopt_release=args.adopt_release,
             acknowledge_behavior_change=args.acknowledge_behavior_change,
         )

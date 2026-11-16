@@ -77,14 +77,14 @@ def append_event(
     run["_event_feed"] = [*retained, event][-MAX_RETAINED_EVENTS:]
 
 
-def _cursor(key: bytes, team: str, run_id: str, sequence: int) -> str:
+def scoped_cursor(key: bytes, scope: str, team: str, identity: str, sequence: int) -> str:
     position = bytes([_CURSOR_VERSION]) + sequence.to_bytes(8, "big")
-    scope = encoded(["eva.run-events", team, run_id]).encode()
-    tag = hmac.digest(key, position + scope, "sha256")
+    namespace = encoded([scope, team, identity]).encode()
+    tag = hmac.digest(key, position + namespace, "sha256")
     return base64.urlsafe_b64encode(position + tag).decode("ascii").rstrip("=")
 
 
-def _position(key: bytes, team: str, run_id: str, cursor: str) -> int:
+def scoped_position(key: bytes, scope: str, team: str, identity: str, cursor: str) -> int:
     if re.fullmatch(EVENT_CURSOR_PATTERN, cursor):
         try:
             raw = base64.b64decode(cursor + "=", altchars=b"-_", validate=True)
@@ -93,7 +93,7 @@ def _position(key: bytes, team: str, run_id: str, cursor: str) -> int:
         if len(raw) == _CURSOR_BYTES and raw[0] == _CURSOR_VERSION:
             sequence = int.from_bytes(raw[1:9], "big")
             if 1 <= sequence <= 2**53 - 1 and hmac.compare_digest(
-                cursor, _cursor(key, team, run_id, sequence)
+                cursor, scoped_cursor(key, scope, team, identity, sequence)
             ):
                 return sequence
     raise Denied("invalid_cursor", "Use a cursor issued for this run.", 422)
@@ -102,7 +102,8 @@ def _position(key: bytes, team: str, run_id: str, cursor: str) -> int:
 def event_page(
     key: bytes, run: dict[str, Any], team: str, run_id: str, cursor: str | None, limit: int
 ) -> EventPage:
-    position = _position(key, team, run_id, cursor) if cursor is not None else None
+    scope = "eva.run-events"
+    position = scoped_position(key, scope, team, run_id, cursor) if cursor is not None else None
     try:
         if run["id"] != run_id or run["team"] != team:
             raise ValueError("Stored run identity mismatch.")
@@ -132,7 +133,7 @@ def event_page(
                 "release_id": run["release_id"],
                 "release_digest": run["release_digest"],
                 "events": events,
-                "next_cursor": _cursor(key, team, run_id, boundary),
+                "next_cursor": scoped_cursor(key, scope, team, run_id, boundary),
                 "has_more": boundary < last,
             }
         )

@@ -5,6 +5,7 @@ export type Session = {
   permissions: string[];
   csrf: string;
   synthetic: true;
+  workspace_mode?: "legacy" | "business";
 };
 
 export type Inputs = { acr_id: string; revision: number; agreement_id: string };
@@ -75,14 +76,14 @@ export type DecisionIntent = DecisionBody & {
 };
 
 type ReviewStatus = "pending" | "approved" | "rejected" | "expired";
-type Run = {
+type Run<Fields = FinanceFields> = {
   id: string;
   status: RunStatus;
   version: number;
   release_id: string;
   release_digest: string;
   result: {
-    fields: FinanceFields;
+    fields: Fields;
     receipt_id: string;
     review: "pending" | "approved";
   } | null;
@@ -97,11 +98,11 @@ type Run = {
   }>;
 };
 
-export type Review = {
+export type Review<Fields = FinanceFields> = {
   packet: {
     id: string;
     submitter: string;
-    fields: FinanceFields;
+    fields: Fields;
     origins: Record<string, string>;
     receipt_digests: Record<string, string>;
     created_at: string;
@@ -125,10 +126,14 @@ type RunEvent = {
   type: string;
   status: RunStatus;
 };
-export type Assessment = {
+export type Assessment<
+  AssessmentInputs = Inputs,
+  Fields = FinanceFields,
+  Saved = Handoff,
+> = {
   id: string;
   request_key: string;
-  inputs: Inputs;
+  inputs: AssessmentInputs;
   subject: string;
   team: string;
   intent_state: IntentState;
@@ -145,9 +150,9 @@ export type Assessment = {
     packet_digest: string;
     status: ReviewStatus;
   } | null;
-  run: Run | null;
-  review: Review | null;
-  handoff: Handoff | null;
+  run: Run<Fields> | null;
+  review: Review<Fields> | null;
+  handoff: Saved | null;
   error: DeskError | null;
   events: {
     cursor: string | null;
@@ -206,13 +211,20 @@ export class DeskRequestError extends Error {
   }
 }
 
-type Options = { csrf?: string; body?: unknown; signal?: AbortSignal };
+type Options = {
+  csrf?: string;
+  body?: unknown;
+  signal?: AbortSignal;
+  method?: "PUT";
+  onResponseDate?: (date: string | null) => void;
+};
 
 export async function request<T>(
   path: string,
   options: Options = {},
 ): Promise<T> {
-  const method = options.csrf === undefined ? "GET" : "POST";
+  const method =
+    options.method ?? (options.csrf === undefined ? "GET" : "POST");
   const headers = new Headers({ accept: "application/json" });
   if (options.csrf !== undefined) headers.set("x-desk-csrf", options.csrf);
   if (options.body !== undefined)
@@ -249,6 +261,7 @@ export async function request<T>(
           };
     throw new DeskRequestError(response.ok ? 0 : response.status, detail);
   }
+  options.onResponseDate?.(response.headers.get("date"));
   return data as T;
 }
 

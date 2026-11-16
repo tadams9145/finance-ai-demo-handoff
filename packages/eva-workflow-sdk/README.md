@@ -291,7 +291,6 @@ write-back or SAP posting is performed. Final posting remains Springboard-owned.
 ```python
 from eva_workflow_sdk import FinanceClient
 finance = FinanceClient(studio)
-case = finance.case("ACR-5101")
 # Register/update source intent explicitly; never as a side effect of inspection.
 case = finance.update_case("ACR-5101", dossier, expected_generation=0,
                            request_key="source-intent-001")
@@ -299,9 +298,17 @@ run = workflow.submit({"generation": case["generation"], "dossier": case["dossie
                       request_key="assessment-intent-001")
 # After independent approval and completion:
 claim = finance.consume(run.id, request_key="consume-intent-001")
+# Later reads preserve the accepted run and do not submit it again:
+case = finance.case("ACR-5101")
+saved_run = workflow.reopen(run.id).inspect()
 ```
 
 `finance.events(acr_id, cursor=..., limit=40)` reads bounded retained simulation
 events. On `finance_cursor_expired`, inspect the case snapshot and explicitly
 reconcile application state before restarting without a cursor. Neither request
 repeats a source update or assessment. A historical claim may return `current=False`.
+
+Finance responses validate nested wire fields and bounds. Consuming a claim also
+performs read-only validation against its immutable release, completed run and exact
+approved review. If acknowledgement or post-write validation fails, keep the write
+unknown and retain its original key; a later read failure does not undo acceptance.

@@ -52,6 +52,7 @@ _DYNAMIC = {
     "/api/reviews/{review_id}/decisions": "Proposal fields follow the pinned review bindings. Decisions require the current packet digest and an independent reviewer.",
     "/api/operations/{operation_id}/approve": "Example and fixture values follow the operation's input and output declarations.",
     "/api/finance/cases/{acr_id}": "Dossiers follow the pinned business release's dossier schema. Material updates use a compare-and-set generation and a durable request key.",
+    "/api/finance/cases/{acr_id}/assignment": "The returned dossier follows the pinned business release schema. Assignment requires the current case generation and a supervisor.",
     "/api/finance/runs/{run_id}/consume": "Handoff fields follow the pinned release result schema. The current flag reports eligibility separately from historical acknowledgement.",
     "/api/finance/policy": "The policy object describes the pinned synthetic evaluator and unresolved owner decisions.",
 }
@@ -101,6 +102,19 @@ def _request_examples() -> dict[str, Any]:
             "request_key": "example-source-key",
         },
         "/api/finance/runs/{run_id}/consume": {"request_key": "example-claim-key"},
+        "/api/finance/cases/{acr_id}/assignment": {
+            "assignee": "author",
+            "expected_generation": 1,
+            "request_key": "example-assignment-key",
+        },
+        "/api/finance/cases/{acr_id}/events": {
+            "event_id": "demo-event-1",
+            "sequence": 1,
+            "revision": 1,
+            "status": "submitted",
+            "source_time": "2026-11-16T12:00:00Z",
+            "request_key": "example-event-key",
+        },
     }
 
 
@@ -117,8 +131,9 @@ def _audit_operation(
             runtime_capabilities().model_dump(mode="json")
         )
         has_example = True
-    event_feed = path == "/api/runs/{run_id}/events"
-    if event_feed:
+    run_events = path == "/api/runs/{run_id}/events"
+    finance_events = path == "/api/finance/cases/{acr_id}/events" and method == "get"
+    if run_events:
         identity = {
             "run_id": "run_" + "a" * 24,
             "release_id": "rel_" + "b" * 24,
@@ -142,7 +157,7 @@ def _audit_operation(
         }
         has_example = True
     statuses = {403, 413, 500}
-    if event_feed:
+    if run_events or finance_events:
         statuses.add(410)
     if path != "/api/session":
         statuses.add(401)
@@ -164,15 +179,23 @@ def _audit_operation(
             "description": _ERRORS[status],
             "content": {"application/json": {"schema": schema}},
         }
-    if event_feed:
+    if run_events or finance_events:
         responses["410"]["content"]["application/json"]["example"] = {
-            "code": "cursor_expired",
-            "message": "Read the current run, then restart at the retained events.",
+            "code": "cursor_expired" if run_events else "finance_cursor_expired",
+            "message": (
+                "Read the current run, then restart at the retained events."
+                if run_events
+                else "Read the current case snapshot, then restart at retained events."
+            ),
         }
     notes = [_DYNAMIC[path]] if path in _DYNAMIC else []
-    if event_feed:
+    if run_events:
         notes.append(
             "The runtime retains 1000 events per run. Persist next_cursor after processing the full page. On HTTP 410, read the current snapshot and explicitly restart without a cursor."
+        )
+    if finance_events:
+        notes.append(
+            "The simulator retains 100 events per case. A cursor stays bound to the workspace and case. On HTTP 410, read the current case and explicitly restart without the expired cursor."
         )
     if request is not None:
         notes.append(

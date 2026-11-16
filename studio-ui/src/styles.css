@@ -2698,3 +2698,66 @@ summary > .lucide,
 .workflow-input-form .inline-error {
   display: block;
 }
+
+.acr-case-state {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 12px;
+  min-width: 0;
+  margin: 10px 0;
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.acr-evidence,
+.acr-route,
+.acr-evidence-findings,
+.acr-evidence-findings > li {
+  display: grid;
+  gap: 8px;
+  min-width: 0;
+}
+.acr-route,
+.acr-evidence-findings > li {
+  padding: 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-control);
+}
+.acr-route {
+  background: var(--chrome);
+  border-inline-start: 3px solid var(--focus);
+}
+.acr-route h4 {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.acr-route ul {
+  list-style: disc;
+  padding-inline-start: 18px;
+}
+.acr-evidence-facts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(105px, 100%), 1fr));
+  gap: 8px 12px;
+}
+.acr-evidence-facts dt {
+  color: var(--muted);
+  font-size: 0.75rem;
+}
+.acr-evidence-facts dd,
+.acr-evidence code {
+  overflow-wrap: anywhere;
+}
+.acr-evidence-facts dd {
+  font-size: 0.8125rem;
+  font-weight: 600;
+}
+.acr-evidence-findings {
+  padding: 0;
+  list-style: none;
+}
+
+.acr-exact-fields {
+  margin-top: 12px;
+}

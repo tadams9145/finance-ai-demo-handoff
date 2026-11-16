@@ -237,3 +237,50 @@ immutable ID and digest even while the original acknowledgement is unknown.
 Replaying a persisted intent uses its original key and release. Reassessment starts
 a new linked intent. Review, source evidence, execution diagnostics and publication
 receipts retain their existing controls and meaning.
+
+## Finance ACR business workspace
+
+The Desk selects its legacy or business workspace from the current server
+session. The business workspace shows its active release and uses bounded case
+and assessment lists. Search and queue filters stay local. Case and assessment
+links use the business hash route. Refreshes and active-run status checks read
+saved state and retain the selected record, entered text and keyboard focus.
+
+A specialist explicitly saves a structured dossier and then requests an
+assessment for its saved generation. Loading the fictional example explicitly
+sets the source timestamp and document header to the current UTC second. Other
+refreshes and submissions preserve entered source times. Document text, change
+lines and decimal inputs follow the bounded demo contract. Missing prices remain
+blank in the form and render as Missing in evidence. Closing a changed dossier
+requires confirmation. A material update requires a reason and confirmation
+that the old generation loses current eligibility.
+
+The case header shows source freshness, assessment state and the current
+published disposition independently. Historical generations and immutable
+assessment records remain openable. Case and release data that fail to refresh
+are last checked. Current independent review requires a fresh case and exact
+packet. The Desk ages source freshness against the server response time and demo
+policy while a case stays open. When the cutoff is reached, or the server time is
+unavailable, protected actions require a current source check. The reason stays
+scoped to that packet and identity. The UI labels approval of a business return
+and rejection of an assessment separately.
+The case can keep an earlier approved disposition while a newer assessment is
+rejected. Source citations expose the document ID, line and digest, alongside
+server-calculated amounts and demo rule IDs. Saved local dispositions retain
+claim and result identity. Studio packet and run views show the same generation,
+findings and local disposition concepts using existing review and run controls.
+
+Uncertain actions show explicit original-request replay. Refresh reads durable
+intents and decisions. Replay sends the original packet or payload and key.
+Only the server can decide whether a saved acknowledgement is still current.
+Fixture identity changes clear browser-held text and pending-request state.
+
+The downstream panel records synthetic source events with explicit event ID,
+revision, sequence, timestamp and reported status. It shows source time and
+receipt time separately. A status from a superseded generation is historical
+even when both generations share the same source revision. An expired cursor
+offers an explicit read-only snapshot reconciliation that refreshes the case.
+The simulator accepts another report after the reconciled event page and case
+snapshot agree. Case assignment is a supervisor action over the server's demo
+role and division list. Age is displayed as last reported. SLA and risk remain
+unconfigured. All Desk actions use existing buttons, disclosures and dialogs.

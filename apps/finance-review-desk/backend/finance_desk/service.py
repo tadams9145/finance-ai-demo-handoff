@@ -18,8 +18,8 @@ from eva_workflow_sdk.contracts import digest
 from eva_workflow_sdk.models import RunView
 
 from .session import Identity
-from .storage import Store, now
-from .web import DeskError, integrity, studio_error, unavailable
+from .storage import Store, encode, now
+from .web import BUSINESS_SOURCE_ERRORS, DeskError, integrity, studio_error, unavailable
 
 _REASON = {
     "stale_source": "The synthetic source is outside the fixture freshness limit.",
@@ -30,6 +30,8 @@ _REASON = {
     "operation_revoked": "A pinned operation was revoked.",
     "release_unavailable": "The pinned release is unavailable.",
     "review_integrity": "The review evidence did not pass verification.",
+    "finance_case_superseded": "A newer source generation or assessment is current.",
+    "finance_case_unregistered": "Register the source snapshot before submitting an assessment.",
 }
 _FIELDS = {
     "acr_id",
@@ -56,18 +58,21 @@ def _intent_state(error: StudioRequestError, previous: str) -> str:
     return "not_sent" if error.outcome == "not_sent" else "denied"
 
 
-def _run_json(run: RunView) -> dict[str, Any]:
+def _run_json(run: RunView, *, business: bool = False) -> dict[str, Any]:
     payload = run.model_dump(mode="json")
     if run.reason:
         code = run.reason.code
+        reason = (BUSINESS_SOURCE_ERRORS.get(code) if business else None) or _REASON.get(code)
         payload["reason"] = {
-            "code": code if code in _REASON else "studio_blocked",
-            "message": _REASON.get(code, "Studio blocked this run. Inspect the retained evidence."),
+            "code": code if reason else "studio_blocked",
+            "message": reason or "Studio blocked this run. Inspect the retained evidence.",
         }
     return payload
 
 
 class Desk:
+    business_mode = False
+
     def __init__(self, store: Store, bind_workflow: Binder, workflow_id: str):
         self.store = store
         self.bind_workflow = bind_workflow
@@ -80,7 +85,10 @@ class Desk:
             raise integrity() from None
 
     def summaries(self, client: Client, principal: Identity) -> list[dict[str, Any]]:
-        rows = self.store.list(principal.team)
+        rows = self.store.list(
+            principal.team,
+            unacknowledged_subject=principal.subject if self.business_mode else None,
+        )
         summaries = [self.store.view(row) for row in rows]
         runs = {item["run_id"]: item for item in summaries if item["run_id"]}
         if runs and "review" in principal.permissions:
@@ -106,7 +114,9 @@ class Desk:
 
     def get(self, principal: Identity, assessment_id: str) -> sqlite3.Row:
         row = self.store.get(principal.team, assessment_id)
-        if row is None:
+        if row is None or (
+            self.business_mode and row["run_id"] is None and row["subject"] != principal.subject
+        ):
             raise unavailable()
         return row
 
@@ -134,7 +144,7 @@ class Desk:
         )
         if (
             row["subject"] != principal.subject
-            or json.loads(row["inputs"]) != inputs
+            or row["inputs"] != encode(inputs)
             or row["supersedes"] != supersedes
         ):
             raise DeskError(409, "idempotency_conflict", "This key belongs to a different intent.")
@@ -172,7 +182,7 @@ class Desk:
         run = handle.inspect()
         if (
             (run.release_id, run.release_digest) != (row["release_id"], row["release_digest"])
-            or run.inputs != json.loads(row["inputs"])
+            or encode(run.inputs) != row["inputs"]
             or run.id != row["run_id"]
         ):
             raise integrity()
@@ -198,7 +208,7 @@ class Desk:
             return self.store.view(row, subject=principal.subject)
         _, run, review = self.inspect(client, row)
         result = self.store.view(row, subject=principal.subject)
-        result["run"] = _run_json(run)
+        result["run"] = _run_json(run, business=self.business_mode)
         result["review"] = review.model_dump(mode="json") if review else None
         return result
 
@@ -231,7 +241,7 @@ class Desk:
             raise DeskError(
                 409, "idempotency_conflict", "This key belongs to a different decision."
             )
-        if saved["intent_state"] == "accepted":
+        if saved["intent_state"] == "accepted" and not self.business_mode:
             return self.view(client, principal, row)
         try:
             acknowledged = client.decide_review(review_id, request)
@@ -307,7 +317,7 @@ class Desk:
     def evidence(self, client: Client, row: sqlite3.Row) -> dict[str, Any]:
         handle, run, review = self.inspect(client, row)
         trace = handle.trace(max_depth=8, max_receipts=16)
-        payload = _run_json(run)
+        payload = _run_json(run, business=self.business_mode)
         return {
             "run_id": run.id,
             "trace": {

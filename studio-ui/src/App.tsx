@@ -108,6 +108,11 @@ import { parseWireJson } from "../../packages/eva-workflow-client/src/canonical.
 import { ApiReference } from "./ApiReference";
 import { IntegrationWorkbench } from "./IntegrationWorkbench";
 import { ReviewInbox } from "./ReviewInbox";
+import {
+  AcrBusinessEvidence,
+  AcrCaseState,
+  useAcrCase,
+} from "./AcrBusinessEvidence";
 import { SdkExamples } from "./SdkExamples";
 import {
   WorkspaceFrame,
@@ -2606,6 +2611,7 @@ function StudioApp() {
                   {run ? (
                     <RunInspector
                       run={run}
+                      api={api}
                       refresh={() =>
                         void work("Refreshing run", async () => {
                           setRun(await api<Run>(`/runs/${run.id}`));
@@ -2715,6 +2721,7 @@ function StudioApp() {
                 run && (
                   <RunInspector
                     run={run}
+                    api={api}
                     selectedStep={routedStep}
                     stepUnavailable={!!routeStepId && !routedStep}
                     receiptUnavailable={
@@ -3214,6 +3221,7 @@ function StudioApp() {
 
 function RunInspector({
   run,
+  api,
   refresh,
   receipt,
   inspect,
@@ -3225,6 +3233,7 @@ function RunInspector({
   onReviewOpen,
 }: {
   run: Run;
+  api: <T>(path: string) => Promise<T>;
   selectedStep?: Run["steps"][number];
   stepUnavailable?: boolean;
   receiptUnavailable?: boolean;
@@ -3235,6 +3244,17 @@ function RunInspector({
   inspect: (id: string) => void;
   busy: string;
 }) {
+  const dossier = run.inputs.dossier;
+  const business =
+    run.workflow_name === "ACR Business Assessment" &&
+    dossier &&
+    typeof dossier === "object" &&
+    !Array.isArray(dossier);
+  const acrCase = useAcrCase(
+    api,
+    business ? dossier.acr_id : undefined,
+    business ? run : null,
+  );
   const completed = run.steps.filter((s) => s.status === "completed");
   const active = ["queued", "running", "recovering"].includes(run.status);
   const reviewStatus = run.approval?.status;
@@ -3322,6 +3342,17 @@ function RunInspector({
           <span>Version {run.version}</span>
         </span>
       </div>
+      {business && (
+        <AcrCaseState
+          {...acrCase}
+          runId={run.id}
+          generation={
+            typeof run.inputs.generation === "number"
+              ? run.inputs.generation
+              : undefined
+          }
+        />
+      )}
       {run.reason && (
         <div className="blocked-reason">
           <ShieldCheck size={19} aria-hidden="true" />
@@ -3420,33 +3451,37 @@ function RunInspector({
           </div>
           {run.result ? (
             <>
-              {Object.entries(run.result.fields).map(([key, value]) => (
-                <div className="result-field" key={key}>
-                  <div>
-                    <span>{key}</span>
-                    <Badge variant="secondary">
-                      {run.result!.origins[key] === "ai_draft"
-                        ? "AI draft"
-                        : run.result!.origins[key] === "caller"
-                          ? "Run input"
-                          : run.result!.origins[key] === "derived"
-                            ? "Derived"
-                            : "Synthetic source"}
-                    </Badge>
+              {business ? (
+                <AcrBusinessEvidence fields={run.result.fields} published />
+              ) : (
+                Object.entries(run.result.fields).map(([key, value]) => (
+                  <div className="result-field" key={key}>
+                    <div>
+                      <span>{key}</span>
+                      <Badge variant="secondary">
+                        {run.result!.origins[key] === "ai_draft"
+                          ? "AI draft"
+                          : run.result!.origins[key] === "caller"
+                            ? "Run input"
+                            : run.result!.origins[key] === "derived"
+                              ? "Derived"
+                              : "Synthetic source"}
+                      </Badge>
+                    </div>
+                    {value !== null && typeof value === "object" ? (
+                      <pre
+                        className="code-block"
+                        tabIndex={0}
+                        aria-label={`Result field ${key} JSON`}
+                      >
+                        {pretty(value)}
+                      </pre>
+                    ) : (
+                      <p>{String(value)}</p>
+                    )}
                   </div>
-                  {value !== null && typeof value === "object" ? (
-                    <pre
-                      className="code-block"
-                      tabIndex={0}
-                      aria-label={`Result field ${key} JSON`}
-                    >
-                      {pretty(value)}
-                    </pre>
-                  ) : (
-                    <p>{String(value)}</p>
-                  )}
-                </div>
-              ))}
+                ))
+              )}
               <p className="result-footnote">
                 <ShieldCheck size={14} aria-hidden="true" />{" "}
                 {run.result.review === "approved"

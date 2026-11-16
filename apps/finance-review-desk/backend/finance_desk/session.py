@@ -17,7 +17,7 @@ COOKIE = "finance_desk_session"
 SESSION_AGE = 3600
 _IDENTIFIER = re.compile(r"[a-z][a-z0-9_.-]{0,63}")
 _TOKEN = re.compile(r"[A-Za-z0-9_-]{1,256}")
-_PERMISSIONS = {"read", "author", "submit", "review"}
+_PERMISSIONS = {"read", "author", "submit", "review", "finance_assign"}
 
 
 @dataclass(frozen=True)

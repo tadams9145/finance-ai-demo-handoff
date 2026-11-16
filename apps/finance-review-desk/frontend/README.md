@@ -22,3 +22,20 @@ check_dir=$(mktemp -d)
 ./node_modules/.bin/esbuild src/*.test.ts* --bundle --platform=node --format=cjs --jsx=automatic --outdir="$check_dir" --out-extension:.js=.cjs
 node --test "$check_dir"/*.test.cjs
 ```
+
+## Business workspace
+
+The host selects `finance-acr-business-v1` explicitly. Sign in as the specialist,
+choose **New dossier**, then **Load synthetic example** to populate the bounded
+fictional source and its current UTC timestamp. Save it and explicitly request
+assessment. Change lines and their source document text can also be entered and
+checked independently. Use **Update source dossier** for a changed generation.
+
+Open the assessment as the independent reviewer to see the rule findings,
+calculations, source citations and exact proposal. Record a reason when approving
+its continue or return recommendation, or when rejecting the assessment. An
+approved disposition can be saved locally by the specialist. Use case history to
+inspect superseded generations and **Unconfirmed requests** to replay original
+writes. The downstream panel shows synthetic events and read-only reconciliation.
+Use a supervisor fixture to assign cases from the demo role list. The workspace
+leaves SLA and risk unconfigured.
