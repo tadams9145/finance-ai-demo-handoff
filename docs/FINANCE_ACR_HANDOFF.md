@@ -1,5 +1,11 @@
 # Offline ACR business workflow handoff
 
+**Post-demo update:** Desk 0.3.1 and its current isolated preview, regression results
+and qualification limits are documented in [FINANCE_ACR_QUALIFICATION.md](FINANCE_ACR_QUALIFICATION.md).
+The JSX audit stall and confirmed Desk follow-up defects are resolved. A5 browser,
+human usability and Finance-owner acceptance remain open. The original 0.3.0
+delivery and evidence below are preserved as history.
+
 16 November 2026. The bounded synthetic A0–A4 implementation is delivered with
 passing automated/package/HTTP checks. A5 is only partially qualified: browser,
 accessibility, human usability and Finance-owner acceptance remain open.

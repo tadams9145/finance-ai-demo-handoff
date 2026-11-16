@@ -1,16 +1,21 @@
-import { useEffect, useRef, useState } from "react";
+import { useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { Archive, FileText, RefreshCw, ShieldCheck } from "lucide-react";
-import { DeskRequestError, request } from "./api";
 import type { Decision, Evidence, Session } from "./api";
-import { businessAssessmentPath, unresolved } from "./business-api";
+import {
+  businessAssessmentPath,
+  reviewGrant,
+  unresolved,
+} from "./business-api";
 import type {
   BusinessAssessment as Assessment,
+  BusinessPolicy,
   CaseSnapshot,
   Dossier,
   Proposal,
   SourceFreshness,
 } from "./business-api";
+import { useDeskRead } from "./desk-read";
 import { recommendation, utc, words } from "./presentation";
 import {
   Badge,
@@ -20,6 +25,7 @@ import {
   Loading,
   Notice,
   SectionTitle,
+  Timeline,
 } from "./ui";
 
 export function Facts({
@@ -203,44 +209,33 @@ function RunEvidence({
   assessmentId: string;
   onError: (error: unknown) => void;
 }) {
-  const [evidence, setEvidence] = useState<Evidence | null>(null);
-  const [loading, setLoading] = useState(false);
-  const [failure, setFailure] = useState("");
-  const pending = useRef<AbortController | null>(null);
-  useEffect(() => () => pending.current?.abort(), [assessmentId]);
-  async function load() {
-    if (pending.current) return;
-    const controller = new AbortController();
-    pending.current = controller;
-    setLoading(true);
-    setFailure("");
-    try {
-      const next = await request<Evidence>(
-        businessAssessmentPath(assessmentId) + "/evidence",
-        { signal: controller.signal },
-      );
-      if (!controller.signal.aborted) setEvidence(next);
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        onError(error);
-        setFailure(
-          error instanceof DeskRequestError
-            ? error.message
-            : "The Desk could not load run evidence.",
-        );
-      }
-    } finally {
-      pending.current = null;
-      if (!controller.signal.aborted) setLoading(false);
-    }
-  }
+  const {
+    value: evidence,
+    loading,
+    error,
+    reload,
+  } = useDeskRead<Evidence>(
+    businessAssessmentPath(assessmentId) + "/evidence",
+    onError,
+    false,
+  );
   return (
     <Disclosure title="Run receipts and diagnostics">
-      <Button disabled={loading} pending={loading} onClick={() => void load()}>
+      <Button
+        disabled={loading}
+        pending={loading}
+        onClick={() => void reload()}
+      >
         <FileText aria-hidden="true" />{" "}
         {evidence ? "Refresh run evidence" : "Load run evidence"}
       </Button>
-      {failure && <Notice tone="danger">{failure}</Notice>}
+      {error && (
+        <Notice tone={evidence ? "warning" : "danger"}>
+          {error}
+          {evidence &&
+            " Showing receipts and diagnostics from the last successful read."}
+        </Notice>
+      )}
       {evidence?.trace?.receipts.map((receipt) => (
         <Disclosure
           title={`${receipt.operation_id} · ${receipt.integrity}`}
@@ -266,6 +261,7 @@ export function BusinessAssessmentPanel({
   assessment,
   snapshot,
   session,
+  policy,
   reason,
   onReason,
   onDecide,
@@ -284,6 +280,7 @@ export function BusinessAssessmentPanel({
   assessment: Assessment;
   snapshot: CaseSnapshot;
   session: Session;
+  policy: BusinessPolicy | null;
   reason: string;
   onReason: (reason: string) => void;
   onDecide: (decision: Decision) => void;
@@ -322,14 +319,15 @@ export function BusinessAssessmentPanel({
         intent.packet_digest === review?.packet_digest &&
         unresolved(intent.intent_state),
     );
+  const grantBlock = reviewGrant(policy, session, inputs.dossier);
   const reviewBlock = superseded
     ? "This generation was superseded. Its packet remains available in case history."
     : olderRun
       ? "A newer assessment governs review for this case. This packet is historical."
-      : !session.permissions.includes("review")
-        ? "An independent COE reviewer with current eligibility can record a decision."
-        : review?.packet.submitter === session.subject
-          ? "An independent COE reviewer must decide this packet."
+      : review?.packet.submitter === session.subject
+        ? "An independent COE reviewer must decide this packet."
+        : grantBlock
+          ? grantBlock
           : !fresh || sourceStatus === "refresh_required"
             ? "Refresh the case and assessment before recording a decision."
             : sourceStatus === "stale"
@@ -504,10 +502,11 @@ export function BusinessAssessmentPanel({
               <br />
               <Button
                 onClick={() => onReplayDecision(reviewReplay)}
-                disabled={busy || !session.permissions.includes("review")}
+                disabled={busy || Boolean(grantBlock)}
               >
                 Replay original decision
               </Button>
+              {grantBlock && grantBlock !== reviewBlock && <p>{grantBlock}</p>}
             </Notice>
           ) : (
             <div className="actions review-actions">
@@ -592,7 +591,7 @@ export function BusinessAssessmentPanel({
               ["Release digest", <code>{run.release_digest}</code>],
             ]}
           />
-          <ol className="timeline">
+          <Timeline label="Assessment execution steps">
             {run.steps.map((step) => (
               <li key={step.sequence}>
                 <strong>{step.label}</strong>
@@ -601,7 +600,7 @@ export function BusinessAssessmentPanel({
                 </span>
               </li>
             ))}
-          </ol>
+          </Timeline>
         </Disclosure>
       )}
       {assessment.run_id && (

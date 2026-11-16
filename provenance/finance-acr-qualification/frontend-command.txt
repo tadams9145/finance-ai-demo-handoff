@@ -1,0 +1,2 @@
+Offline frontend checks passed. Evidence: /Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab/provenance/finance-acr-qualification/frontend-r1
+Browser, keyboard, viewport and axe qualification remain separate.

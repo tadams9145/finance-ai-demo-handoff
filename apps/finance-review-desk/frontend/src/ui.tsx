@@ -89,6 +89,20 @@ export function Loading({ children }: { children: ReactNode }) {
   );
 }
 
+export function Timeline({
+  children,
+  label,
+}: {
+  children: ReactNode;
+  label: string;
+}) {
+  return (
+    <ol className="timeline" tabIndex={0} aria-label={label}>
+      {children}
+    </ol>
+  );
+}
+
 export function SectionTitle({
   icon,
   title,

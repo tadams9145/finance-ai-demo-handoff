@@ -275,6 +275,21 @@ intents and decisions. Replay sends the original packet or payload and key.
 Only the server can decide whether a saved acknowledgement is still current.
 Fixture identity changes clear browser-held text and pending-request state.
 
+Desk 0.3.1 freezes dossier editing while its save is pending, preserving the exact
+submitted values for failure and original-request recovery. Closing an unchanged
+editor returns focus to its initiating control or the case heading. Scrollable
+timelines have named keyboard focus targets. Actual focus behavior remains a
+browser verification criterion.
+
+Read responses belong to the currently bound case or assessment. Navigation during
+a mutation retains the user's latest selection; an older acknowledgement may
+refresh the current view but cannot restore a previous selection or cancel a new
+selection's read through a stale URL. Receipts and diagnostics clear on explicit
+access denial, and last-checked evidence is labelled after transient read failure.
+Review controls also require a successfully refreshed policy grant for the current
+subject, division and configured approval level, including review of a business
+return and replay. The server remains the decision authority.
+
 The downstream panel records synthetic source events with explicit event ID,
 revision, sequence, timestamp and reported status. It shows source time and
 receipt time separately. A status from a superseded generation is historical
@@ -284,3 +299,9 @@ The simulator accepts another report after the reconciled event page and case
 snapshot agree. Case assignment is a supervisor action over the server's demo
 role and division list. Age is displayed as last reported. SLA and risk remain
 unconfigured. All Desk actions use existing buttons, disclosures and dialogs.
+
+Starting a simulator event draft pins its displayed default sequence, source
+revision and case generation. A later snapshot change preserves the draft and
+requires explicit use of the current case context before a new dispatch. Typed
+sequence/revision values are never silently replaced. Confirmation rechecks the
+loaded context; exact original-request recovery keeps its original payload.

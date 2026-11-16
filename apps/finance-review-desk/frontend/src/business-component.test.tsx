@@ -4,20 +4,31 @@ import { renderToStaticMarkup } from "react-dom/server";
 import type { Session } from "./api";
 import type {
   BusinessAssessment,
+  BusinessPolicy,
   CaseSnapshot,
   Proposal,
   SourceFreshness,
 } from "./business-api";
-import { sourceDeadline, sourceFreshness } from "./business-api";
+import {
+  simulatorContext,
+  sourceDeadline,
+  sourceFreshness,
+} from "./business-api";
 import {
   BusinessAssessmentPanel,
   BusinessProposal,
 } from "./BusinessAssessment";
 import { queueMetrics } from "./BusinessDesk";
-import { exampleDossier, validateDossier } from "./BusinessDossier";
+import {
+  BusinessDossier,
+  exampleDossier,
+  validateDossier,
+} from "./BusinessDossier";
 import {
   BusinessOperations,
   eventReconciliationRequired,
+  simulatorDraftValues,
+  updateSimulatorDraft,
 } from "./BusinessOperations";
 
 const now = new Date("2026-11-16T12:05:00Z");
@@ -147,6 +158,24 @@ const reviewer: Session = {
   synthetic: true,
   workspace_mode: "business",
 };
+const policy: BusinessPolicy = {
+  policy: {
+    id: dossier.policy_id,
+    approval_level: "review-level-from-policy",
+    freshness_max_age_seconds: 1800,
+  },
+  digest: proposal.policy_digest,
+  disclaimer: "Fictional example.",
+  unresolved_decisions: [],
+  roles: [
+    {
+      subject: "reviewer",
+      role: "independent_coe",
+      divisions: [dossier.division],
+      approval_levels: ["review-level-from-policy"],
+    },
+  ],
+};
 const noop = () => {};
 
 function review(
@@ -155,12 +184,14 @@ function review(
   assessment = item,
   fresh = true,
   sourceStatus: SourceFreshness = current.source_fresh ? "fresh" : "stale",
+  currentPolicy: BusinessPolicy | null = policy,
 ) {
   return renderToStaticMarkup(
     <BusinessAssessmentPanel
       assessment={assessment}
       snapshot={current}
       session={reviewerSession}
+      policy={currentPolicy}
       reason="Review reason retained"
       onReason={noop}
       onDecide={noop}
@@ -214,6 +245,50 @@ test("the explicit demo example has a matching source timestamp and preserves ze
   assert.match(markup, /<dt>PC1<\/dt><dd>Missing<\/dd>/);
 });
 
+test("the dossier form renders all editable controls inert during a pending save", () => {
+  const initial = {
+    ...dossier,
+    documents: [
+      ...dossier.documents,
+      { id: "DOC-2", text: "Second source document" },
+    ],
+    changes: [
+      ...dossier.changes,
+      { ...dossier.changes[0], id: "LINE-2", document_id: "DOC-2" },
+    ],
+  };
+  const editor = (saving: boolean) =>
+    renderToStaticMarkup(
+      <BusinessDossier
+        initial={initial}
+        generation={1}
+        locked={saving}
+        saving={saving}
+        onSave={noop}
+        onClose={noop}
+        onDirty={noop}
+      />,
+    );
+  const markup = editor(true);
+  const fieldsets: boolean[] = [];
+  for (const tag of markup.match(
+    /<\/?fieldset\b[^>]*>|<(?:input|textarea|button)\b[^>]*>/g,
+  ) ?? []) {
+    const disabled = tag.includes('disabled=""');
+    if (tag.startsWith("<fieldset")) fieldsets.push(disabled);
+    else if (tag === "</fieldset>") fieldsets.pop();
+    else assert.ok(disabled || fieldsets.includes(true), tag);
+  }
+  assert.match(markup, /Remove document 2/);
+  assert.match(markup, /Remove change line 2/);
+  assert.match(markup, /aria-busy="true"/);
+  assert.doesNotMatch(editor(false), /disabled=""/);
+  for (const result of [markup, editor(false)]) {
+    assert.match(result, /Second source document/);
+    assert.match(result, /value="120.00"/);
+  }
+});
+
 test("business review displays proposal, rule evidence and matched source without conflating return and rejection", () => {
   const markup = review();
   assert.match(markup, /Approve return for changes/);
@@ -223,6 +298,77 @@ test("business review displays proposal, rule evidence and matched source withou
   assert.match(markup, /document-content-digest/);
   assert.match(markup, /demo-price-reference-v1/);
   assert.match(markup, /Revise the requested price/);
+});
+
+test("review and replay require the fixture grant for the active policy level even on a return", () => {
+  assert.equal(proposal.route.approval_level, null);
+  assert.doesNotMatch(review(), /disabled=""/);
+  const revoked = {
+    ...policy,
+    roles: [{ ...policy.roles[0], approval_levels: ["another-level"] }],
+  };
+  const wrongDivision = {
+    ...policy,
+    roles: [{ ...policy.roles[0], divisions: ["OTHER"] }],
+  };
+  for (const grant of [revoked, wrongDivision, null]) {
+    const markup = review(snapshot, reviewer, item, true, "fresh", grant);
+    assert.match(markup, /readOnly=""[^>]*>Review reason retained/);
+    assert.equal((markup.match(/disabled=""/g) ?? []).length, 2);
+    assert.match(
+      markup,
+      grant ? /lacks review eligibility/ : /verify the current review grant/,
+    );
+  }
+  const replay = {
+    ...item,
+    decision_intents: [
+      {
+        subject: reviewer.subject!,
+        intent_state: "unknown" as const,
+        request_key: "original-key",
+        packet_digest: item.review!.packet_digest,
+        decision: "approve" as const,
+        reason: "Original reason",
+        created_at: now.toISOString(),
+        error: null,
+      },
+    ],
+  };
+  assert.match(
+    review(snapshot, reviewer, replay, true, "fresh", revoked),
+    /<button[^>]*disabled=""[^>]*><span[^>]*>Replay original decision/,
+  );
+  assert.doesNotMatch(review(snapshot, reviewer, replay), /disabled=""/);
+});
+
+test("assessment execution history is a named keyboard-focusable list", () => {
+  const markup = review(snapshot, reviewer, {
+    ...item,
+    run: {
+      id: "run",
+      status: "awaiting_review",
+      release_id: "release",
+      release_digest: "release-digest",
+      version: 1,
+      result: null,
+      approval: { status: "pending" },
+      reason: null,
+      steps: [
+        {
+          node_id: "step",
+          sequence: 1,
+          label: "Check source",
+          status: "completed",
+          time: now.toISOString(),
+        },
+      ],
+    },
+  });
+  assert.match(
+    markup,
+    /<ol class="timeline" tabindex="0" aria-label="Assessment execution steps">/,
+  );
 });
 
 test("historical, stale and same-identity packets keep their reason and disable a fresh decision", () => {
@@ -407,5 +553,56 @@ test("an expired cursor stays blocked until the case and reloaded event snapshot
     eventReconciliationRequired(null, { ...page, snapshot: null }, false),
     false,
     "an empty report stream can accept its first event",
+  );
+});
+
+test("a simulator draft retains typed facts and its defaults across intervening case changes", () => {
+  const current = simulatorContext(snapshot);
+  const opened = {
+    id: "",
+    sequence: null,
+    revision: null,
+    status: "submitted" as const,
+    sourceTime: "",
+    context: null,
+  };
+  const firstEdit = updateSimulatorDraft(opened, { id: "event-1" }, current);
+  const refreshed = {
+    generation: 2,
+    revision: snapshot.revision + 1,
+    nextSequence: 8,
+  };
+  const edited = updateSimulatorDraft(
+    firstEdit,
+    { sequence: "", sourceTime: now.toISOString() },
+    refreshed,
+  );
+  assert.equal(edited.id, "event-1");
+  assert.equal(edited.sourceTime, now.toISOString());
+  assert.deepEqual(simulatorDraftValues(firstEdit, refreshed), {
+    sequence: "1",
+    revision: String(snapshot.revision),
+    contextChanged: true,
+  });
+  assert.deepEqual(simulatorDraftValues(edited, refreshed), {
+    sequence: "",
+    revision: String(snapshot.revision),
+    contextChanged: true,
+  });
+  assert.deepEqual(
+    simulatorDraftValues({ ...edited, context: refreshed }, refreshed),
+    {
+      sequence: "",
+      revision: String(refreshed.revision),
+      contextChanged: false,
+    },
+  );
+  assert.equal(
+    simulatorDraftValues(firstEdit, {
+      ...current,
+      generation: current.generation + 1,
+    }).contextChanged,
+    true,
+    "a new generation could otherwise adopt the event even at the same source revision",
   );
 });

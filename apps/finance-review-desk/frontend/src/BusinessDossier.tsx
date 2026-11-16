@@ -168,6 +168,7 @@ export function BusinessDossier({
   );
   const key = useRef(initial.changes.length + initial.documents.length);
   const form = useRef<HTMLFormElement>(null);
+  const disabled = locked || saving;
   const dirty =
     dossier !== initial ||
     revision !== String(initial.revision) ||
@@ -199,7 +200,7 @@ export function BusinessDossier({
 
   function save(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (locked) return;
+    if (disabled) return;
     const payload = { ...dossier, revision: Number(revision) };
     const next = validateDossier(payload, reason, generation);
     setErrors(next);
@@ -266,7 +267,7 @@ export function BusinessDossier({
           >
             {!generation && (
               <Button
-                disabled={locked || dirty}
+                disabled={disabled || dirty}
                 onClick={() => setDossier(exampleDossier(new Date()))}
               >
                 Load synthetic example
@@ -277,7 +278,7 @@ export function BusinessDossier({
             Demo policy <code>{dossier.policy_id}</code> · Division{" "}
             {dossier.division}
           </p>
-          <fieldset className="business-fieldset">
+          <fieldset className="business-fieldset" disabled={disabled}>
             <div className="business-fields">
               {input(
                 "acr_id",
@@ -375,6 +376,7 @@ export function BusinessDossier({
             <fieldset
               key={documentKeys[index]}
               className="business-fieldset business-entry"
+              disabled={disabled}
             >
               <legend>Document {index + 1}</legend>
               {input(
@@ -433,7 +435,7 @@ export function BusinessDossier({
           ))}
           <Button
             id="add-source-document"
-            disabled={locked || dossier.documents.length >= 4}
+            disabled={disabled || dossier.documents.length >= 4}
             onClick={() => {
               patch("documents", [...dossier.documents, newDocument()]);
               setDocumentKeys([...documentKeys, key.current++]);
@@ -455,6 +457,7 @@ export function BusinessDossier({
             <fieldset
               key={changeKeys[index]}
               className="business-fieldset business-entry"
+              disabled={disabled}
             >
               <legend>Change line {index + 1}</legend>
               <div className="business-fields">
@@ -547,7 +550,7 @@ export function BusinessDossier({
           ))}
           <Button
             id="add-change-line"
-            disabled={locked || dossier.changes.length >= 8}
+            disabled={disabled || dossier.changes.length >= 8}
             onClick={() => {
               patch("changes", [...dossier.changes, newChange()]);
               setChangeKeys([...changeKeys, key.current++]);
@@ -564,6 +567,7 @@ export function BusinessDossier({
               <textarea
                 {...attributes("reason")}
                 required
+                disabled={disabled}
                 maxLength={240}
                 value={reason}
                 onChange={(event) => setReason(event.target.value)}
@@ -576,7 +580,7 @@ export function BusinessDossier({
             <Button
               type="submit"
               tone="primary"
-              disabled={locked}
+              disabled={disabled}
               pending={saving}
             >
               {generation ? "Save source update" : "Save source dossier"}

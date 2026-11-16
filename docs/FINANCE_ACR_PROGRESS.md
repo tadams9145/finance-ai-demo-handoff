@@ -1,6 +1,25 @@
 # ACR implementation progress
 
-## Current handoff
+## Current post-demo handoff
+
+Desk 0.3.1 is built in `build/finance-acr-business-20261116-r4/project` using the
+unchanged SDK/runtime 0.9.0. Read `FINANCE_ACR_QUALIFICATION.md` for current source,
+package, verification and preview details. This follow-up fixes the JSX audit
+stall and seven Desk interaction/control issues. Final checks: 992 Python tests,
+25 Desk tests, Studio four authoring/eight Inspector checks, strict typing and
+formatting, installed consumers and loopback HTTP recovery passed. All 67 project
+files and 86 package source fingerprints match. SDK reuse has one documented
+non-executable UX contract delta. Raw strict-audit findings are retained and
+adjudicated; no browser/axe pass is claimed.
+
+The user explicitly retained synthetic policy. No Finance rules, live integrations
+or model calls were added. Browser, human usability and Finance-owner acceptance
+remain open. Existing demo/user databases, drafts, original backend and unrelated
+services remain preserved. Test ports 8853/8854 closed after normal shutdown.
+Astra high review found no confirmed product regression and requested the corrected
+SDK reuse evidence; focused final consistency review is recorded in the new report.
+
+## Prior accepted handoff (preserved)
 
 Implementation complete for the bounded synthetic A0–A4 scope; A5 remains partially
 qualified. Final source integration commit 298b8cf follows adecb73 (contract),

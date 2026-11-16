@@ -15,6 +15,10 @@ import {
   businessAssessmentPath,
   businessPath,
   casePath,
+  createDeskNavigationGuard,
+  reviewGrant,
+  sameSimulatorContext,
+  simulatorContext,
   sourceDeadline,
   sourceFreshness,
   unresolved,
@@ -26,11 +30,12 @@ import type {
   CaseSnapshot,
   CaseSummary,
   Dossier,
-  ServerObservation,
+  SimulatorContext,
 } from "./business-api";
 import { BusinessAssessmentPanel, Facts } from "./BusinessAssessment";
 import { BusinessDossier, emptyDossier } from "./BusinessDossier";
 import { BusinessOperations } from "./BusinessOperations";
+import { errorMessage, useDeskRead } from "./desk-read";
 import { activeRun, recommendation, utc, words } from "./presentation";
 import { ReleaseOverview } from "./ReleaseOverview";
 import {
@@ -41,14 +46,8 @@ import {
   Modal,
   Notice,
   SectionTitle,
+  Timeline,
 } from "./ui";
-
-const errorMessage = (error: unknown) =>
-  error instanceof DeskRequestError
-    ? error.message
-    : "The Desk could not complete the request.";
-const denied = (error: unknown) =>
-  error instanceof DeskRequestError && [401, 403, 404].includes(error.status);
 
 type Selection = { caseId?: string; assessmentId?: string };
 const selectionUrl = ({ caseId, assessmentId }: Selection) =>
@@ -72,67 +71,6 @@ function readSelection(): Selection {
   }
 }
 
-function useDeskRead<T>(url: string | null, onError: (error: unknown) => void) {
-  const [data, setData] = useState<{
-    url: string;
-    value: T;
-    observation: ServerObservation;
-  } | null>(null);
-  const [state, setState] = useState<{
-    url: string;
-    loading: boolean;
-    error: string;
-  } | null>(null);
-  const pending = useRef<AbortController | null>(null);
-  const reload = useCallback(
-    async (quiet = false) => {
-      if (!url) return;
-      pending.current?.abort();
-      const controller = new AbortController();
-      pending.current = controller;
-      if (!quiet) setState({ url, loading: true, error: "" });
-      try {
-        const sentAt = performance.now();
-        let date: string | null = null;
-        const value = await request<T>(url, {
-          signal: controller.signal,
-          onResponseDate: (value) => {
-            date = value;
-          },
-        });
-        if (!controller.signal.aborted) {
-          setData({
-            url,
-            value,
-            observation: { date, sentAt, receivedAt: performance.now() },
-          });
-          setState({ url, loading: false, error: "" });
-        }
-      } catch (error) {
-        if (!controller.signal.aborted) {
-          if (denied(error))
-            setData((current) => (current?.url === url ? null : current));
-          setState({ url, loading: false, error: errorMessage(error) });
-          onError(error);
-        }
-      }
-    },
-    [url, onError],
-  );
-  useEffect(() => {
-    void reload();
-    return () => pending.current?.abort();
-  }, [reload]);
-  const current = state?.url === url ? state : null;
-  return {
-    value: data?.url === url ? data.value : null,
-    observation: data?.url === url ? data.observation : null,
-    loading: Boolean(url && (!current || current.loading)),
-    error: current?.error ?? "",
-    reload,
-  };
-}
-
 type Mutation = {
   caseId: string;
   operation: string;
@@ -142,6 +80,8 @@ type Mutation = {
   success?: string;
   recovering?: boolean;
   requiresFreshSource?: boolean;
+  reviewDossier?: Dossier;
+  simulatorContext?: SimulatorContext;
   result: "case" | "assessment" | "downstream" | "replay";
 };
 type Confirmation = {
@@ -196,6 +136,9 @@ export function BusinessDesk({
   onBusy: (busy: boolean) => void;
 }) {
   const [selection, setSelection] = useState<Selection>(readSelection);
+  const [navigation] = useState(() =>
+    createDeskNavigationGuard(() => location.hash),
+  );
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<QueueFilter>("all");
   const searchRef = useRef<HTMLInputElement>(null);
@@ -229,6 +172,7 @@ export function BusinessDesk({
     businessPath + "/policy",
     onSessionError,
   );
+  const freshPolicy = policy.loading || policy.error ? null : policy.value;
   const releases = useDeskRead<DeskReleases>("/releases", onSessionError);
   const cases = caseList.value?.cases ?? [];
   const caseId = selection.caseId ?? cases[0]?.acr_id;
@@ -341,27 +285,35 @@ export function BusinessDesk({
     !assessmentDetail.error;
   const requestPending = Boolean(busy);
 
+  function focusDetail() {
+    requestAnimationFrame(() =>
+      document.getElementById("business-detail-heading")?.focus(),
+    );
+  }
+
   function go(next: Selection, focus = false) {
+    navigation.changed();
     setSelection(next);
     if (location.hash !== selectionUrl(next))
       history.pushState(null, "", selectionUrl(next));
     setFailure("");
-    if (focus)
-      requestAnimationFrame(() =>
-        document.getElementById("business-detail-heading")?.focus(),
-      );
+    if (focus) focusDetail();
   }
 
   const hasLocalPending = localPending.length > 0;
   useEffect(() => {
-    const sync = () => setSelection(readSelection());
+    const sync = () => {
+      navigation.changed();
+      setSelection(readSelection());
+    };
     window.addEventListener("hashchange", sync);
     window.addEventListener("popstate", sync);
     return () => {
+      navigation.changed();
       window.removeEventListener("hashchange", sync);
       window.removeEventListener("popstate", sync);
     };
-  }, []);
+  }, [navigation]);
   useEffect(() => {
     const update = () => {
       setNow(Date.now());
@@ -425,18 +377,41 @@ export function BusinessDesk({
     assessmentDetail.error,
     reloadCase,
     reloadAssessment,
+    caseId,
+    assessmentId,
     requestPending,
   ]);
 
-  function refresh() {
-    void caseList.reload();
-    void assessmentList.reload();
-    void intentList.reload();
-    void policy.reload();
-    void releases.reload();
+  const reloadCases = caseList.reload;
+  const reloadAssessments = assessmentList.reload;
+  const reloadIntents = intentList.reload;
+  const reloadPolicy = policy.reload;
+  const reloadReleases = releases.reload;
+  const refresh = useCallback(() => {
+    void reloadCases();
+    void reloadAssessments();
+    void reloadIntents();
+    void reloadPolicy();
+    void reloadReleases();
     void reloadCase();
     void reloadAssessment();
-  }
+  }, [
+    reloadCases,
+    reloadAssessments,
+    reloadIntents,
+    reloadPolicy,
+    reloadReleases,
+    reloadCase,
+    reloadAssessment,
+  ]);
+
+  const onEvidenceError = useCallback(
+    (error: unknown) => {
+      onSessionError(error);
+      if (error instanceof DeskRequestError && error.status === 403) refresh();
+    },
+    [onSessionError, refresh],
+  );
 
   function openConfirmation(value: Confirmation) {
     trigger.current =
@@ -454,6 +429,30 @@ export function BusinessDesk({
 
   async function mutate(mutation: Mutation) {
     if (acting.current) return;
+    if (mutation.reviewDossier) {
+      const blocked = reviewGrant(freshPolicy, session, mutation.reviewDossier);
+      if (blocked) {
+        setConfirmation(null);
+        setFailure(blocked);
+        return;
+      }
+    }
+    if (
+      mutation.simulatorContext &&
+      !mutation.recovering &&
+      (snapshot?.acr_id !== mutation.caseId ||
+        !sourceReadReady ||
+        !sameSimulatorContext(
+          mutation.simulatorContext,
+          simulatorContext(snapshot),
+        ))
+    ) {
+      setConfirmation(null);
+      setFailure(
+        "The case changed. Check the current case context before recording the draft event.",
+      );
+      return;
+    }
     if (
       mutation.requiresFreshSource &&
       !mutation.recovering &&
@@ -470,6 +469,7 @@ export function BusinessDesk({
       setFailure("Source freshness changed. Check the case before continuing.");
       return;
     }
+    const stillOnRoute = navigation.capture();
     acting.current = true;
     setBusy(mutation.operation);
     setFailure("");
@@ -491,8 +491,9 @@ export function BusinessDesk({
         );
       if (mutation.result === "assessment" && "inputs" in next) {
         if (
-          mutation.operation === "assessment" ||
-          mutation.operation === "assessment replay"
+          stillOnRoute() &&
+          (mutation.operation === "assessment" ||
+            mutation.operation === "assessment replay")
         )
           go({ caseId: next.inputs.dossier.acr_id, assessmentId: next.id });
         if (next.review?.decision && packetKey)
@@ -505,7 +506,7 @@ export function BusinessDesk({
       ) {
         if (!mutation.recovering || !draft) {
           setDraft(null);
-          go({ caseId: next.acr_id }, true);
+          if (stillOnRoute()) go({ caseId: next.acr_id }, true);
         }
       }
       setAnnouncement(mutation.success ?? "Saved state updated.");
@@ -536,9 +537,7 @@ export function BusinessDesk({
   function openDraft(next: SavedDraft) {
     setFailure("");
     setDraft(next);
-    requestAnimationFrame(() =>
-      document.getElementById("business-detail-heading")?.focus(),
-    );
+    focusDetail();
   }
 
   function saveDossier(dossier: Dossier, reason: string) {
@@ -609,6 +608,7 @@ export function BusinessDesk({
         path: businessAssessmentPath(assessment.id) + "/decisions",
         body,
         result: "assessment",
+        reviewDossier: assessment.inputs.dossier,
         requiresFreshSource: !replay,
         success: "Review decision recorded.",
       },
@@ -914,7 +914,10 @@ export function BusinessDesk({
                     "Close the editor and discard the text entered since opening it.",
                   danger: true,
                 });
-              else setDraft(null);
+              else {
+                setDraft(null);
+                focusDetail();
+              }
             }}
           />
         ) : (
@@ -1111,6 +1114,7 @@ export function BusinessDesk({
                       assessment={assessment}
                       snapshot={snapshot}
                       session={session}
+                      policy={freshPolicy}
                       reason={reasons[packetKey] ?? ""}
                       onReason={(reason) =>
                         setReasons((previous) => ({
@@ -1142,7 +1146,7 @@ export function BusinessDesk({
                         void reloadCase();
                         void reloadAssessment();
                       }}
-                      onError={onSessionError}
+                      onError={onEvidenceError}
                       fresh={fresh}
                       sourceStatus={sourceStatus}
                       pending={pendingCurrent}
@@ -1196,7 +1200,7 @@ export function BusinessDesk({
                     )}
                     {snapshot.history.length > 0 && (
                       <Disclosure title="Superseded generations">
-                        <ol className="timeline">
+                        <Timeline label="Superseded generations">
                           {snapshot.history.map((entry) => (
                             <li key={entry.generation}>
                               <strong>
@@ -1218,7 +1222,7 @@ export function BusinessDesk({
                               )}
                             </li>
                           ))}
-                        </ol>
+                        </Timeline>
                         {snapshot.history_truncated && (
                           <p className="helper">
                             The server returned its retained history window.

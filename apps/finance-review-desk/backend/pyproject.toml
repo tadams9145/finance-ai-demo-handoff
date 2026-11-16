@@ -1,6 +1,6 @@
 [project]
 name = "eva-finance-desk"
-version = "0.3.0"
+version = "0.3.1"
 description = "Synthetic offline ACR Finance Review Desk consumer"
 requires-python = ">=3.12,<3.13"
 readme = "README.md"

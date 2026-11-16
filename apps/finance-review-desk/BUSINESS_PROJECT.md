@@ -1,6 +1,6 @@
 # Offline ACR business rehearsal
 
-This packaged Finance Desk 0.3.0 uses the separate immutable workflow
+This packaged Finance Desk 0.3.1 uses the separate immutable workflow
 `finance-acr-business-v1` and SDK/runtime 0.9.0. It includes generated Python and
 TypeScript clients, installed offline dependencies, compiled UI, a fresh closed
 Studio seed, and SHA-256 manifests. Python 3.12 on the recorded macOS arm64 platform

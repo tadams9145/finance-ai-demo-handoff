@@ -3,18 +3,30 @@ import type { FormEvent } from "react";
 import { Clock3, ListChecks, RefreshCw, UserRound } from "lucide-react";
 import { DeskRequestError, request, requestKey } from "./api";
 import type { Session } from "./api";
-import { casePath } from "./business-api";
+import {
+  casePath,
+  sameSimulatorContext,
+  simulatorContext,
+} from "./business-api";
 import type {
   BusinessPolicy,
   CaseSnapshot,
   DownstreamSnapshot,
   EventPage,
+  SimulatorContext,
 } from "./business-api";
 import { Facts } from "./BusinessAssessment";
 import { utcInput } from "./BusinessDossier";
 import type { RunMutation } from "./BusinessDesk";
 import { utc } from "./presentation";
-import { Badge, Button, Disclosure, Notice, SectionTitle } from "./ui";
+import {
+  Badge,
+  Button,
+  Disclosure,
+  Notice,
+  SectionTitle,
+  Timeline,
+} from "./ui";
 
 const statusLabels = {
   submitted: "Submitted",
@@ -28,6 +40,34 @@ const statusLabels = {
   posting_unknown: "Posting outcome unknown",
 } as const;
 type Status = keyof typeof statusLabels;
+type SimulatorDraft = {
+  id: string;
+  sequence: string | null;
+  revision: string | null;
+  status: Status;
+  sourceTime: string;
+  context: SimulatorContext | null;
+};
+
+export function updateSimulatorDraft(
+  draft: SimulatorDraft,
+  change: Partial<Omit<SimulatorDraft, "context">>,
+  context: SimulatorContext,
+): SimulatorDraft {
+  return { ...draft, ...change, context: draft.context ?? context };
+}
+
+export function simulatorDraftValues(
+  draft: SimulatorDraft,
+  current: SimulatorContext,
+) {
+  const pinned = draft.context ?? current;
+  return {
+    sequence: draft.sequence ?? String(pinned.nextSequence),
+    revision: draft.revision ?? String(pinned.revision),
+    contextChanged: !sameSimulatorContext(pinned, current),
+  };
+}
 const statusLabel = (status: string) =>
   status in statusLabels
     ? statusLabels[status as Status]
@@ -79,12 +119,13 @@ export function BusinessOperations({
   onError: (error: unknown) => void;
 }) {
   const [assignee, setAssignee] = useState("");
-  const [event, setEvent] = useState({
+  const [event, setEvent] = useState<SimulatorDraft>({
     id: "",
-    sequence: "",
-    revision: "",
-    status: "submitted" as Status,
+    sequence: null,
+    revision: null,
+    status: "submitted",
     sourceTime: "",
+    context: null,
   });
   const [invalid, setInvalid] = useState<string | null>(null);
   const [page, setPage] = useState<EventPage | null>(null);
@@ -109,11 +150,11 @@ export function BusinessOperations({
   );
   const locked = busy || !fresh;
   const eventLocked = locked || loading || reconciliationRequired;
-  const nextSequence = eventLocked
-    ? ""
-    : String((downstream?.sequence ?? 0) + 1);
-  const sequence = event.sequence || nextSequence;
-  const revision = event.revision || String(snapshot.revision);
+  const context = simulatorContext(snapshot);
+  const { sequence, revision, contextChanged } = simulatorDraftValues(
+    event,
+    context,
+  );
   const downstreamCurrent =
     downstream?.current === true &&
     downstream.generation === snapshot.generation;
@@ -125,6 +166,10 @@ export function BusinessOperations({
   const currentAssignee = assignee || snapshot.assignment?.assignee || "";
 
   useEffect(() => () => pending.current?.abort(), []);
+
+  function editEvent(change: Partial<Omit<SimulatorDraft, "context">>) {
+    setEvent((draft) => updateSimulatorDraft(draft, change, context));
+  }
 
   async function readEvents(cursor?: string) {
     if (pending.current) return;
@@ -195,7 +240,8 @@ export function BusinessOperations({
 
   function append(eventSubmit: FormEvent<HTMLFormElement>) {
     eventSubmit.preventDefault();
-    if (!canSimulate || eventLocked || pending.current) return;
+    if (!canSimulate || eventLocked || contextChanged || pending.current)
+      return;
     const eventId = event.id.trim();
     const numeric = (value: string) =>
       /^\d+$/.test(value) &&
@@ -231,6 +277,7 @@ export function BusinessOperations({
           request_key: requestKey(),
         },
         result: "downstream",
+        simulatorContext: context,
         success: "Simulator event recorded.",
       },
       {
@@ -396,7 +443,7 @@ export function BusinessOperations({
           )}
           {page &&
             (page.events.length ? (
-              <ol className="timeline">
+              <Timeline label="Simulated event history">
                 {page.events.map((item) => (
                   <li key={item.event_id}>
                     <strong>
@@ -419,7 +466,7 @@ export function BusinessOperations({
                     </span>
                   </li>
                 ))}
-              </ol>
+              </Timeline>
             ) : (
               <p className="helper">This event page is empty.</p>
             ))}
@@ -442,35 +489,35 @@ export function BusinessOperations({
                     "id",
                     "Event ID",
                     event.id,
-                    (id) => setEvent({ ...event, id }),
+                    (id) => editEvent({ id }),
                     { maxLength: 80 },
                   )}
                   {field(
                     "sequence",
                     "Sequence",
                     sequence,
-                    (next) => setEvent({ ...event, sequence: next }),
+                    (next) => editEvent({ sequence: next }),
                     { inputMode: "numeric" },
                   )}
                   {field(
                     "revision",
                     "Source revision",
                     revision,
-                    (next) => setEvent({ ...event, revision: next }),
+                    (next) => editEvent({ revision: next }),
                     { inputMode: "numeric" },
                   )}
                   {field(
                     "source-time",
                     "Source timestamp (UTC)",
                     event.sourceTime,
-                    (sourceTime) => setEvent({ ...event, sourceTime }),
+                    (sourceTime) => editEvent({ sourceTime }),
                     { placeholder: "YYYY-MM-DDTHH:MM:SSZ", maxLength: 32 },
                   )}
                 </div>
                 <div className="actions">
                   <Button
                     onClick={() =>
-                      setEvent({ ...event, sourceTime: utcInput(new Date()) })
+                      editEvent({ sourceTime: utcInput(new Date()) })
                     }
                   >
                     <Clock3 aria-hidden="true" /> Use current UTC time
@@ -486,7 +533,7 @@ export function BusinessOperations({
                           name="sim-status"
                           checked={event.status === value}
                           onChange={() =>
-                            setEvent({ ...event, status: value as Status })
+                            editEvent({ status: value as Status })
                           }
                         />
                         {label}
@@ -498,11 +545,13 @@ export function BusinessOperations({
               <div className="actions">
                 <Button
                   type="submit"
-                  disabled={eventLocked}
+                  disabled={eventLocked || contextChanged}
                   aria-describedby={
                     reconciliationRequired
                       ? "sim-reconciliation-required"
-                      : undefined
+                      : contextChanged
+                        ? "sim-context-changed"
+                        : undefined
                   }
                 >
                   Record simulator event
@@ -513,6 +562,21 @@ export function BusinessOperations({
                   Reconcile the event snapshot in Simulated event history to
                   continue.
                 </p>
+              )}
+              {contextChanged && (
+                <Notice tone="warning">
+                  <p id="sim-context-changed">
+                    The case changed while this event was being drafted. Current
+                    generation {context.generation} · Revision{" "}
+                    {context.revision} · Next sequence {context.nextSequence}.
+                  </p>
+                  <Button
+                    disabled={eventLocked}
+                    onClick={() => setEvent((draft) => ({ ...draft, context }))}
+                  >
+                    Use current case context
+                  </Button>
+                </Notice>
               )}
             </form>
           </Disclosure>
