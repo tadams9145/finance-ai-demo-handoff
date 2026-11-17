@@ -120,3 +120,11 @@ The original demo output remains unchanged without `--inspect`. The [walk-throug
 The SDK matches evidence to the requested run and receipt, matches status/results to the requested run, and rejects history pages with unexpected sequences, limits or nonadvancing cursors. Read authorization checks the retained input digest before using its subject. Evidence `integrity: verified` refers to the source payload digest and invocation binding. Capture time is corroborated against the committed dispatch-to-retention interval, not independently authenticated to an exact instant; earlier records sampled those times separately.
 
 The [task ledger](qualification/work-packages.md) covers T01–T12. [Verification](qualification/verification.md) records the local commands, review, compatibility choices and reproducibility limits. [Evidence gates and decision owners](qualification/gates.md) identifies the next steps for staged data, TP01, TP02, conditional TP03, release admission and Finance acceptance. The [developer walk-through](qualification/onboarding.md) includes a second application and recovery instructions. The DSR and ACR case definitions are under [scenarios](qualification/scenarios/).
+
+## Custom rules in Studio
+
+Authors can open **Calculate a value** or **Define a decision** from the workflow, edit formulas and unique-match decision tables, and test independent expected outputs or errors. Publishing freezes an exact rule version. Each caller explicitly selects its own version. The runtime can pause a release at independent review and publish the exact approved result.
+
+The synthetic example runs Ticket intake and Ticket reassignment against a shared 60-minute policy, changes the fictional target to 45 minutes in intake alone, and includes a separate Division probe. Collection operations, pinned reference rows, reviewed child workflows, text import and the offline proposal fixture use the same release-bound data contracts. Extension calls distinguish restricted signed-i32 WebAssembly from a write to a local synthetic ledger.
+
+See the [author and consumer walkthrough](examples/custom_logic/README.md), [wire and limits contract](docs/CUSTOM_LOGIC_CONTRACT.md), and [implementation and qualification record](docs/CUSTOM_LOGIC_PROGRESS.md).

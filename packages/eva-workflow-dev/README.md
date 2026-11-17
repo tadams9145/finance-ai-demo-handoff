@@ -66,3 +66,9 @@ The earlier `finance-acr-review` contract remains supported separately. An expan
 business workspace is an explicit new workspace, not a breaking adoption into the
 legacy Desk database. Demonstration policy and roles are fictional. No Springboard
 write-back or SAP posting is performed. Final posting remains Springboard-owned.
+
+## Local logic execution in 0.10
+
+The runtime accepts workflow schema 4 and release contract 2 alongside earlier formats. Publishing checks the exact saved definition, expected cases, unique-match analysis and immutable pins. A retired evaluator prevents fresh computation while previously committed results, failed calculations and review packets remain inspectable. Authors can create reusable pure rules, call an exact child release and preview a bounded source import. The offline proposal fixture proposes one explicit literal change and leaves expectations for the author to maintain.
+
+A workflow with a pure extension can use the signed-i32 WebAssembly profile when a local Node runtime is available. Its module has one function, no host imports or memory, and only a bounded list of arithmetic instructions. A synthetic service uses the separate local ledger and the original recorded intent key. Its unknown outcomes require explicit reconciliation. Node availability is advertised by the server's capabilities; reading release material and old receipts requires no execution helper. All dependencies and data in the rehearsal are local.
