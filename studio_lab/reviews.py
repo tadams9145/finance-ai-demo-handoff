@@ -129,6 +129,10 @@ def prepare(s: "Studio", team: str, run_id: str, node_id: str, epoch: int) -> di
             else:
                 receipt = s.receipt(team, run_id, run["receipts"][source.source])
                 payload, origin = receipt["payload"], receipt["origin"]
+                if spec.schema_version == 4 and origin == "ai_draft":
+                    raise Denied(
+                        "draft_authority", "AI output cannot authorize a review proposal.", 403
+                    )
             exists, value = bound_value(payload, source)
             if exists:
                 fields[name], origins[name] = value, origin

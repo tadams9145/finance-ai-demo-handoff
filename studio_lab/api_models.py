@@ -20,8 +20,11 @@ class Capabilities(Wire):
     schema_version: Literal[1]
     runtime_version: str
     mode: Literal["offline"]
-    workflow_schema_versions: list[Literal[1, 2, 3]]
-    release_contract_versions: list[Literal[1]]
+    workflow_schema_versions: list[Literal[1, 2, 3, 4]]
+    release_contract_versions: list[Literal[1, 2]]
+    logic_languages: list[str]
+    logic_evaluators: list[str]
+    logic_profiles: list[str]
     event_envelope_versions: list[Literal[1]]
 
 
@@ -30,8 +33,11 @@ def runtime_capabilities() -> Capabilities:
         schema_version=1,
         runtime_version=__version__,
         mode="offline",
-        workflow_schema_versions=[1, 2, 3],
-        release_contract_versions=[1],
+        workflow_schema_versions=[1, 2, 3, 4],
+        release_contract_versions=[1, 2],
+        logic_languages=["eva.logic/1"],
+        logic_evaluators=["eva.eval/1"],
+        logic_profiles=["bounded/1"],
         event_envelope_versions=[1],
     )
 

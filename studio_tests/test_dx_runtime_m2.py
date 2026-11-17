@@ -75,8 +75,11 @@ def test_capabilities_use_current_read_permission_and_match_openapi_example(work
         "schema_version": 1,
         "runtime_version": __version__,
         "mode": "offline",
-        "workflow_schema_versions": [1, 2, 3],
-        "release_contract_versions": [1],
+        "workflow_schema_versions": [1, 2, 3, 4],
+        "release_contract_versions": [1, 2],
+        "logic_languages": ["eva.logic/1"],
+        "logic_evaluators": ["eva.eval/1"],
+        "logic_profiles": ["bounded/1"],
         "event_envelope_versions": [1],
     }
     example = app.openapi()["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]

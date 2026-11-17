@@ -1,0 +1,665 @@
+"""SQLite-backed authoring and qualification for frozen pure logic."""
+
+from time import monotonic
+from typing import TYPE_CHECKING, Annotated, Any, Literal
+
+from eva_workflow_sdk.logic_contract import validate_case_batch
+from pydantic import Field
+
+from . import logic_engine, reviews
+from .contracts import Denied, Name, Wire, Workflow, digest, encoded
+
+if TYPE_CHECKING:
+    from .runtime import Studio
+
+HexDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+class SaveLogic(Wire):
+    revision: Annotated[int, Field(ge=0)]
+    visibility: Literal["private", "shared"]
+    workflow_id: Name | None
+    definition: dict[str, Any]
+    case_reasons: Annotated[dict[str, str], Field(max_length=100)]
+
+
+class LogicRevision(Wire):
+    revision: Annotated[int, Field(ge=1)]
+    digest: HexDigest
+
+
+class TestLogic(LogicRevision):
+    cases: Annotated[list[dict[str, Any]], Field(max_length=100)] | None = None
+
+
+class Acknowledgement(Wire):
+    digest: HexDigest
+    analyzer: Literal["unique/1"]
+
+
+class PublishLogic(LogicRevision):
+    acknowledgement: Acknowledgement | None = None
+
+
+class LogicImport(Wire):
+    document: dict[str, Any]
+
+
+class QualifyImport(Wire):
+    revision: Annotated[int, Field(ge=1)]
+    acknowledgements: Annotated[dict[HexDigest, Acknowledgement], Field(max_length=20)] = Field(
+        default_factory=dict
+    )
+
+
+class ParseLogic(Wire):
+    source: Annotated[str, Field(min_length=1, max_length=16384)]
+    id_prefix: Name = "expr"
+
+
+class LogicIndex(Wire):
+    id: Name
+    visibility: Literal["private", "shared"]
+    workflow_id: Name | None
+    digest: HexDigest
+    revision: int | None = None
+    definition: dict[str, Any] | None = None
+    case_reasons: dict[str, str] | None = None
+    version: int | None = None
+    label: str | None = None
+
+
+class LogicDraftRecord(SaveLogic):
+    id: Name
+    digest: HexDigest
+
+
+class LogicTestRecord(LogicRevision):
+    evaluator: str
+    passed: bool
+    cases: list[dict[str, Any]]
+    coverage: dict[str, Any]
+    analysis: dict[str, Any]
+
+
+class LogicUsage(Wire):
+    workflow_id: Name
+    node_id: Name
+    version: int
+    digest: HexDigest
+    revision: int | None = None
+    release_id: str | None = None
+
+
+class ParsedExpression(Wire):
+    expr: dict[str, Any]
+
+
+def _bytes(value: Any) -> int:
+    return len(encoded(value).encode("utf-8"))
+
+
+def require_size(value: Any, limit: int) -> None:
+    try:
+        if _bytes(value) <= limit:
+            return
+    except (ValueError, TypeError, RecursionError):
+        raise Denied("invalid_request", "Supply a bounded JSON document.") from None
+    raise Denied("request_too_large", "The canonical JSON exceeds its size limit.", 413)
+
+
+def _validate(definition: dict[str, Any]) -> None:
+    require_size(definition, 256 * 1024)
+    issues = logic_engine.validate_definition(definition)
+    if issues:
+        raise Denied(
+            issues[0]["code"],
+            "Resolve the logic definition issues before saving or publishing.",
+        )
+
+
+def _key(logic_id: str, version: int) -> str:
+    return f"{logic_id}:{version}"
+
+
+def _is_author(service: "Studio", team: str, actor: str) -> bool:
+    record = service.get("principal", actor, team, required=False)
+    return bool(
+        record
+        and record.get("enabled")
+        and {"read", "author"} <= set(record.get("permissions", []))
+    )
+
+
+def _can_read(service: "Studio", team: str, actor: str, acl: dict[str, Any]) -> bool:
+    return acl["visibility"] == "shared" or (
+        acl["owner"] == actor and _is_author(service, team, actor)
+    )
+
+
+def _is_shared(service: "Studio", team: str, entry: dict[str, Any]) -> bool:
+    frozen = entry["frozen"]
+    grant = service.get("logic_sharing", _key(frozen["id"], frozen["version"]), team, False)
+    if grant is not None and grant != {"digest": frozen["digest"], "owner": entry["acl"]["owner"]}:
+        raise Denied("logic_integrity", "The sharing grant failed verification.", 409)
+    return entry["acl"]["visibility"] == "shared" or grant is not None
+
+
+def _public(record: dict[str, Any]) -> dict[str, Any]:
+    return {key: value for key, value in record.items() if key != "owner"}
+
+
+def _unavailable() -> Denied:
+    return Denied("unavailable", "This logic record is not available in your workspace.", 404)
+
+
+def drafts(service: "Studio", team: str, actor: str) -> list[dict[str, Any]]:
+    with service.lock:
+        reviews.authorize(service, team, actor, "read")
+        result = []
+        seen = set()
+        for record in service.items("logic_draft", team, -1):
+            if record["owner"] == actor and _is_author(service, team, actor):
+                result.append(_public(record))
+                seen.add(record["id"])
+        for entry in service.items("logic_version", team, -1):
+            frozen = entry["frozen"]
+            if frozen["id"] not in seen and _is_shared(service, team, entry):
+                result.append(
+                    {
+                        "id": frozen["id"],
+                        "visibility": "shared",
+                        "workflow_id": None,
+                        "digest": frozen["digest"],
+                        "version": frozen["version"],
+                        "label": frozen["definition"]["label"],
+                    }
+                )
+                seen.add(frozen["id"])
+        require_size(result, 8 * 1024 * 1024)
+        return result
+
+
+def _draft(service: "Studio", team: str, actor: str, logic_id: str) -> dict[str, Any]:
+    reviews.authorize(service, team, actor, "author")
+    draft = service.get("logic_draft", logic_id, team, required=False)
+    if draft is None or draft["owner"] != actor:
+        raise _unavailable()
+    return draft
+
+
+def draft(service: "Studio", team: str, actor: str, logic_id: str) -> dict[str, Any]:
+    with service.lock:
+        return _public(_draft(service, team, actor, logic_id))
+
+
+def _case_changes(
+    prior: list[dict[str, Any]], definition: dict[str, Any], reasons: dict[str, str]
+) -> dict[str, Any]:
+    current = {case["id"]: case for case in definition["cases"]}
+    changes = {}
+    for case in prior:
+        case_id = case["id"]
+        replacement = current.get(case_id)
+        if replacement is None or digest(case) != digest(replacement):
+            reason = reasons.get(case_id, "").strip()
+            if not reason or len(reason) > 1000:
+                raise Denied("case_reason_required", "Explain each changed or removed test case.")
+            changes[case_id] = {"before": case, "after": replacement, "reason": reason}
+    if set(reasons) - set(changes):
+        raise Denied("invalid_case_reason", "Reasons attach to changed or removed test cases.")
+    return changes
+
+
+def save(
+    service: "Studio", team: str, actor: str, logic_id: str, body: SaveLogic
+) -> dict[str, Any]:
+    with service.lock:
+        reviews.authorize(service, team, actor, "author")
+        old = service.get("logic_draft", logic_id, team, required=False)
+        if old and old["owner"] != actor:
+            raise _unavailable()
+        if body.revision != (old["revision"] if old else 0):
+            raise Denied("draft_conflict", "This logic draft has a newer revision.", 409)
+        if body.definition.get("id") != logic_id:
+            raise Denied("logic_mismatch", "The logic ID must match the request path.")
+        if (body.visibility == "private") != (body.workflow_id is not None):
+            raise Denied("logic_scope", "Private logic must name its owning workflow.")
+        if old and old["visibility"] == "private" and body.visibility == "private":
+            if old["workflow_id"] != body.workflow_id:
+                raise Denied("logic_scope", "A private draft keeps its original workflow scope.")
+        _validate(body.definition)
+        imported = (
+            []
+            if old
+            else [
+                entry["frozen"]["definition"]
+                for entry in service.items("logic_version", team, -1)
+                if entry["frozen"]["id"] == logic_id and entry["acl"]["owner"] == actor
+            ]
+        )
+        if not old:
+            foreign = any(
+                entry["frozen"]["id"] == logic_id and entry["acl"]["owner"] != actor
+                for entry in service.items("logic_version", team, -1)
+            )
+            if foreign:
+                raise _unavailable()
+        baseline = old["definition"] if old else imported[0] if imported else {"cases": []}
+        active = {case["id"]: case for case in baseline["cases"]}
+        restored = {case["id"] for case in body.definition["cases"]} - active.keys()
+        if restored and old:
+            for revision in range(old["revision"] - 1, 0, -1):
+                historical = service.get("logic_revision", _key(logic_id, revision), team)
+                for case in historical["definition"]["cases"]:
+                    if case["id"] in restored:
+                        active[case["id"]] = case
+                        restored.remove(case["id"])
+                if not restored:
+                    break
+        changes = _case_changes(list(active.values()), body.definition, body.case_reasons)
+        record = {
+            **body.model_dump(),
+            "id": logic_id,
+            "revision": body.revision + 1,
+            "digest": digest(body.definition),
+            "owner": actor,
+        }
+        with service.db:
+            if changes:
+                service._insert(
+                    "logic_case_audit",
+                    _key(logic_id, record["revision"]),
+                    team,
+                    {"id": logic_id, "revision": record["revision"], "changes": changes},
+                )
+            service._insert("logic_revision", _key(logic_id, record["revision"]), team, record)
+            from .finance import write
+
+            write(service, team, "logic_draft", logic_id, record)
+        return _public(record)
+
+
+def _revision(
+    service: "Studio", team: str, actor: str, logic_id: str, body: LogicRevision
+) -> dict[str, Any]:
+    record = _draft(service, team, actor, logic_id)
+    if record["revision"] != body.revision or record["digest"] != body.digest:
+        raise Denied(
+            "draft_conflict", "The submitted revision and digest must match the draft.", 409
+        )
+    return record
+
+
+def _batch(definition: dict[str, Any], cases: list[dict[str, Any]] | None) -> dict[str, Any]:
+    if cases is not None:
+        require_size(cases, 1024 * 1024)
+    deadline = monotonic() + 15
+    try:
+        if cases is not None:
+            validate_case_batch(cases, definition)
+        batch = logic_engine.test_definition(definition, cases)
+    except (ValueError, TypeError, KeyError, RecursionError):
+        raise Denied("invalid_cases", "Check the case IDs, inputs and expectations.") from None
+    if monotonic() > deadline:
+        raise Denied(
+            "evaluation_deadline", "The evaluation exceeded its operational deadline.", 503
+        )
+    return batch
+
+
+def test(
+    service: "Studio", team: str, actor: str, logic_id: str, body: TestLogic
+) -> dict[str, Any]:
+    with service.lock:
+        record = _revision(service, team, actor, logic_id, body)
+    batch = _batch(record["definition"], body.cases)
+    response = {
+        **batch,
+        "revision": record["revision"],
+        "digest": record["digest"],
+        "evaluator": record["definition"]["evaluator"],
+    }
+    if _bytes(response) > 2 * 1024 * 1024:
+        for case in response["cases"]:
+            explanation = case.get("actual", {}).get("explanation")
+            if explanation:
+                explanation.update(entries=[], truncated=True)
+    require_size(response, 2 * 1024 * 1024)
+    return response
+
+
+def _qualify(definition: dict[str, Any], acknowledgement: dict[str, Any] | None) -> dict[str, Any]:
+    _validate(definition)
+    result = _batch(definition, None)
+    analysis = result["analysis"]
+    if analysis["status"] == "defect":
+        raise Denied("decision_defect", "Resolve the decision table defects before publication.")
+    expected_ack = {"digest": digest(definition), "analyzer": analysis["analyzer"]}
+    if analysis["status"] == "inconclusive" and acknowledgement != expected_ack:
+        raise Denied("analysis_acknowledgement", "Acknowledge this exact inconclusive analysis.")
+    if acknowledgement is not None and acknowledgement != expected_ack:
+        raise Denied("analysis_acknowledgement", "The analysis acknowledgement does not match.")
+    if not definition["cases"] or not result["passed"]:
+        raise Denied("case_failure", "Add passing independent cases for this definition.")
+    table = definition["table"]
+    if table:
+        coverage = result["coverage"]
+        if {row["id"] for row in table["rows"]} - set(coverage["rows"]) or (
+            analysis["otherwise_reachable"] is not False and not coverage["otherwise"]
+        ):
+            raise Denied(
+                "case_coverage", "Cover every reachable row and Otherwise before publishing."
+            )
+    return {
+        "digest": expected_ack["digest"],
+        "cases_digest": digest(definition["cases"]),
+        "language": definition["language"],
+        "evaluator": definition["evaluator"],
+        "profile": definition["profile"],
+        "analyzer": analysis["analyzer"],
+        "acknowledgement": acknowledgement,
+    }
+
+
+def _versions(service: "Studio", team: str, logic_id: str) -> list[dict[str, Any]]:
+    return sorted(
+        (
+            entry
+            for entry in service.items("logic_version", team, -1)
+            if entry["frozen"]["id"] == logic_id
+        ),
+        key=lambda entry: entry["frozen"]["version"],
+    )
+
+
+def publish(
+    service: "Studio", team: str, actor: str, logic_id: str, body: PublishLogic
+) -> dict[str, Any]:
+    with service.lock:
+        record = _revision(service, team, actor, logic_id, body)
+        attestation = _qualify(
+            record["definition"],
+            body.acknowledgement.model_dump() if body.acknowledgement else None,
+        )
+        acl = {key: record[key] for key in ("owner", "visibility", "workflow_id")}
+        prior = _versions(service, team, logic_id)
+        pending = _pending_for_id(service, team, logic_id)
+        for entry in prior:
+            frozen = entry["frozen"]
+            if frozen["digest"] != record["digest"]:
+                continue
+            if entry["acl"] == acl:
+                return frozen
+            if record["visibility"] == "shared" and entry["acl"]["owner"] == actor:
+                if not _is_shared(service, team, entry):
+                    with service.db:
+                        service._insert(
+                            "logic_sharing",
+                            _key(logic_id, frozen["version"]),
+                            team,
+                            {"digest": frozen["digest"], "owner": actor},
+                        )
+                return frozen
+        exact = next(
+            (entry for entry in pending if entry["frozen"]["digest"] == record["digest"]), None
+        )
+        if exact is not None:
+            if exact["acl"]["owner"] != actor:
+                raise _unavailable()
+            frozen = exact["frozen"]
+            version = frozen["version"]
+            with service.db:
+                service._insert(
+                    "logic_version",
+                    _key(logic_id, version),
+                    team,
+                    {**exact, "attestation": attestation},
+                )
+                if record["visibility"] == "shared":
+                    service._insert(
+                        "logic_sharing",
+                        _key(logic_id, version),
+                        team,
+                        {"digest": frozen["digest"], "owner": actor},
+                    )
+            return frozen
+        version = max((entry["frozen"]["version"] for entry in prior + pending), default=0) + 1
+        frozen = {
+            "id": logic_id,
+            "version": version,
+            "digest": record["digest"],
+            "definition": record["definition"],
+        }
+        with service.db:
+            service._insert(
+                "logic_version",
+                _key(logic_id, version),
+                team,
+                {"frozen": frozen, "acl": acl, "attestation": attestation},
+            )
+        return frozen
+
+
+def versions(service: "Studio", team: str, actor: str, logic_id: str) -> list[dict[str, Any]]:
+    with service.lock:
+        reviews.authorize(service, team, actor, "read")
+        result = [
+            entry["frozen"]
+            for entry in _versions(service, team, logic_id)
+            if _can_read(service, team, actor, entry["acl"]) or _is_shared(service, team, entry)
+        ]
+        require_size(result, 8 * 1024 * 1024)
+        return result
+
+
+def version(service: "Studio", team: str, actor: str, logic_id: str, number: int) -> dict[str, Any]:
+    with service.lock:
+        reviews.authorize(service, team, actor, "read")
+        entry = service.get("logic_version", _key(logic_id, number), team, required=False)
+        if not entry or not (
+            _can_read(service, team, actor, entry["acl"]) or _is_shared(service, team, entry)
+        ):
+            raise _unavailable()
+        return entry["frozen"]
+
+
+def _entry_for_pin(service: "Studio", team: str, frozen: dict[str, Any]) -> dict[str, Any] | None:
+    entry = service.get(
+        "logic_version",
+        _key(frozen["id"], frozen["version"]),
+        team,
+        required=False,
+    )
+    if entry and digest(entry["frozen"]) != digest(frozen):
+        raise Denied("logic_conflict", "This logic identity already has different content.", 409)
+    return entry
+
+
+def _check_scope(
+    service: "Studio", team: str, actor: str, workflow_id: str, entry: dict[str, Any]
+) -> None:
+    acl = entry["acl"]
+    if acl["visibility"] == "shared":
+        return
+    if acl["workflow_id"] == workflow_id:
+        if _can_read(service, team, actor, acl):
+            return
+    elif _is_shared(service, team, entry):
+        return
+    raise Denied("logic_scope", "This definition is outside the authorized workflow scope.", 403)
+
+
+def workflow_access(
+    service: "Studio", team: str, actor: str, spec: Workflow, *, qualify: bool = False
+) -> None:
+    if spec.schema_version != 4:
+        return
+    reviews.authorize(service, team, actor, "read")
+    for pin in spec.logic_definitions.values():
+        frozen = pin.model_dump()
+        entry = _entry_for_pin(service, team, frozen)
+        if not entry:
+            if not qualify:
+                entry = _staged(service, team, spec.id, frozen)
+            if not entry:
+                raise Denied(
+                    "logic_unpublished", "Use an explicitly qualified, published logic version."
+                )
+        _check_scope(service, team, actor, spec.id, entry)
+        if qualify:
+            attestation = entry["attestation"]
+            definition = frozen["definition"]
+            expected = {
+                "digest": frozen["digest"],
+                "cases_digest": digest(definition["cases"]),
+                "language": definition["language"],
+                "evaluator": definition["evaluator"],
+                "profile": definition["profile"],
+                "analyzer": "unique/1",
+                "acknowledgement": attestation.get("acknowledgement"),
+            }
+            if attestation != expected:
+                raise Denied(
+                    "logic_integrity", "This qualification failed integrity verification.", 409
+                )
+
+
+def _pending_for_id(service: "Studio", team: str, logic_id: str) -> list[dict[str, Any]]:
+    return [
+        entry
+        for entry in service.items("logic_import_pin", team, -1)
+        if entry["frozen"]["id"] == logic_id
+    ]
+
+
+def _staged(
+    service: "Studio", team: str, workflow_id: str, frozen: dict[str, Any]
+) -> dict[str, Any] | None:
+    key = f"{workflow_id}/{_key(frozen['id'], frozen['version'])}"
+    entry = service.get("logic_import_pin", key, team, required=False)
+    return entry if entry and entry["frozen"] == frozen else None
+
+
+def prepare_import(
+    service: "Studio", team: str, actor: str, spec: Workflow
+) -> list[tuple[str, str, dict[str, Any]]]:
+    writes = []
+    current: dict[str, dict[str, Any]] = {}
+    for pin in spec.logic_definitions.values():
+        frozen = pin.model_dump()
+        existing = _entry_for_pin(service, team, frozen)
+        if existing:
+            _check_scope(service, team, actor, spec.id, existing)
+            continue
+        draft_record = service.get("logic_draft", pin.id, team, required=False)
+        if (
+            draft_record
+            or _versions(service, team, pin.id)
+            or _pending_for_id(service, team, pin.id)
+        ):
+            raise Denied(
+                "logic_conflict",
+                "Import as a new logic identity or use an exact local version.",
+                409,
+            )
+        _validate(pin.definition)
+        acl = {"owner": actor, "visibility": "private", "workflow_id": spec.id}
+        writes.append(
+            (
+                "logic_import_pin",
+                f"{spec.id}/{_key(pin.id, pin.version)}",
+                {"frozen": frozen, "acl": acl},
+            )
+        )
+        if pin.id not in current or pin.version > current[pin.id]["version"]:
+            current[pin.id] = frozen
+    for logic_id, frozen in current.items():
+        record = {
+            "id": logic_id,
+            "revision": 1,
+            "visibility": "private",
+            "workflow_id": spec.id,
+            "definition": frozen["definition"],
+            "digest": frozen["digest"],
+            "case_reasons": {},
+            "owner": actor,
+        }
+        writes.append(("logic_draft", logic_id, record))
+        writes.append(("logic_revision", _key(logic_id, 1), record))
+    return writes
+
+
+def qualify_import(
+    service: "Studio", team: str, actor: str, workflow_id: str, body: QualifyImport
+) -> list[dict[str, Any]]:
+    with service.lock:
+        reviews.authorize(service, team, actor, "author")
+        draft_record = service.get("draft", workflow_id, team)
+        if draft_record["revision"] != body.revision:
+            raise Denied("draft_conflict", "The imported workflow draft has changed.", 409)
+        spec = Workflow.model_validate(draft_record["spec"])
+        if spec.schema_version != 4 or set(body.acknowledgements) - set(spec.logic_definitions):
+            raise Denied("analysis_acknowledgement", "Acknowledge only exact imported definitions.")
+        workflow_access(service, team, actor, spec)
+        pending = []
+        result = []
+        for pin in spec.logic_definitions.values():
+            frozen = pin.model_dump()
+            result.append(frozen)
+            if _entry_for_pin(service, team, frozen):
+                continue
+            entry = _staged(service, team, workflow_id, frozen)
+            if not entry:
+                raise Denied(
+                    "logic_unpublished", "This definition is unavailable for qualification."
+                )
+            ack = body.acknowledgements.get(pin.digest)
+            pending.append(
+                (
+                    _key(pin.id, pin.version),
+                    {
+                        **entry,
+                        "attestation": _qualify(pin.definition, ack.model_dump() if ack else None),
+                    },
+                )
+            )
+        with service.db:
+            for key, entry in pending:
+                service._insert("logic_version", key, team, entry)
+        return result
+
+
+def usage(service: "Studio", team: str, actor: str, logic_id: str) -> list[dict[str, Any]]:
+    with service.lock:
+        if not versions(service, team, actor, logic_id):
+            return []
+        result = []
+        for kind in ("draft", "release"):
+            for record in service.items(kind, team, -1):
+                spec = Workflow.model_validate(
+                    record["spec"] if kind == "draft" else record["material"]["spec"]
+                )
+                if spec.schema_version != 4:
+                    continue
+                try:
+                    workflow_access(service, team, actor, spec)
+                except Denied as error:
+                    if error.status != 403:
+                        raise
+                    continue
+                for node in spec.nodes:
+                    if node.logic and node.logic.id == logic_id:
+                        pointer = {
+                            "workflow_id": spec.id,
+                            "node_id": node.id,
+                            "version": node.logic.version,
+                            "digest": node.logic.digest,
+                        }
+                        if kind == "draft":
+                            pointer["revision"] = record["revision"]
+                        else:
+                            pointer["release_id"] = record["id"]
+                        result.append(pointer)
+        require_size(result, 8 * 1024 * 1024)
+        return result

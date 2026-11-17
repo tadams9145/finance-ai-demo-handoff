@@ -7,6 +7,7 @@ import threading
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from pathlib import Path
+from time import monotonic
 from typing import Any, Literal, overload
 from uuid import uuid4
 
@@ -21,8 +22,11 @@ from eva_workflow_sdk.contracts import (
     loads_document,
 )
 from eva_workflow_sdk.event_models import EventPage, EventType
+from eva_workflow_sdk.logic_contract import logic_fields
+from eva_workflow_sdk.models import Evidence
+from eva_workflow_sdk.release_contract import ReleaseContract
 
-from . import finance, reviews
+from . import custom_logic, finance, reviews
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
 from .run_events import append_event, event_page, workspace_key
@@ -131,6 +135,27 @@ class Studio:
                         "The recovery limit was reached. Inspect the retained evidence.",
                     )
                 else:
+                    if execution["phase"] == "evaluating":
+                        try:
+                            self._verify_pure_checkpoint(team, run)
+                        except (Denied, KeyError, ValueError, StopIteration):
+                            self.block(
+                                team,
+                                run_id,
+                                "checkpoint_integrity",
+                                "The interrupted pure step failed verification.",
+                            )
+                            continue
+                        execution["resume_evaluation"] = execution.pop("evaluation")
+                        execution["phase"] = "ready"
+                    elif execution["phase"] != "ready":
+                        self.block(
+                            team,
+                            run_id,
+                            "checkpoint_integrity",
+                            "The interrupted step could not be classified safely.",
+                        )
+                        continue
                     run["status"] = "recovering"
                     execution["epoch"] += 1
                     self._event(run, "recovery_queued")
@@ -285,9 +310,11 @@ class Studio:
             (kind, key, team, encoded(body), digest(body)),
         )
 
-    def import_preview(self, team: str, document: str) -> dict[str, Any]:
+    def import_preview(self, team: str, document: str, *, logic: bool = False) -> dict[str, Any]:
         try:
-            data = loads_document(document)
+            data = loads_document(document, max_bytes=16 * 1024 * 1024 if logic else 65536)
+            if logic and (data.get("format"), data.get("version")) != ("eva.workflow.bundle", 2):
+                raise ValueError("Logic import requires bundle schema 2.")
             if data.get("format") == "eva.workflow.bundle":
                 bundle = WorkflowBundle.load(document)
                 spec, ops, tests = (
@@ -297,6 +324,8 @@ class Studio:
                 )
             else:
                 spec, ops, tests = Workflow.model_validate(data), [], []
+            if logic != (spec.schema_version == 4):
+                raise ValueError("Use the matching workflow import route.")
             for op in ops:
                 finance.verify_operation(op)
             issues = validate(spec, {**self.catalog(team), **{op.id: op for op in ops}})
@@ -312,9 +341,18 @@ class Studio:
             "issues": [i.model_dump() for i in issues],
         }
 
-    def import_workflow(self, team: str, document: str) -> dict[str, Any]:
+    def import_workflow(
+        self,
+        team: str,
+        document: str,
+        *,
+        logic: bool = False,
+        actor: str = "author",
+    ) -> dict[str, Any]:
         with self.lock:
-            preview = self.import_preview(team, document)
+            if logic:
+                reviews.authorize(self, team, actor, "author")
+            preview = self.import_preview(team, document, logic=logic)
             if not preview["valid"]:
                 raise Denied("invalid_workflow", "Resolve the workflow issues before importing.")
             spec = Workflow.model_validate(preview["workflow"])
@@ -345,7 +383,10 @@ class Studio:
             if len(self.items("operation", team, -1)) + len(new) > 100:
                 raise Denied("catalog_limit", "The workspace operation limit was reached.", 409)
             record = {"spec": spec.model_dump(), "revision": 1, "saved_at": now()}
+            new_definitions = custom_logic.prepare_import(self, team, actor, spec) if logic else []
             with self.db:
+                for kind, key, definition in new_definitions:
+                    self._insert(kind, key, team, definition)
                 for op in new:
                     self._insert(
                         "operation", op.id, team, {"operation": op.model_dump(), "status": "draft"}
@@ -354,9 +395,12 @@ class Studio:
                 self._insert("suite", spec.id, team, {"tests": preview["tests"]})
             return record
 
-    def export_bundle(self, team: str, workflow_id: str) -> WorkflowBundle:
+    def export_bundle(
+        self, team: str, workflow_id: str, *, actor: str = "author"
+    ) -> WorkflowBundle:
         with self.lock:
             spec = Workflow.model_validate(self.get("draft", workflow_id, team)["spec"])
+            custom_logic.workflow_access(self, team, actor, spec)
             ops = [
                 Operation.model_validate(self.get("operation", key, team)["operation"])
                 for key in sorted({n.operation for n in spec.nodes if n.operation})
@@ -371,9 +415,26 @@ class Studio:
                     "Check the workflow and its test inputs before exporting a bundle.",
                 ) from None
 
-    def save(self, team: str, spec: Workflow, revision: int) -> dict[str, Any]:
+    def save(
+        self,
+        team: str,
+        spec: Workflow,
+        revision: int,
+        *,
+        actor: str = "author",
+    ) -> dict[str, Any]:
         with self.lock:
+            if spec.schema_version == 4:
+                reviews.authorize(self, team, actor, "author")
+                custom_logic.workflow_access(self, team, actor, spec)
+                custom_logic.require_size(
+                    {"spec": spec.model_dump(), "revision": revision}, 8 * 1024 * 1024 - 256
+                )
             old = self.get("draft", spec.id, team, required=False)
+            if old and old["spec"].get("schema_version") == 4:
+                custom_logic.workflow_access(
+                    self, team, actor, Workflow.model_validate(old["spec"])
+                )
             if revision != (old["revision"] if old else 0):
                 raise Denied(
                     "draft_conflict",
@@ -388,7 +449,9 @@ class Studio:
             self.put("draft", spec.id, team, record)
             return record
 
-    def publish(self, team: str, workflow_id: str, revision: int) -> dict[str, Any]:
+    def publish(
+        self, team: str, workflow_id: str, revision: int, *, actor: str = "author"
+    ) -> dict[str, Any]:
         with self.lock:
             draft = self.get("draft", workflow_id, team)
             if revision != draft["revision"]:
@@ -396,6 +459,9 @@ class Studio:
                     "draft_conflict", "Save and validate the latest draft before publishing.", 409
                 )
             spec = Workflow.model_validate(draft["spec"])
+            if spec.schema_version == 4:
+                reviews.authorize(self, team, actor, "author")
+                custom_logic.workflow_access(self, team, actor, spec, qualify=True)
             issues = validate(spec, self.catalog(team))
             if issues:
                 raise Denied("invalid_workflow", issues[0].message)
@@ -421,6 +487,17 @@ class Studio:
                 "material": material,
                 "created_at": now(),
             }
+            if spec.schema_version == 4:
+                contract_data = {"schema_version": 2, "release": record}
+                custom_logic.require_size(contract_data, 8 * 1024 * 1024)
+                try:
+                    contract = ReleaseContract.model_validate(contract_data)
+                    custom_logic.require_size(contract.manifest("0.10.0"), 256 * 1024)
+                    self.export_bundle(team, workflow_id, actor=actor)
+                except ValueError:
+                    raise Denied(
+                        "invalid_release", "Check the frozen release and bundle material."
+                    ) from None
             if finance_pin is None:
                 self.put("release", record["id"], team, record)
             else:
@@ -502,6 +579,8 @@ class Studio:
             spec = Workflow.model_validate(release["material"]["spec"])
             is_finance = finance.protected(spec)
             needs_review = any(n.kind == "review" for n in spec.nodes)
+            if spec.schema_version == 4:
+                reviews.authorize(self, team, actor, "submit")
             if needs_review:
                 if not durable:
                     raise Denied(
@@ -537,7 +616,7 @@ class Studio:
                 "created_at": self.clock() if is_finance else now(),
                 "finished_at": None,
             }
-            if needs_review:
+            if needs_review or spec.schema_version == 4:
                 run["_submitter"] = actor
             if durable:
                 if len(self._pending_run_keys(team)) >= 100:
@@ -566,11 +645,19 @@ class Studio:
         """Durably admit without executing. Same request key always names the same run."""
         return self._admit(team, release_id, inputs, key, durable=True, actor=actor)
 
-    def run(self, team: str, release_id: str, inputs: dict[str, Any], key: str) -> dict[str, Any]:
+    def run(
+        self,
+        team: str,
+        release_id: str,
+        inputs: dict[str, Any],
+        key: str,
+        *,
+        actor: str = "author",
+    ) -> dict[str, Any]:
         from .graph import execute
 
         with self.lock:
-            admitted = self._admit(team, release_id, inputs, key)
+            admitted = self._admit(team, release_id, inputs, key, actor=actor)
             run_id = admitted["id"]
             if admitted["status"] != "running" or admitted.get("execution"):
                 return admitted
@@ -623,13 +710,50 @@ class Studio:
             raise Denied("worker_fenced", "This worker no longer owns the run.", 409)
         return run
 
+    def _verify_pure_checkpoint(self, team: str, run: dict[str, Any]) -> None:
+        execution = run["_execution"]
+        checkpoint = execution["evaluation"]
+        release = self.release(team, run["release_id"])
+        if release["digest"] != run["release_digest"]:
+            raise Denied("checkpoint_integrity", "The interrupted release is unavailable.", 409)
+        spec = Workflow.model_validate(release["material"]["spec"])
+        node = next(n for n in spec.nodes if n.id == run["next_node"])
+        started = run["steps"][-1]
+        if (
+            node.kind != "logic"
+            or node.logic is None
+            or checkpoint
+            != {
+                "node_id": node.id,
+                "pin": node.logic.model_dump(),
+                "input_digest": started["input_digest"],
+                "epoch": execution["epoch"],
+                "attempt": execution["node_attempts"][node.id],
+                "invocation_id": started["invocation_id"],
+            }
+            or started["node_id"] != node.id
+            or started["status"] != "started"
+            or node.id in run["receipts"]
+            or not (1 <= checkpoint["attempt"] <= 3)
+        ):
+            raise Denied(
+                "checkpoint_integrity", "The interrupted pure step failed verification.", 409
+            )
+
     def _assert_invocation(
-        self, team: str, run_id: str, epoch: int, invocation: str
+        self,
+        team: str,
+        run_id: str,
+        epoch: int,
+        invocation: str,
+        *,
+        evaluation: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         run = self.assert_worker(team, run_id, epoch)
         if (
             run["status"] != "running"
-            or run["_execution"]["phase"] != "dispatching"
+            or run["_execution"]["phase"] != ("evaluating" if evaluation else "dispatching")
+            or run["_execution"].get("evaluation") != evaluation
             or run["steps"][-1].get("invocation_id") != invocation
         ):
             raise Denied("worker_fenced", "This invocation no longer owns the step.", 409)
@@ -697,6 +821,8 @@ class Studio:
             # Verify retained receipts before allowing any checkpoint to resume.
             self.view(team, run_id)
             spec = Workflow.model_validate(release["material"]["spec"])
+            if spec.schema_version == 4:
+                reviews.authorize(self, team, run["_submitter"], "submit")
             if validate(spec, self.catalog(team)):
                 raise Denied(
                     "release_unavailable", "A required operation is no longer approved.", 409
@@ -772,6 +898,23 @@ class Studio:
             or receipt["release_digest"] != run["release_digest"]
         ):
             raise Denied("evidence_integrity", "The receipt failed its integrity check.", 409)
+        if receipt.get("logic") is not None or receipt["operation_id"] == "logic":
+            try:
+                typed = Evidence.model_validate(receipt)
+                raw = self.release(team, run["release_id"])
+                spec = Workflow.model_validate(raw["material"]["spec"])
+                node = next(n for n in spec.nodes if n.id == receipt["node_id"])
+                if typed.logic is None or node.kind != "logic" or typed.logic.pin != node.logic:
+                    raise ValueError("The evidence pin must match the frozen release.")
+                frozen = spec.logic_definitions[typed.logic.pin.digest]
+                if typed.logic.evaluator != frozen.definition["evaluator"]:
+                    raise ValueError("The evidence evaluator must match the frozen declaration.")
+                if typed.logic.error is not None and typed.payload:
+                    raise ValueError("An unsuccessful evaluation cannot produce output.")
+            except (ValueError, KeyError, StopIteration):
+                raise Denied(
+                    "evidence_integrity", "The logic receipt failed its integrity check.", 409
+                ) from None
         return receipt
 
     def step(self, team: str, run_id: str, node_id: str, *, epoch: int | None = None) -> str:
@@ -814,7 +957,10 @@ class Studio:
             timestamp = self.clock if is_finance else now
             if is_finance:
                 finance.eligible(self, team, run)
-            values, lineage, classes = {}, {}, {}
+            values: dict[str, Any] = {}
+            lineage: dict[str, Any] = {}
+            classes: dict[str, str] = {}
+            tainted = False
             for field, binding in node.bindings.items():
                 if binding.source == "input":
                     source, origin, ref = run["inputs"], "caller", None
@@ -832,6 +978,9 @@ class Studio:
                             release["material"]["operations"][source_node.operation]
                         )
                         declared = fields_map(source_operation.outputs)
+                    elif source_node.kind == "logic" and source_node.logic is not None:
+                        frozen_source = spec.logic_definitions[source_node.logic.digest]
+                        declared = fields_map(logic_fields(frozen_source.definition, "outputs"))
                     elif source_node.kind == "condition":
                         declared = {"outcome": FieldSpec(name="outcome")}
                     else:
@@ -847,7 +996,8 @@ class Studio:
                     raise Denied(
                         "invalid_binding", "A mapped source field is unavailable or invalid."
                     ) from None
-                if origin == "ai_draft" and node.kind != "publish":
+                tainted = tainted or origin == "ai_draft"
+                if origin == "ai_draft" and node.kind not in ("publish", "logic"):
                     raise Denied(
                         "draft_authority",
                         "AI output cannot authorize a source read or decision.",
@@ -874,26 +1024,51 @@ class Studio:
                 )
                 self._assert_approved(team, operation)
                 check_payload(operation.inputs, values)
+            invocation = "inv_" + uuid4().hex[:24]
+            evaluation = None
+            started_step = {
+                "sequence": len(run["steps"]) + 1,
+                "node_id": node_id,
+                "label": node.label,
+                "status": "started",
+                "time": timestamp(),
+                "invocation_id": invocation,
+            }
             if execution:
                 attempts = execution["node_attempts"].get(node_id, 0)
                 if attempts >= 3:
                     raise Denied("retry_limit", "This step reached its three-attempt limit.")
                 execution["node_attempts"][node_id] = attempts + 1
+                resume = execution.pop("resume_evaluation", None)
+                if resume and (
+                    node.logic is None
+                    or resume["node_id"] != node_id
+                    or resume["pin"] != node.logic.model_dump()
+                    or resume["input_digest"] != digest(values)
+                    or resume["attempt"] != attempts
+                    or resume["epoch"] >= epoch
+                ):
+                    raise Denied(
+                        "checkpoint_integrity", "The interrupted inputs failed verification.", 409
+                    )
                 execution["phase"] = "dispatching"
-            invocation = "inv_" + uuid4().hex[:24]
-            run["steps"].append(
-                {
-                    "sequence": len(run["steps"]) + 1,
-                    "node_id": node_id,
-                    "label": node.label,
-                    "status": "started",
-                    "time": timestamp(),
-                    "invocation_id": invocation,
-                }
-            )
+                if node.kind == "logic" and node.logic is not None:
+                    started_step["input_digest"] = digest(values)
+                    evaluation = {
+                        "node_id": node_id,
+                        "pin": node.logic.model_dump(),
+                        "input_digest": started_step["input_digest"],
+                        "epoch": epoch,
+                        "attempt": attempts + 1,
+                        "invocation_id": invocation,
+                    }
+                    execution.update(phase="evaluating", evaluation=evaluation)
+            run["steps"].append(started_step)
             self.put("run", run_id, team, run)
             if execution:
                 self._boundary("before_dispatch", run_id, node_id)
+            logic_evidence = None
+            logic_error = None
             if operation:
                 try:
                     if execution:
@@ -931,6 +1106,39 @@ class Studio:
                 origin = (
                     "ai_draft" if operation.connection == "scripted-model" else "synthetic_source"
                 )
+            elif node.kind == "logic" and node.logic is not None:
+                frozen = spec.logic_definitions[node.logic.digest]
+                deadline = monotonic() + 5
+                self.lock.release()
+                try:
+                    evaluated = custom_logic.logic_engine.evaluate_definition(
+                        frozen.definition, values
+                    )
+                finally:
+                    self.lock.acquire()
+                if monotonic() > deadline:
+                    raise Denied(
+                        "evaluation_deadline",
+                        "The evaluation exceeded its operational deadline.",
+                        503,
+                    )
+                logic_evidence = {
+                    "pin": node.logic.model_dump(),
+                    "evaluator": frozen.definition["evaluator"],
+                    "explanation": evaluated["explanation"],
+                }
+                if evaluated["kind"] == "output":
+                    payload = evaluated["outputs"]
+                    check_payload(logic_fields(frozen.definition, "outputs"), payload)
+                else:
+                    logic_error = {
+                        key: evaluated[key]
+                        for key in ("kind", "code", "field", "clause_id")
+                        if key in evaluated
+                    }
+                    logic_evidence["error"] = logic_error
+                    payload = {}
+                origin = "ai_draft" if tainted else "derived"
             elif node.kind == "condition":
                 value = values.get("value")
                 same_kind = type(value) is type(node.equals) or (
@@ -953,6 +1161,7 @@ class Studio:
             if execution:
                 self._boundary("after_dispatch", run_id, node_id)
                 execution["phase"] = "ready"
+                execution.pop("evaluation", None)
             receipt_id = "rcp_" + uuid4().hex[:24]
             receipt = {
                 "id": receipt_id,
@@ -969,6 +1178,8 @@ class Studio:
                 "captured_at": timestamp(),
                 "integrity": "verified",
             }
+            if logic_evidence is not None:
+                receipt["logic"] = logic_evidence
             run["receipts"][node_id] = receipt_id
             run["steps"].append(
                 {
@@ -982,7 +1193,20 @@ class Studio:
                 }
             )
             saved = None
-            if node.kind == "publish":
+            if logic_error is not None:
+                failed_step = run["steps"][-1]
+                failed_step.update(status="blocked", code=logic_error["code"])
+                del failed_step["outcome"]
+                run.update(
+                    status="blocked",
+                    reason={
+                        "code": logic_error["code"],
+                        "message": "The logic evaluation stopped.",
+                    },
+                    finished_at=timestamp(),
+                )
+                self._event(run, "blocked")
+            elif node.kind == "publish":
                 if run.get("_review_id"):
                     saved = reviews.record(self, team, run["_review_id"])
                     reviews.live(self, team, run, saved)
@@ -1010,7 +1234,9 @@ class Studio:
             with finance.transaction(self) if is_finance else self.db:
                 if execution:
                     assert epoch is not None
-                    self._assert_invocation(team, run_id, epoch, invocation)
+                    self._assert_invocation(team, run_id, epoch, invocation, evaluation=evaluation)
+                    if spec.schema_version == 4:
+                        reviews.authorize(self, team, run["_submitter"], "submit")
                 if is_finance:
                     finance.eligible(self, team, run)
                 if operation and execution:
@@ -1033,6 +1259,8 @@ class Studio:
                 finance.write(self, team, "run", run_id, run)
             if execution:
                 self._boundary("after_commit", run_id, node_id)
+            if logic_error is not None:
+                raise Denied(logic_error["code"], "The logic evaluation stopped.")
             return outcome
 
     @staticmethod
@@ -1127,6 +1355,9 @@ class Studio:
                 for k, v in run.items()
                 if k not in ("team", "next_node") and not k.startswith("_")
             }
+            view["steps"] = [
+                {k: v for k, v in step.items() if k != "input_digest"} for step in run["steps"]
+            ]
             if run.get("_review_id"):
                 saved = reviews.record(self, team, run["_review_id"])
                 reviews.binding(self, team, run, saved)

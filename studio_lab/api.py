@@ -9,6 +9,7 @@ from typing import Annotated, Any, Literal
 
 from eva_workflow_sdk.bundles import ConnectorPack, WorkflowBundle
 from eva_workflow_sdk.event_models import EVENT_CURSOR_PATTERN, EventPage
+from eva_workflow_sdk.logic_contract import FrozenLogic
 from eva_workflow_sdk.models import Evidence, RunId, RunView
 from eva_workflow_sdk.release_contract import ReleaseContract, ReleaseRecord
 from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
@@ -17,7 +18,7 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field
 
-from . import __version__, finance, finance_events, reviews
+from . import __version__, custom_logic, finance, finance_events, reviews
 from .api_audit import AuditedAPI
 from .api_models import (
     Capabilities,
@@ -34,7 +35,7 @@ from .api_models import (
     ValidationRecord,
     runtime_capabilities,
 )
-from .contracts import Denied, Operation, RunRequest, Wire, Workflow, json_schema
+from .contracts import Denied, Name, Operation, RunRequest, Wire, Workflow, encoded, json_schema
 from .finance_models import (
     CaseAssignment,
     CaseId,
@@ -49,7 +50,7 @@ from .finance_models import (
     RequestIntent,
 )
 from .runtime import Studio
-from .strict_json import StrictJSONRoute
+from .strict_json import BoundedBody, StrictJSONRoute
 from .validation import validate
 
 
@@ -125,11 +126,6 @@ def create_app(
                 {"code": "origin_denied", "message": "Use this studio from its local address."},
                 status_code=403,
             )
-        if len(await request.body()) > 65536:
-            return JSONResponse(
-                {"code": "request_too_large", "message": "The request is too large."},
-                status_code=413,
-            )
         try:
             response = await call_next(request)
         except Exception:
@@ -143,6 +139,8 @@ def create_app(
         response.headers["Cache-Control"] = "no-store"
         response.headers["X-Content-Type-Options"] = "nosniff"
         return response
+
+    app.add_middleware(BoundedBody)
 
     @app.exception_handler(Denied)
     async def denied(_request: Request, error: Denied) -> JSONResponse:
@@ -326,33 +324,156 @@ def create_app(
         return service.import_workflow(team, body.document)
 
     @app.get("/api/workflows/{workflow_id}/bundle", response_model=WorkflowBundle)
-    def export_bundle(workflow_id: str, team: Team) -> dict[str, Any]:
-        return service.export_bundle(team, workflow_id).model_dump()
+    def export_bundle(workflow_id: str, request: Request, team: Team) -> dict[str, Any]:
+        return service.export_bundle(team, workflow_id, actor=subject(request)).model_dump()
+
+    def visible_draft(team: str, actor: str, record: dict[str, Any]) -> bool:
+        try:
+            custom_logic.workflow_access(
+                service, team, actor, Workflow.model_validate(record["spec"])
+            )
+        except Denied as error:
+            if error.status != 403:
+                raise
+            return False
+        return True
 
     @app.get("/api/workflows", response_model=list[DraftRecord], response_model_exclude_unset=True)
-    def workflows(team: Team) -> list[dict[str, Any]]:
-        return service.items("draft", team)
+    def workflows(request: Request, team: Team) -> list[dict[str, Any]]:
+        with service.lock:
+            records = [
+                record
+                for record in service.items("draft", team)
+                if visible_draft(team, subject(request), record)
+            ]
+            custom_logic.require_size(records, 8 * 1024 * 1024)
+            return records
 
     @app.get("/api/workflows/{workflow_id}")
-    def workflow(workflow_id: str, team: Team) -> DraftRecord:
-        return DraftRecord.model_validate(service.get("draft", workflow_id, team))
+    def workflow(workflow_id: str, request: Request, team: Team) -> DraftRecord:
+        with service.lock:
+            record = service.get("draft", workflow_id, team)
+            if not visible_draft(team, subject(request), record):
+                raise Denied("unavailable", "This workflow is not available.", 404)
+            return DraftRecord.model_validate(record)
 
     @app.put("/api/workflows/{workflow_id}", response_model=DraftRecord)
-    def save(workflow_id: str, body: SaveRequest, team: Team) -> dict[str, Any]:
+    def save(workflow_id: str, body: SaveRequest, request: Request, team: Team) -> dict[str, Any]:
+        if body.spec.schema_version == 4:
+            raise Denied("logic_route_required", "Save schema 4 on the logic workflow route.")
         if workflow_id != body.spec.id:
             raise Denied("workflow_mismatch", "The workflow ID must match its address.")
-        return service.save(team, body.spec, body.revision)
+        return service.save(team, body.spec, body.revision, actor=subject(request))
+
+    @app.put("/api/logic/workflows/{workflow_id}", response_model=DraftRecord)
+    def save_logic_workflow(
+        workflow_id: str, body: SaveRequest, request: Request, team: Team
+    ) -> dict[str, Any]:
+        if body.spec.schema_version != 4 or workflow_id != body.spec.id:
+            raise Denied("workflow_mismatch", "Supply schema 4 and match the workflow address.")
+        return service.save(team, body.spec, body.revision, actor=subject(request))
 
     @app.post("/api/validate", response_model=ValidationRecord)
     def validation(body: Workflow, team: Team) -> dict[str, Any]:
+        if body.schema_version == 4:
+            raise Denied("logic_route_required", "Validate schema 4 on the logic validation route.")
         issues = validate(body, service.catalog(team))
         return {"valid": not issues, "issues": [i.model_dump() for i in issues]}
 
+    @app.post("/api/logic/validate", response_model=ValidationRecord)
+    def logic_validation(body: Workflow, request: Request, team: Team) -> dict[str, Any]:
+        if body.schema_version != 4:
+            raise Denied("logic_route_required", "Supply a schema 4 workflow.")
+        with service.lock:
+            custom_logic.workflow_access(service, team, subject(request), body)
+            issues = validate(body, service.catalog(team))
+        return {"valid": not issues, "issues": [i.model_dump() for i in issues]}
+
+    @app.post("/api/logic/parse", response_model=custom_logic.ParsedExpression)
+    def parse_logic(body: custom_logic.ParseLogic, team: Team) -> dict[str, Any]:
+        try:
+            expr = custom_logic.logic_engine.parse_expression(body.source, id_prefix=body.id_prefix)
+        except ValueError as error:
+            raise Denied("invalid_expression", str(error)) from None
+        return {"expr": expr}
+
+    @app.get(
+        "/api/logic/definitions",
+        response_model=list[custom_logic.LogicIndex],
+        response_model_exclude_unset=True,
+    )
+    def logic_drafts(request: Request, team: Team) -> list[dict[str, Any]]:
+        return custom_logic.drafts(service, team, subject(request))
+
+    @app.get("/api/logic/definitions/{logic_id}", response_model=custom_logic.LogicDraftRecord)
+    def logic_draft(logic_id: Name, request: Request, team: Team) -> dict[str, Any]:
+        return custom_logic.draft(service, team, subject(request), logic_id)
+
+    @app.put("/api/logic/definitions/{logic_id}", response_model=custom_logic.LogicDraftRecord)
+    def save_logic(
+        logic_id: Name, body: custom_logic.SaveLogic, request: Request, team: Team
+    ) -> dict[str, Any]:
+        return custom_logic.save(service, team, subject(request), logic_id, body)
+
+    @app.post("/api/logic/definitions/{logic_id}/test", response_model=custom_logic.LogicTestRecord)
+    def test_logic(
+        logic_id: Name, body: custom_logic.TestLogic, request: Request, team: Team
+    ) -> dict[str, Any]:
+        return custom_logic.test(service, team, subject(request), logic_id, body)
+
+    @app.post("/api/logic/definitions/{logic_id}/publish", response_model=FrozenLogic)
+    def publish_logic(
+        logic_id: Name, body: custom_logic.PublishLogic, request: Request, team: Team
+    ) -> dict[str, Any]:
+        return custom_logic.publish(service, team, subject(request), logic_id, body)
+
+    @app.get("/api/logic/definitions/{logic_id}/versions", response_model=list[FrozenLogic])
+    def logic_versions(logic_id: Name, request: Request, team: Team) -> list[dict[str, Any]]:
+        return custom_logic.versions(service, team, subject(request), logic_id)
+
+    @app.get("/api/logic/definitions/{logic_id}/versions/{version}", response_model=FrozenLogic)
+    def logic_version(logic_id: Name, version: int, request: Request, team: Team) -> dict[str, Any]:
+        return custom_logic.version(service, team, subject(request), logic_id, version)
+
+    @app.get(
+        "/api/logic/definitions/{logic_id}/usage",
+        response_model=list[custom_logic.LogicUsage],
+        response_model_exclude_unset=True,
+    )
+    def logic_usage(logic_id: Name, request: Request, team: Team) -> list[dict[str, Any]]:
+        return custom_logic.usage(service, team, subject(request), logic_id)
+
+    @app.post("/api/logic/import/preview", response_model=ImportPreviewRecord)
+    def logic_import_preview(body: custom_logic.LogicImport, team: Team) -> dict[str, Any]:
+        custom_logic.require_size(body.document, 8 * 1024 * 1024)
+        return service.import_preview(team, encoded(body.document), logic=True)
+
+    @app.post("/api/logic/import", status_code=201, response_model=DraftRecord)
+    def logic_import(
+        body: custom_logic.LogicImport, request: Request, team: Team
+    ) -> dict[str, Any]:
+        custom_logic.require_size(body.document, 8 * 1024 * 1024)
+        return service.import_workflow(
+            team,
+            encoded(body.document),
+            logic=True,
+            actor=subject(request),
+        )
+
+    @app.post("/api/logic/workflows/{workflow_id}/qualify", response_model=list[FrozenLogic])
+    def qualify_logic_import(
+        workflow_id: Name, body: custom_logic.QualifyImport, request: Request, team: Team
+    ) -> list[dict[str, Any]]:
+        return custom_logic.qualify_import(service, team, subject(request), workflow_id, body)
+
     @app.post("/api/workflows/{workflow_id}/publish", response_model=ReleaseRecord)
-    def publish(workflow_id: str, body: PublishRequest, team: Team) -> JSONResponse:
-        # Return the committed record exactly. A second semantic check here could
-        # report an ambiguous failure after the release transaction has committed.
-        return JSONResponse(service.publish(team, workflow_id, body.revision))
+    def publish(
+        workflow_id: str, body: PublishRequest, request: Request, team: Team
+    ) -> JSONResponse:
+        # Return the committed record exactly.
+        return JSONResponse(
+            service.publish(team, workflow_id, body.revision, actor=subject(request))
+        )
 
     @app.get("/api/releases", response_model=list[ReleaseSummary])
     def releases(team: Team) -> list[dict[str, Any]]:
@@ -366,7 +487,11 @@ def create_app(
             reviews.authorize(service, team, actor, "read")
             try:
                 raw = service.release(team, release_id)
-                contract = ReleaseContract.model_validate({"schema_version": 1, "release": raw})
+                spec = Workflow.model_validate(raw["material"]["spec"])
+                custom_logic.workflow_access(service, team, actor, spec)
+                contract = ReleaseContract.model_validate(
+                    {"schema_version": 2 if spec.schema_version == 4 else 1, "release": raw}
+                )
                 if contract.release.id != release_id:
                     raise ValueError("Release identity mismatch.")
             except (ValueError, TypeError, KeyError, RecursionError):
@@ -394,8 +519,10 @@ def create_app(
     @app.post(
         "/api/runs", status_code=201, response_model=RunView, response_model_exclude_unset=True
     )
-    def run(body: RunRequest, team: Team) -> dict[str, Any]:
-        return service.run(team, body.release_id, body.inputs, body.idempotency_key)
+    def run(body: RunRequest, request: Request, team: Team) -> dict[str, Any]:
+        return service.run(
+            team, body.release_id, body.inputs, body.idempotency_key, actor=subject(request)
+        )
 
     @app.post(
         "/api/submissions",
