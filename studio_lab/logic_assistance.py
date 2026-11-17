@@ -259,10 +259,19 @@ def import_candidate(definition: _JSON, fmt: str, source: str, mapping: _JSON) -
         if fmt == "spreadsheet_formula":
             if set(mapping) != {"cells", "target"} or type(mapping["cells"]) is not dict:
                 raise _mapping("Choose a derived field and map cell references to fields.")
+            checker = Program(draft).checker
             names = {item["name"] for item in draft["inputs"]}
             for item in draft["derived"]:
                 if item["name"] == mapping["target"]:
                     item["expr"] = _spreadsheet(source, mapping["cells"], names, prefix)
+                    # Spreadsheet text comparison uses different case/collation rules.
+                    # Require a numeric comparison even for IF-produced operands.
+                    for node in _expressions(item["expr"]):
+                        if node["op"] in {"eq", "ne", "lt", "le", "gt", "ge"} and any(
+                            checker.infer(arg).kind not in {"integer", "decimal"}
+                            for arg in node["args"]
+                        ):
+                            raise _unsupported("Imported comparisons require two numeric operands.")
                     break
                 names.add(item["name"])
             else:

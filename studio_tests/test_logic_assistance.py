@@ -140,3 +140,24 @@ def test_provider_is_deterministic_never_changes_tests_and_requires_author_choic
     assert not check_examples(a["proposal"])["passed"]
     unresolved = provider.propose(d, "Improve it", "target")
     assert unresolved["questions"] and unresolved["proposal"] is None
+
+
+@pytest.mark.parametrize("source", ["=IF(A1=B1,1,0)", "=IF(IF(TRUE,A1,B1)>B1,1,0)"])
+def test_text_comparisons_do_not_silently_change_spreadsheet_collation(source):
+    d = base()
+    d["inputs"] += [{"name": "upper", "type": "string"}, {"name": "lower", "type": "string"}]
+    d["cases"] = [
+        {
+            "id": "mixed-case",
+            "inputs": {"age": 1, "upper": "Y", "lower": "y"},
+            "expect": {"kind": "output", "outputs": {"remaining": 1}},
+        }
+    ]
+    r = import_candidate(
+        d,
+        "spreadsheet_formula",
+        source,
+        {"cells": {"A1": "upper", "B1": "lower"}, "target": "remaining"},
+    )
+    assert r["status"] == "unsupported" and r["proposal"] is None
+    assert "numeric" in r["diagnostics"][0]["message"]
