@@ -43,8 +43,14 @@ _DYNAMIC = {
     "/api/logic/workflows/{workflow_id}": "Only schema version 4 uses this 16 MiB raw save envelope.",
     "/api/logic/validate": "Validates schema version 4 bindings using exact pinned definitions and the approved operation catalog.",
     "/api/logic/import": "Bundle version 2 creates a new draft within the 16 MiB raw envelope.",
-    "/api/logic/workflows/{workflow_id}/qualify": "Qualifies staged imported definitions for the exact workflow revision.",
+    "/api/logic/workflows/{workflow_id}/qualify": "Shows required case comparisons and qualifies staged definitions for the exact workflow revision.",
     "/api/logic/import/preview": "Validates a bundle version 2 without writing records.",
+    "/api/logic/assistance/import": "Converts bounded CSV, JSON or a supported spreadsheet expression into a proposal without saving.",
+    "/api/logic/assistance/propose": "Returns an editable proposal from the deterministic offline provider.",
+    "/api/logic/assistance/test": "Tests proposal data without authorizing publication.",
+    "/api/logic/extensions": "Lists bounded local extension examples and their exact execution contracts.",
+    "/api/logic/runs/{run_id}/reconcile": "Inspects or explicitly reconciles the original synthetic service intent without replay.",
+    "/api/runs/{run_id}/children": "Lists the isolated child runs bound to this parent run.",
     "/api/logic/parse": "Parses supported expression text into a bounded AST for editing.",
     "/api/catalog": "Each operation includes its own request and response JSON Schema. The advertised synthetic operation endpoints are metadata and are not HTTP routes.",
     "/api/operations": "Example and fixture values follow the operation's input and output field declarations.",
@@ -142,8 +148,36 @@ def _request_examples() -> dict[str, Any]:
             "logic_definitions": {pin["digest"]: {**pin, "definition": definition}},
         }
     )
+    import_base = {
+        **definition,
+        "derived": [
+            {
+                "id": "derived-count",
+                "name": "adjusted",
+                "expr": {
+                    "id": "adjusted-base",
+                    "op": "ref",
+                    "name": "count",
+                },
+            }
+        ],
+    }
     import_example = {"document": WorkflowBundle.build(logic_workflow, []).model_dump(mode="json")}
     return {
+        "/api/logic/runs/{run_id}/reconcile": {"node_id": "write"},
+        "/api/logic/assistance/import": {
+            "definition": import_base,
+            "format": "spreadsheet_formula",
+            "source": "=A1+1",
+            "mapping": {"cells": {"A1": "count"}, "target": "adjusted"},
+        },
+        "/api/logic/assistance/propose": {
+            "definition": definition,
+            "provider": "offline-fixture/1",
+            "instruction": "Set literal to false",
+            "clause_id": "yes",
+        },
+        "/api/logic/assistance/test": {"definition": definition},
         "/api/logic/parse": {"source": "1 + 2", "id_prefix": "sum"},
         "/api/logic/definitions/{logic_id}": {
             "revision": 0,
@@ -256,7 +290,17 @@ def _audit_operation(
     for status in sorted(statuses):
         schema = _ERROR_SCHEMA
         if status == 422 and request is not None:
-            schema = {"oneOf": [_ERROR_SCHEMA, _STRICT_JSON_SCHEMA]}
+            typed_error = _ERROR_SCHEMA
+            if path.startswith("/api/logic/"):
+                typed_error = {
+                    **_ERROR_SCHEMA,
+                    "properties": {
+                        **_ERROR_SCHEMA["properties"],
+                        "field": {"type": "string"},
+                        "clause_id": {"type": "string"},
+                    },
+                }
+            schema = {"oneOf": [typed_error, _STRICT_JSON_SCHEMA]}
         responses[str(status)] = {
             "description": (
                 "The request exceeds the 64 KiB limit."

@@ -11,7 +11,7 @@ from time import monotonic
 from typing import Any, Literal, overload
 from uuid import uuid4
 
-from eva_workflow_sdk.bundles import ConnectorPack, Scenario, WorkflowBundle
+from eva_workflow_sdk.bundles import BundleContent, ConnectorPack, Scenario, WorkflowBundle
 from eva_workflow_sdk.contracts import (
     FieldSpec,
     bound_schema,
@@ -26,7 +26,15 @@ from eva_workflow_sdk.logic_contract import logic_fields
 from eva_workflow_sdk.models import Evidence
 from eva_workflow_sdk.release_contract import ReleaseContract
 
-from . import custom_logic, finance, reviews
+from . import (
+    __version__,
+    child_calls,
+    custom_logic,
+    extension_calls,
+    finance,
+    logic_extensions,
+    reviews,
+)
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
 from .run_events import append_event, event_page, workspace_key
@@ -89,7 +97,7 @@ class Studio:
         self._event_key = workspace_key(self.db)
         for team in ("lab", "other"):
             for subject, permissions in {
-                "author": ["read", "author", "submit"],
+                "author": ["read", "author", "submit", "synthetic_ledger_write"],
                 "reviewer": ["read", "review"],
                 "observer": ["read"],
                 "supervisor": ["read", "submit", "finance_assign"],
@@ -310,9 +318,20 @@ class Studio:
             (kind, key, team, encoded(body), digest(body)),
         )
 
-    def import_preview(self, team: str, document: str, *, logic: bool = False) -> dict[str, Any]:
+    def import_preview(
+        self,
+        team: str,
+        document: str,
+        *,
+        logic: bool = False,
+        actor: str = "author",
+    ) -> dict[str, Any]:
         try:
-            data = loads_document(document, max_bytes=16 * 1024 * 1024 if logic else 65536)
+            data = loads_document(
+                document,
+                max_bytes=16 * 1024 * 1024 if logic else 65536,
+                max_depth=64 if logic else None,
+            )
             if logic and (data.get("format"), data.get("version")) != ("eva.workflow.bundle", 2):
                 raise ValueError("Logic import requires bundle schema 2.")
             if data.get("format") == "eva.workflow.bundle":
@@ -326,6 +345,12 @@ class Studio:
                 spec, ops, tests = Workflow.model_validate(data), [], []
             if logic != (spec.schema_version == 4):
                 raise ValueError("Use the matching workflow import route.")
+            if logic:
+                reviews.authorize(self, team, actor, "author")
+                child_calls.verify_releases(self, team, spec, author=actor)
+                extension_calls.validate_extensions(spec)
+                for pin in spec.logic_definitions.values():
+                    custom_logic._validate(pin.definition)
             for op in ops:
                 finance.verify_operation(op)
             issues = validate(spec, {**self.catalog(team), **{op.id: op for op in ops}})
@@ -352,7 +377,7 @@ class Studio:
         with self.lock:
             if logic:
                 reviews.authorize(self, team, actor, "author")
-            preview = self.import_preview(team, document, logic=logic)
+            preview = self.import_preview(team, document, logic=logic, actor=actor)
             if not preview["valid"]:
                 raise Denied("invalid_workflow", "Resolve the workflow issues before importing.")
             spec = Workflow.model_validate(preview["workflow"])
@@ -401,6 +426,7 @@ class Studio:
         with self.lock:
             spec = Workflow.model_validate(self.get("draft", workflow_id, team)["spec"])
             custom_logic.workflow_access(self, team, actor, spec)
+            child_calls.verify_releases(self, team, spec, author=actor)
             ops = [
                 Operation.model_validate(self.get("operation", key, team)["operation"])
                 for key in sorted({n.operation for n in spec.nodes if n.operation})
@@ -408,6 +434,16 @@ class Studio:
             suite = self.get("suite", workflow_id, team, required=False)
             tests = [Scenario.model_validate(t) for t in suite["tests"]] if suite else []
             try:
+                if spec.schema_version == 4:
+                    content = BundleContent(workflow=spec, operations=ops, tests=tests)
+                    envelope = {
+                        "format": "eva.workflow.bundle",
+                        "version": 2,
+                        "content": content.model_dump(mode="json"),
+                        "digest": digest(content),
+                    }
+                    custom_logic.require_size(envelope, 8 * 1024 * 1024)
+                    return WorkflowBundle.model_validate(envelope)
                 return WorkflowBundle.build(spec, ops, tests)
             except ValueError:
                 raise Denied(
@@ -427,14 +463,16 @@ class Studio:
             if spec.schema_version == 4:
                 reviews.authorize(self, team, actor, "author")
                 custom_logic.workflow_access(self, team, actor, spec)
+                child_calls.verify_releases(self, team, spec, author=actor)
+                extension_calls.validate_extensions(spec)
                 custom_logic.require_size(
                     {"spec": spec.model_dump(), "revision": revision}, 8 * 1024 * 1024 - 256
                 )
             old = self.get("draft", spec.id, team, required=False)
             if old and old["spec"].get("schema_version") == 4:
-                custom_logic.workflow_access(
-                    self, team, actor, Workflow.model_validate(old["spec"])
-                )
+                existing = Workflow.model_validate(old["spec"])
+                custom_logic.workflow_access(self, team, actor, existing)
+                child_calls.verify_releases(self, team, existing, author=actor)
             if revision != (old["revision"] if old else 0):
                 raise Denied(
                     "draft_conflict",
@@ -462,6 +500,8 @@ class Studio:
             if spec.schema_version == 4:
                 reviews.authorize(self, team, actor, "author")
                 custom_logic.workflow_access(self, team, actor, spec, qualify=True)
+                child_calls.verify_releases(self, team, spec, author=actor)
+                extension_calls.validate_extensions(spec)
             issues = validate(spec, self.catalog(team))
             if issues:
                 raise Denied("invalid_workflow", issues[0].message)
@@ -492,8 +532,10 @@ class Studio:
                 custom_logic.require_size(contract_data, 8 * 1024 * 1024)
                 try:
                     contract = ReleaseContract.model_validate(contract_data)
-                    custom_logic.require_size(contract.manifest("0.10.0"), 256 * 1024)
                     self.export_bundle(team, workflow_id, actor=actor)
+                    custom_logic.require_size(contract.manifest(__version__), 256 * 1024)
+                    for language in ("python", "typescript"):
+                        custom_logic.integration_project(contract, language)
                 except ValueError:
                     raise Denied(
                         "invalid_release", "Check the frozen release and bundle material."
@@ -547,6 +589,7 @@ class Studio:
         *,
         durable: bool = False,
         actor: str = "author",
+        parent: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self.lock:
             request_hash = digest({"release": release_id, "inputs": inputs})
@@ -554,6 +597,10 @@ class Studio:
             if prior:
                 original = self.view(team, prior["run_id"])
                 raw = self.get("run", prior["run_id"], team)
+                if raw.get("_parent") != parent:
+                    raise Denied(
+                        "idempotency_conflict", "That intent is reserved for a child call.", 409
+                    )
                 if raw.get("_finance"):
                     finance.authorize(self, team, actor, "submit", finance.bound(raw)["division"])
                     if not durable or actor != raw["_submitter"]:
@@ -580,7 +627,19 @@ class Studio:
             is_finance = finance.protected(spec)
             needs_review = any(n.kind == "review" for n in spec.nodes)
             if spec.schema_version == 4:
+                reviews.authorize(self, team, actor, "read")
                 reviews.authorize(self, team, actor, "submit")
+            for extension in spec.extensions.values():
+                if extension.effect == "write" and not durable:
+                    raise Denied(
+                        "durable_required", "Synthetic writes require durable submission.", 409
+                    )
+                for permission in extension.permissions:
+                    reviews.authorize(self, team, actor, permission)
+            if spec.child_releases:
+                if not durable:
+                    raise Denied("durable_required", "Child calls require durable submission.", 409)
+                child_calls.verify_releases(self, team, spec, actor=actor)
             if needs_review:
                 if not durable:
                     raise Denied(
@@ -616,8 +675,10 @@ class Studio:
                 "created_at": self.clock() if is_finance else now(),
                 "finished_at": None,
             }
-            if needs_review or spec.schema_version == 4:
+            if needs_review or spec.schema_version == 4 or parent is not None:
                 run["_submitter"] = actor
+            if parent is not None:
+                run["_parent"] = parent
             if durable:
                 if len(self._pending_run_keys(team)) >= 100:
                     raise Denied("queue_full", "This local workspace has 100 unfinished runs.", 409)
@@ -719,13 +780,21 @@ class Studio:
         spec = Workflow.model_validate(release["material"]["spec"])
         node = next(n for n in spec.nodes if n.id == run["next_node"])
         started = run["steps"][-1]
+        pin = None
+        if node.kind == "logic":
+            pin = node.logic
+        elif node.kind == "extension":
+            extension = extension_calls.resolve(spec, node)
+            if extension.kind == "wasm_i32" and extension.effect == "pure":
+                logic_extensions.validate_extension(extension.model_dump())
+                pin = node.extension
         if (
-            node.kind != "logic"
-            or node.logic is None
+            pin is None
             or checkpoint
             != {
                 "node_id": node.id,
-                "pin": node.logic.model_dump(),
+                "pin": pin.model_dump(),
+                "kind": node.kind,
                 "input_digest": started["input_digest"],
                 "epoch": execution["epoch"],
                 "attempt": execution["node_attempts"][node.id],
@@ -748,11 +817,13 @@ class Studio:
         invocation: str,
         *,
         evaluation: dict[str, Any] | None = None,
+        observing: bool = False,
     ) -> dict[str, Any]:
         run = self.assert_worker(team, run_id, epoch)
+        phase = "ready" if observing else "evaluating" if evaluation else "dispatching"
         if (
             run["status"] != "running"
-            or run["_execution"]["phase"] != ("evaluating" if evaluation else "dispatching")
+            or run["_execution"]["phase"] != phase
             or run["_execution"].get("evaluation") != evaluation
             or run["steps"][-1].get("invocation_id") != invocation
         ):
@@ -766,7 +837,10 @@ class Studio:
             current = self._verified_run(team, run_id)
             if current is None or current.get("_execution", {}).get("epoch") != epoch:
                 return
-            if code == "execution_unavailable" and current["_execution"]["phase"] == "dispatching":
+            if current["_execution"]["phase"] == "dispatching" and (
+                code == "execution_unavailable"
+                or current.get("next_node") in current.get("_service_intents", {})
+            ):
                 code, message = "outcome_unknown", UNKNOWN_OUTCOME
             self.block(team, run_id, code, message)
 
@@ -783,6 +857,7 @@ class Studio:
                     item
                     for item in self._pending_runs()
                     if item[2]["status"] in ("queued", "recovering")
+                    and not child_calls.waiting(self, item[1], item[2])
                 ),
                 None,
             )
@@ -821,7 +896,8 @@ class Studio:
             # Verify retained receipts before allowing any checkpoint to resume.
             self.view(team, run_id)
             spec = Workflow.model_validate(release["material"]["spec"])
-            if spec.schema_version == 4:
+            if spec.schema_version == 4 or run.get("_parent"):
+                reviews.authorize(self, team, run["_submitter"], "read")
                 reviews.authorize(self, team, run["_submitter"], "submit")
             if validate(spec, self.catalog(team)):
                 raise Denied(
@@ -829,6 +905,7 @@ class Studio:
                 )
             for pinned in release["material"]["operations"].values():
                 self._assert_approved(team, Operation.model_validate(pinned))
+            child_calls.verify_releases(self, team, spec, actor=run.get("_submitter"))
             interrupted = execute_durable(self, team, run_id, spec, epoch)
             with self.lock:
                 current = self.assert_worker(team, run_id, epoch)
@@ -849,6 +926,8 @@ class Studio:
                         "execution_incomplete",
                         "The run did not reach a saved result.",
                     )
+        except child_calls.WaitingChild:
+            pass
         except RetryableFixtureError:
             self._block_worker(
                 team, run_id, epoch, "retry_limit", "This step reached its three-attempt limit."
@@ -898,22 +977,36 @@ class Studio:
             or receipt["release_digest"] != run["release_digest"]
         ):
             raise Denied("evidence_integrity", "The receipt failed its integrity check.", 409)
-        if receipt.get("logic") is not None or receipt["operation_id"] == "logic":
+        special = {"logic", "subworkflow", "extension"}
+        if receipt["operation_id"] in special or any(
+            name in receipt for name in ("logic", "child", "extension")
+        ):
             try:
-                typed = Evidence.model_validate(receipt)
                 raw = self.release(team, run["release_id"])
+                if raw["digest"] != run["release_digest"]:
+                    raise ValueError("The receipt release must remain pinned.")
                 spec = Workflow.model_validate(raw["material"]["spec"])
                 node = next(n for n in spec.nodes if n.id == receipt["node_id"])
-                if typed.logic is None or node.kind != "logic" or typed.logic.pin != node.logic:
-                    raise ValueError("The evidence pin must match the frozen release.")
-                frozen = spec.logic_definitions[typed.logic.pin.digest]
-                if typed.logic.evaluator != frozen.definition["evaluator"]:
-                    raise ValueError("The evidence evaluator must match the frozen declaration.")
-                if typed.logic.error is not None and typed.payload:
-                    raise ValueError("An unsuccessful evaluation cannot produce output.")
+                if node.kind == "logic":
+                    typed = Evidence.model_validate(receipt)
+                    if typed.logic is None or typed.logic.pin != node.logic:
+                        raise ValueError("The evidence pin must match the frozen release.")
+                    frozen = spec.logic_definitions[typed.logic.pin.digest]
+                    if typed.logic.evaluator != frozen.definition["evaluator"]:
+                        raise ValueError(
+                            "The evidence evaluator must match the frozen declaration."
+                        )
+                    if typed.logic.error is not None and typed.payload:
+                        raise ValueError("An unsuccessful evaluation cannot produce output.")
+                elif node.kind == "subworkflow":
+                    child_calls.verify_receipt(self, team, run, node, receipt)
+                elif node.kind == "extension":
+                    extension_calls.verify_receipt(self, team, run, spec, node, receipt)
+                elif any(name in receipt for name in ("logic", "child", "extension")):
+                    raise ValueError("The evidence type must match the frozen node.")
             except (ValueError, KeyError, StopIteration):
                 raise Denied(
-                    "evidence_integrity", "The logic receipt failed its integrity check.", 409
+                    "evidence_integrity", "The pinned receipt failed its integrity check.", 409
                 ) from None
         return receipt
 
@@ -981,6 +1074,13 @@ class Studio:
                     elif source_node.kind == "logic" and source_node.logic is not None:
                         frozen_source = spec.logic_definitions[source_node.logic.digest]
                         declared = fields_map(logic_fields(frozen_source.definition, "outputs"))
+                    elif source_node.kind == "subworkflow" and source_node.child is not None:
+                        from eva_workflow_sdk.validation import child_output_fields
+
+                        child = spec.child_releases[source_node.child.release_digest]
+                        declared = fields_map(child_output_fields(child))
+                    elif source_node.kind == "extension":
+                        declared = fields_map(extension_calls.resolve(spec, source_node).outputs)
                     elif source_node.kind == "condition":
                         declared = {"outcome": FieldSpec(name="outcome")}
                     else:
@@ -1024,6 +1124,30 @@ class Studio:
                 )
                 self._assert_approved(team, operation)
                 check_payload(operation.inputs, values)
+            child_evidence = None
+            if node.kind == "subworkflow":
+                if execution is None or epoch is None:
+                    raise Denied("durable_required", "Child calls require durable submission.", 409)
+                payload, origin, child_evidence = child_calls.dispatch(
+                    self, team, run, spec, node, values, epoch
+                )
+            extension = extension_calls.resolve(spec, node) if node.kind == "extension" else None
+            service_intent = None
+            if extension and extension.effect == "write":
+                if execution is None or epoch is None:
+                    raise Denied(
+                        "durable_required", "Synthetic writes require durable submission.", 409
+                    )
+                service_intent = extension_calls.prepare_write(
+                    self, team, run, node, extension, values
+                )
+            pure_pin = node.logic if node.kind == "logic" else None
+            if extension and extension.kind == "wasm_i32":
+                logic_extensions.validate_extension(extension.model_dump())
+                pure_pin = node.extension
+            observing = child_evidence is not None or (
+                service_intent is not None and "reconciled" in service_intent
+            )
             invocation = "inv_" + uuid4().hex[:24]
             evaluation = None
             started_step = {
@@ -1041,9 +1165,10 @@ class Studio:
                 execution["node_attempts"][node_id] = attempts + 1
                 resume = execution.pop("resume_evaluation", None)
                 if resume and (
-                    node.logic is None
+                    pure_pin is None
                     or resume["node_id"] != node_id
-                    or resume["pin"] != node.logic.model_dump()
+                    or resume["kind"] != node.kind
+                    or resume["pin"] != pure_pin.model_dump()
                     or resume["input_digest"] != digest(values)
                     or resume["attempt"] != attempts
                     or resume["epoch"] >= epoch
@@ -1051,12 +1176,13 @@ class Studio:
                     raise Denied(
                         "checkpoint_integrity", "The interrupted inputs failed verification.", 409
                     )
-                execution["phase"] = "dispatching"
-                if node.kind == "logic" and node.logic is not None:
+                execution["phase"] = "ready" if observing else "dispatching"
+                if pure_pin is not None:
                     started_step["input_digest"] = digest(values)
                     evaluation = {
                         "node_id": node_id,
-                        "pin": node.logic.model_dump(),
+                        "pin": pure_pin.model_dump(),
+                        "kind": node.kind,
                         "input_digest": started_step["input_digest"],
                         "epoch": epoch,
                         "attempt": attempts + 1,
@@ -1068,6 +1194,7 @@ class Studio:
             if execution:
                 self._boundary("before_dispatch", run_id, node_id)
             logic_evidence = None
+            extension_evidence = None
             logic_error = None
             if operation:
                 try:
@@ -1106,6 +1233,46 @@ class Studio:
                 origin = (
                     "ai_draft" if operation.connection == "scripted-model" else "synthetic_source"
                 )
+            elif extension is not None and node.extension is not None:
+                extension_evidence = {"pin": node.extension.model_dump(), "kind": extension.kind}
+                if service_intent is not None:
+                    payload = service_intent.get("reconciled")
+                    if payload is None:
+                        deadline = monotonic() + extension.limits.timeout_ms / 1000
+                        payload = logic_extensions.dispatch_synthetic(
+                            self,
+                            team,
+                            run["_submitter"],
+                            extension.model_dump(),
+                            values,
+                            service_intent["key"],
+                        )
+                        if monotonic() > deadline:
+                            raise Denied(
+                                "extension_deadline",
+                                "The service exceeded its operational deadline.",
+                                503,
+                            )
+                    if len(encoded(payload).encode()) > extension.limits.max_bytes:
+                        raise Denied(
+                            "extension_output", "The service output exceeds its declared bound."
+                        )
+                    extension_evidence.update(
+                        intent_key=service_intent["key"],
+                        reconciled="reconciled" in service_intent,
+                    )
+                    origin = "synthetic_source"
+                else:
+                    self.lock.release()
+                    try:
+                        payload = logic_extensions.execute_pure(extension.model_dump(), values)
+                    finally:
+                        self.lock.acquire()
+                    origin = "derived"
+                check_payload(extension.outputs, payload)
+            elif child_evidence is not None:
+                # Child result is already verified by dispatch against its independent receipt.
+                pass
             elif node.kind == "logic" and node.logic is not None:
                 frozen = spec.logic_definitions[node.logic.digest]
                 deadline = monotonic() + 5
@@ -1180,6 +1347,10 @@ class Studio:
             }
             if logic_evidence is not None:
                 receipt["logic"] = logic_evidence
+            if child_evidence is not None:
+                receipt["child"] = child_evidence
+            if extension_evidence is not None:
+                receipt["extension"] = extension_evidence
             run["receipts"][node_id] = receipt_id
             run["steps"].append(
                 {
@@ -1234,14 +1405,28 @@ class Studio:
             with finance.transaction(self) if is_finance else self.db:
                 if execution:
                     assert epoch is not None
-                    self._assert_invocation(team, run_id, epoch, invocation, evaluation=evaluation)
-                    if spec.schema_version == 4:
+                    self._assert_invocation(
+                        team,
+                        run_id,
+                        epoch,
+                        invocation,
+                        evaluation=evaluation,
+                        observing=observing,
+                    )
+                    if spec.schema_version == 4 or run.get("_parent"):
+                        reviews.authorize(self, team, run["_submitter"], "read")
                         reviews.authorize(self, team, run["_submitter"], "submit")
                 if is_finance:
                     finance.eligible(self, team, run)
                 if operation and execution:
                     self._assert_approved(team, operation)
+                if extension is not None:
+                    for permission in extension.permissions:
+                        reviews.authorize(self, team, run["_submitter"], permission)
                 if node.kind == "publish" and execution:
+                    child_calls.verify_releases(self, team, spec, actor=run.get("_submitter"))
+                    for child_id in run.get("_children", {}).values():
+                        child_calls.validate_completed(self, team, self.get("run", child_id, team))
                     for pinned in release["material"]["operations"].values():
                         self._assert_approved(team, Operation.model_validate(pinned))
                     if saved is not None:

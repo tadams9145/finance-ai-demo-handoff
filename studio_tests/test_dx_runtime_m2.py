@@ -1,5 +1,7 @@
 """Audit the actual HTTP schema and run deterministic fault cases without a listener."""
 
+import shutil
+
 import pytest
 from eva_workflow_sdk import WorkflowBundle
 from eva_workflow_sdk.bundles import Scenario
@@ -80,6 +82,11 @@ def test_capabilities_use_current_read_permission_and_match_openapi_example(work
         "logic_languages": ["eva.logic/1"],
         "logic_evaluators": ["eva.eval/1"],
         "logic_profiles": ["bounded/1"],
+        "logic_source_formats": ["csv_table", "json_table", "spreadsheet_formula"],
+        "logic_proposal_providers": ["offline-fixture/1"],
+        "logic_extension_kinds": ["synthetic_service"]
+        + (["wasm_i32"] if shutil.which("node") else []),
+        "logic_child_calls": True,
         "event_envelope_versions": [1],
     }
     example = app.openapi()["paths"][path]["get"]["responses"]["200"]["content"]["application/json"]

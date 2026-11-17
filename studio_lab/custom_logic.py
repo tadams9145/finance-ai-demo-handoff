@@ -1,9 +1,11 @@
 """SQLite-backed authoring and qualification for frozen pure logic."""
 
+import json
 from time import monotonic
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from eva_workflow_sdk.logic_contract import validate_case_batch
+from eva_workflow_sdk.release_contract import ReleaseContract
 from pydantic import Field
 
 from . import logic_engine, reviews
@@ -51,6 +53,30 @@ class QualifyImport(Wire):
         default_factory=dict
     )
 
+    case_reasons: Annotated[
+        dict[HexDigest, Annotated[dict[Name, str], Field(max_length=100)]], Field(max_length=20)
+    ] = Field(default_factory=dict)
+
+
+class ImportCaseChange(Wire):
+    id: Name
+    before: dict[str, Any]
+    after: dict[str, Any] | None
+
+
+class ImportComparison(Wire):
+    id: Name
+    version: int
+    digest: HexDigest
+    previous_version: int
+    previous_digest: HexDigest
+    cases: list[ImportCaseChange]
+
+
+class ImportComparisons(Wire):
+    revision: int
+    comparisons: list[ImportComparison]
+
 
 class ParseLogic(Wire):
     source: Annotated[str, Field(min_length=1, max_length=16384)]
@@ -74,12 +100,23 @@ class LogicDraftRecord(SaveLogic):
     digest: HexDigest
 
 
-class LogicTestRecord(LogicRevision):
-    evaluator: str
+class LogicTestReport(Wire):
     passed: bool
     cases: list[dict[str, Any]]
     coverage: dict[str, Any]
     analysis: dict[str, Any]
+
+
+class LogicTestRecord(LogicRevision, LogicTestReport):
+    evaluator: str
+
+
+class ValidationDenied(Denied):
+    def __init__(self, issue: dict[str, Any]):
+        super().__init__(issue["code"], issue["message"])
+        self.identifiers = {
+            key: issue[key] for key in ("field", "clause_id") if isinstance(issue.get(key), str)
+        }
 
 
 class LogicUsage(Wire):
@@ -108,14 +145,24 @@ def require_size(value: Any, limit: int) -> None:
     raise Denied("request_too_large", "The canonical JSON exceeds its size limit.", 413)
 
 
+def integration_project(
+    contract: ReleaseContract,
+    language: Literal["python", "typescript"],
+) -> dict[str, Any]:
+    from eva_workflow_sdk.integration import generate_integration_project
+
+    files = generate_integration_project(contract, language)
+    payload = {"files": files, "manifest": json.loads(files["consumer-lock.json"])}
+    if contract.schema_version == 2:
+        require_size(payload, 8 * 1024 * 1024)
+    return payload
+
+
 def _validate(definition: dict[str, Any]) -> None:
     require_size(definition, 256 * 1024)
     issues = logic_engine.validate_definition(definition)
     if issues:
-        raise Denied(
-            issues[0]["code"],
-            "Resolve the logic definition issues before saving or publishing.",
-        )
+        raise ValidationDenied(issues[0])
 
 
 def _key(logic_id: str, version: int) -> str:
@@ -193,19 +240,27 @@ def draft(service: "Studio", team: str, actor: str, logic_id: str) -> dict[str, 
         return _public(_draft(service, team, actor, logic_id))
 
 
+def _comparison(
+    prior: list[dict[str, Any]],
+    definition: dict[str, Any],
+) -> dict[str, dict[str, Any]]:
+    current = {case["id"]: case for case in definition["cases"]}
+    return {
+        case["id"]: {"before": case, "after": current.get(case["id"])}
+        for case in prior
+        if digest(case) != digest(current.get(case["id"]))
+    }
+
+
 def _case_changes(
     prior: list[dict[str, Any]], definition: dict[str, Any], reasons: dict[str, str]
 ) -> dict[str, Any]:
-    current = {case["id"]: case for case in definition["cases"]}
-    changes = {}
-    for case in prior:
-        case_id = case["id"]
-        replacement = current.get(case_id)
-        if replacement is None or digest(case) != digest(replacement):
-            reason = reasons.get(case_id, "").strip()
-            if not reason or len(reason) > 1000:
-                raise Denied("case_reason_required", "Explain each changed or removed test case.")
-            changes[case_id] = {"before": case, "after": replacement, "reason": reason}
+    changes = _comparison(prior, definition)
+    for case_id, change in changes.items():
+        reason = reasons.get(case_id, "").strip()
+        if not reason or len(reason) > 1000:
+            raise Denied("case_reason_required", "Explain each changed or removed test case.")
+        change["reason"] = reason
     if set(reasons) - set(changes):
         raise Denied("invalid_case_reason", "Reasons attach to changed or removed test cases.")
     return changes
@@ -247,6 +302,19 @@ def save(
                 raise _unavailable()
         baseline = old["definition"] if old else imported[0] if imported else {"cases": []}
         active = {case["id"]: case for case in baseline["cases"]}
+        if old and old["revision"] == 1:
+            staged = next(
+                (
+                    entry["frozen"]
+                    for entry in _pending_for_id(service, team, logic_id)
+                    if entry["frozen"]["digest"] == old["digest"]
+                ),
+                None,
+            )
+            if staged and not _entry_for_pin(service, team, staged):
+                _, prior = _import_baseline(service, team, actor, staged)
+                for case_id, change in _comparison(prior, old["definition"]).items():
+                    active[case_id] = change["before"]
         restored = {case["id"] for case in body.definition["cases"]} - active.keys()
         if restored and old:
             for revision in range(old["revision"] - 1, 0, -1):
@@ -320,6 +388,10 @@ def test(
         "digest": record["digest"],
         "evaluator": record["definition"]["evaluator"],
     }
+    return bound_test_response(response)
+
+
+def bound_test_response(response: dict[str, Any]) -> dict[str, Any]:
     if _bytes(response) > 2 * 1024 * 1024:
         for case in response["cases"]:
             explanation = case.get("actual", {}).get("explanation")
@@ -408,6 +480,12 @@ def publish(
             if exact["acl"]["owner"] != actor:
                 raise _unavailable()
             frozen = exact["frozen"]
+            _, baseline = _import_baseline(service, team, actor, frozen)
+            if _comparison(baseline, frozen["definition"]):
+                raise Denied(
+                    "case_reason_required",
+                    "Qualify this imported transition with its case reasons.",
+                )
             version = frozen["version"]
             with service.db:
                 service._insert(
@@ -519,7 +597,11 @@ def workflow_access(
                 "analyzer": "unique/1",
                 "acknowledgement": attestation.get("acknowledgement"),
             }
-            if attestation != expected:
+            valid_acknowledgement = {"digest": frozen["digest"], "analyzer": "unique/1"}
+            if attestation != expected or expected["acknowledgement"] not in (
+                None,
+                valid_acknowledgement,
+            ):
                 raise Denied(
                     "logic_integrity", "This qualification failed integrity verification.", 409
                 )
@@ -553,10 +635,19 @@ def prepare_import(
             _check_scope(service, team, actor, spec.id, existing)
             continue
         draft_record = service.get("logic_draft", pin.id, team, required=False)
+        local = _versions(service, team, pin.id)
+        prior_stages = _pending_for_id(service, team, pin.id)
         if (
-            draft_record
-            or _versions(service, team, pin.id)
-            or _pending_for_id(service, team, pin.id)
+            (draft_record and (draft_record["owner"] != actor or not local))
+            or any(
+                entry["acl"]["owner"] != actor or entry["frozen"]["version"] >= pin.version
+                for entry in local
+            )
+            or any(
+                entry["frozen"]["version"] >= pin.version
+                or not _entry_for_pin(service, team, entry["frozen"])
+                for entry in prior_stages
+            )
         ):
             raise Denied(
                 "logic_conflict",
@@ -572,7 +663,7 @@ def prepare_import(
                 {"frozen": frozen, "acl": acl},
             )
         )
-        if pin.id not in current or pin.version > current[pin.id]["version"]:
+        if not draft_record and (pin.id not in current or pin.version > current[pin.id]["version"]):
             current[pin.id] = frozen
     for logic_id, frozen in current.items():
         record = {
@@ -590,34 +681,146 @@ def prepare_import(
     return writes
 
 
+def _import_baseline(
+    service: "Studio",
+    team: str,
+    actor: str,
+    frozen: dict[str, Any],
+) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    entries = _versions(service, team, frozen["id"]) + _pending_for_id(service, team, frozen["id"])
+    history = {
+        entry["frozen"]["version"]: entry["frozen"]
+        for entry in entries
+        if entry["acl"]["owner"] == actor and entry["frozen"]["version"] < frozen["version"]
+    }
+    if not history:
+        return None, []
+    versions = sorted(history, reverse=True)
+    previous = history[versions[0]]
+    baseline = {case["id"]: case for case in previous["definition"]["cases"]}
+    restored = {case["id"] for case in frozen["definition"]["cases"]} - baseline.keys()
+    for version in versions[1:]:
+        if not restored:
+            break
+        for case in history[version]["definition"]["cases"]:
+            if case["id"] in restored:
+                baseline[case["id"]] = case
+                restored.remove(case["id"])
+    return previous, list(baseline.values())
+
+
+def _import_context(
+    service: "Studio",
+    team: str,
+    actor: str,
+    workflow_id: str,
+) -> tuple[int, Workflow]:
+    reviews.authorize(service, team, actor, "author")
+    draft_record = service.get("draft", workflow_id, team)
+    spec = Workflow.model_validate(draft_record["spec"])
+    if spec.schema_version != 4:
+        raise Denied("logic_route_required", "Supply a schema 4 workflow.")
+    workflow_access(service, team, actor, spec)
+    return draft_record["revision"], spec
+
+
+def import_comparisons(
+    service: "Studio",
+    team: str,
+    actor: str,
+    workflow_id: str,
+) -> dict[str, Any]:
+    with service.lock:
+        revision, spec = _import_context(service, team, actor, workflow_id)
+        comparisons = []
+        for pin in sorted(spec.logic_definitions.values(), key=lambda pin: (pin.id, pin.version)):
+            frozen = pin.model_dump()
+            if _entry_for_pin(service, team, frozen):
+                continue
+            previous, baseline = _import_baseline(service, team, actor, frozen)
+            changes = _comparison(baseline, pin.definition)
+            if previous and changes:
+                comparisons.append(
+                    {
+                        "id": pin.id,
+                        "version": pin.version,
+                        "digest": pin.digest,
+                        "previous_version": previous["version"],
+                        "previous_digest": previous["digest"],
+                        "cases": [{"id": case_id, **change} for case_id, change in changes.items()],
+                    }
+                )
+        result = {"revision": revision, "comparisons": comparisons}
+        require_size(result, 8 * 1024 * 1024)
+        return result
+
+
 def qualify_import(
     service: "Studio", team: str, actor: str, workflow_id: str, body: QualifyImport
 ) -> list[dict[str, Any]]:
     with service.lock:
-        reviews.authorize(service, team, actor, "author")
-        draft_record = service.get("draft", workflow_id, team)
-        if draft_record["revision"] != body.revision:
+        revision, spec = _import_context(service, team, actor, workflow_id)
+        if revision != body.revision:
             raise Denied("draft_conflict", "The imported workflow draft has changed.", 409)
-        spec = Workflow.model_validate(draft_record["spec"])
-        if spec.schema_version != 4 or set(body.acknowledgements) - set(spec.logic_definitions):
+        if set(body.acknowledgements) - set(spec.logic_definitions) or any(
+            hash_value != acknowledgement.digest
+            for hash_value, acknowledgement in body.acknowledgements.items()
+        ):
             raise Denied("analysis_acknowledgement", "Acknowledge only exact imported definitions.")
-        workflow_access(service, team, actor, spec)
+        require_size(body.case_reasons, 256 * 1024)
+        if set(body.case_reasons) - set(spec.logic_definitions):
+            raise Denied("invalid_case_reason", "Supply reasons for exact imported candidates.")
         pending = []
         result = []
-        for pin in spec.logic_definitions.values():
+        for pin in sorted(spec.logic_definitions.values(), key=lambda pin: (pin.id, pin.version)):
             frozen = pin.model_dump()
             result.append(frozen)
-            if _entry_for_pin(service, team, frozen):
+            if (existing := _entry_for_pin(service, team, frozen)) is not None:
+                if pin.digest in body.case_reasons:
+                    audit = service.get(
+                        "logic_import_case_audit", _key(pin.id, pin.version), team, False
+                    )
+                    recorded = (
+                        {name: change["reason"] for name, change in audit["changes"].items()}
+                        if audit
+                        else {}
+                    )
+                    submitted = {
+                        name: reason.strip()
+                        for name, reason in body.case_reasons[pin.digest].items()
+                    }
+                    if submitted != recorded or existing["acl"]["owner"] != actor:
+                        raise Denied("invalid_case_reason", "Published case reasons are immutable.")
                 continue
             entry = _staged(service, team, workflow_id, frozen)
             if not entry:
                 raise Denied(
                     "logic_unpublished", "This definition is unavailable for qualification."
                 )
+            previous, baseline = _import_baseline(service, team, actor, frozen)
+            changes = _case_changes(baseline, pin.definition, body.case_reasons.get(pin.digest, {}))
+            key = _key(pin.id, pin.version)
+            if previous and changes:
+                pending.append(
+                    (
+                        "logic_import_case_audit",
+                        key,
+                        {
+                            "workflow_id": workflow_id,
+                            "id": pin.id,
+                            "version": pin.version,
+                            "digest": pin.digest,
+                            "previous_version": previous["version"],
+                            "previous_digest": previous["digest"],
+                            "changes": changes,
+                        },
+                    )
+                )
             ack = body.acknowledgements.get(pin.digest)
             pending.append(
                 (
-                    _key(pin.id, pin.version),
+                    "logic_version",
+                    key,
                     {
                         **entry,
                         "attestation": _qualify(pin.definition, ack.model_dump() if ack else None),
@@ -625,8 +828,8 @@ def qualify_import(
                 )
             )
         with service.db:
-            for key, entry in pending:
-                service._insert("logic_version", key, team, entry)
+            for kind, key, entry in pending:
+                service._insert(kind, key, team, entry)
         return result
 
 

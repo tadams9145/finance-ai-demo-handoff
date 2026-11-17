@@ -1,6 +1,5 @@
 """Synthetic same-origin API. Sessions are local demo credentials, not enterprise identity."""
 
-import json
 import secrets
 import threading
 import time
@@ -18,7 +17,16 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field
 
-from . import __version__, custom_logic, finance, finance_events, reviews
+from . import (
+    __version__,
+    child_calls,
+    custom_logic,
+    extension_calls,
+    finance,
+    finance_events,
+    logic_assistance_api,
+    reviews,
+)
 from .api_audit import AuditedAPI
 from .api_models import (
     Capabilities,
@@ -144,9 +152,10 @@ def create_app(
 
     @app.exception_handler(Denied)
     async def denied(_request: Request, error: Denied) -> JSONResponse:
-        return JSONResponse(
-            {"code": error.code, "message": error.message}, status_code=error.status
-        )
+        body = {"code": error.code, "message": error.message}
+        if isinstance(error, custom_logic.ValidationDenied):
+            body.update(error.identifiers)
+        return JSONResponse(body, status_code=error.status)
 
     @app.exception_handler(RequestValidationError)
     async def invalid(_request: Request, _error: RequestValidationError) -> JSONResponse:
@@ -329,9 +338,9 @@ def create_app(
 
     def visible_draft(team: str, actor: str, record: dict[str, Any]) -> bool:
         try:
-            custom_logic.workflow_access(
-                service, team, actor, Workflow.model_validate(record["spec"])
-            )
+            spec = Workflow.model_validate(record["spec"])
+            custom_logic.workflow_access(service, team, actor, spec)
+            child_calls.verify_releases(service, team, spec, author=actor)
         except Denied as error:
             if error.status != 403:
                 raise
@@ -385,7 +394,10 @@ def create_app(
         if body.schema_version != 4:
             raise Denied("logic_route_required", "Supply a schema 4 workflow.")
         with service.lock:
-            custom_logic.workflow_access(service, team, subject(request), body)
+            actor = subject(request)
+            custom_logic.workflow_access(service, team, actor, body)
+            child_calls.verify_releases(service, team, body, author=actor)
+            extension_calls.validate_extensions(body)
             issues = validate(body, service.catalog(team))
         return {"valid": not issues, "issues": [i.model_dump() for i in issues]}
 
@@ -444,9 +456,13 @@ def create_app(
         return custom_logic.usage(service, team, subject(request), logic_id)
 
     @app.post("/api/logic/import/preview", response_model=ImportPreviewRecord)
-    def logic_import_preview(body: custom_logic.LogicImport, team: Team) -> dict[str, Any]:
+    def logic_import_preview(
+        body: custom_logic.LogicImport, request: Request, team: Team
+    ) -> dict[str, Any]:
         custom_logic.require_size(body.document, 8 * 1024 * 1024)
-        return service.import_preview(team, encoded(body.document), logic=True)
+        return service.import_preview(
+            team, encoded(body.document), logic=True, actor=subject(request)
+        )
 
     @app.post("/api/logic/import", status_code=201, response_model=DraftRecord)
     def logic_import(
@@ -460,11 +476,33 @@ def create_app(
             actor=subject(request),
         )
 
+    @app.get(
+        "/api/logic/workflows/{workflow_id}/qualify", response_model=custom_logic.ImportComparisons
+    )
+    def compare_logic_import(workflow_id: Name, request: Request, team: Team) -> dict[str, Any]:
+        return custom_logic.import_comparisons(service, team, subject(request), workflow_id)
+
     @app.post("/api/logic/workflows/{workflow_id}/qualify", response_model=list[FrozenLogic])
     def qualify_logic_import(
         workflow_id: Name, body: custom_logic.QualifyImport, request: Request, team: Team
     ) -> list[dict[str, Any]]:
         return custom_logic.qualify_import(service, team, subject(request), workflow_id, body)
+
+    @app.get("/api/logic/runs/{run_id}/reconcile", response_model=extension_calls.ReconcileRecord)
+    def inspect_effect(
+        run_id: RunId, node_id: Name, request: Request, team: Team
+    ) -> dict[str, Any]:
+        return extension_calls.reconcile(
+            service, team, subject(request), run_id, node_id, commit=False
+        )
+
+    @app.post("/api/logic/runs/{run_id}/reconcile", response_model=extension_calls.ReconcileRecord)
+    def reconcile_effect(
+        run_id: RunId, body: extension_calls.ReconcileRequest, request: Request, team: Team
+    ) -> dict[str, Any]:
+        return extension_calls.reconcile(
+            service, team, subject(request), run_id, body.node_id, commit=True
+        )
 
     @app.post("/api/workflows/{workflow_id}/publish", response_model=ReleaseRecord)
     def publish(
@@ -489,6 +527,7 @@ def create_app(
                 raw = service.release(team, release_id)
                 spec = Workflow.model_validate(raw["material"]["spec"])
                 custom_logic.workflow_access(service, team, actor, spec)
+                child_calls.verify_releases(service, team, spec, author=actor)
                 contract = ReleaseContract.model_validate(
                     {"schema_version": 2 if spec.schema_version == 4 else 1, "release": raw}
                 )
@@ -509,11 +548,8 @@ def create_app(
         release_id: str, request: Request, team: Team, language: Literal["python", "typescript"]
     ) -> IntegrationProjectResponse:
         contract = read_release_contract(release_id, request, team)
-        from eva_workflow_sdk.integration import generate_integration_project
-
-        files = generate_integration_project(contract, language)
-        return IntegrationProjectResponse(
-            files=files, manifest=json.loads(files["consumer-lock.json"])
+        return IntegrationProjectResponse.model_validate(
+            custom_logic.integration_project(contract, language)
         )
 
     @app.post(
@@ -557,6 +593,15 @@ def create_app(
         with service.lock:
             authorize_run_read(team, subject(request), service.get("run", run_id, team))
             return service.view(team, run_id)
+
+    @app.get("/api/runs/{run_id}/children", response_model=list[child_calls.ChildRun])
+    def run_children(run_id: str, request: Request, team: Team) -> list[dict[str, Any]]:
+        with service.lock:
+            actor = subject(request)
+            reviews.authorize(service, team, actor, "read")
+            run = service.get("run", run_id, team)
+            authorize_run_read(team, actor, run)
+            return child_calls.read_children(service, team, run)
 
     @app.get("/api/runs/{run_id}/events")
     def run_events(
@@ -639,4 +684,5 @@ def create_app(
     ) -> CaseSnapshot:
         return finance.assign(service, team, subject(request), acr_id, body)
 
+    logic_assistance_api.register(app, Team)
     return app

@@ -1,5 +1,6 @@
 """Document the API's stable response fields and workflow-dependent JSON values."""
 
+import shutil
 from typing import Annotated, Any, Literal
 
 from eva_workflow_sdk.bundles import Scenario
@@ -25,10 +26,17 @@ class Capabilities(Wire):
     logic_languages: list[str]
     logic_evaluators: list[str]
     logic_profiles: list[str]
+    logic_source_formats: list[str]
+    logic_proposal_providers: list[str]
+    logic_extension_kinds: list[str]
+    logic_child_calls: bool
     event_envelope_versions: list[Literal[1]]
 
 
 def runtime_capabilities() -> Capabilities:
+    extension_kinds = ["synthetic_service"]
+    if shutil.which("node") is not None:
+        extension_kinds.append("wasm_i32")
     return Capabilities(
         schema_version=1,
         runtime_version=__version__,
@@ -38,6 +46,10 @@ def runtime_capabilities() -> Capabilities:
         logic_languages=["eva.logic/1"],
         logic_evaluators=["eva.eval/1"],
         logic_profiles=["bounded/1"],
+        logic_source_formats=["csv_table", "json_table", "spreadsheet_formula"],
+        logic_proposal_providers=["offline-fixture/1"],
+        logic_extension_kinds=extension_kinds,
+        logic_child_calls=True,
         event_envelope_versions=[1],
     )
 
