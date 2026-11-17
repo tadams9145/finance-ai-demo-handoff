@@ -89,3 +89,34 @@ after the real local ledger commits. The original author uses the reconciliation
 endpoint, and the rehearsal checks the original ledger keys after shutdown.
 Add `--retain-projects /absolute/path/to/new-directory` to keep each exact
 download, its ZIP and the file hashes.
+
+### Preview the seeded workflows in Studio
+
+From the checkout root, use `preview.py` with the UI build you intend to
+review. The script requires a new database path and an unused loopback port,
+and prints the published release IDs for that database.
+
+```sh
+preview_dir=$(mktemp -d /tmp/eva-logic-preview.XXXXXX)
+PYTHONPATH="$PWD" .venv/bin/python examples/custom_logic/preview.py \
+  --ui-directory /absolute/path/to/final/ui --port 18877 \
+  --database "$preview_dir/studio.sqlite" --upgrade-intake
+```
+
+Open [Studio preview](http://127.0.0.1:18877) after the terminal reports it is
+listening. Use its current synthetic author and reviewer codes. Press Ctrl-C
+when you finish. Omit `--upgrade-intake` to start with intake v1 and try explicit
+adoption yourself. Add `--seed-only` to create the database without listening.
+
+Each newly seeded database has its own release IDs. Use the IDs printed for
+that specific database when selecting versions or reopening a generated project.
+To reopen the same disposable database after stopping Studio, start the
+foreground server explicitly against that database and the same UI build.
+Existing release and run IDs remain valid, and the restarted server prints new
+synthetic access codes.
+
+```sh
+.venv/bin/python -m studio_lab.server --review-fixtures \
+  --ui-directory /absolute/path/to/final/ui --port 18877 \
+  --database "$preview_dir/studio.sqlite"
+```

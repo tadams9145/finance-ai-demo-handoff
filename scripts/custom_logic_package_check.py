@@ -80,7 +80,7 @@ def main():
     retain = args.retain_projects.resolve() if args.retain_projects else None
     if retain is not None and retain.exists():
         parser.error("Choose a new directory for exact projects and ZIPs.")
-    if not 1024 <= args.port <= 65535 or args.port == 8871:
+    if not 1024 <= args.port <= 65535:
         parser.error("Supply a free loopback port in the permitted range.")
     core, dev, client, hashes = checked_artifacts(args.artifacts.resolve())
     with tempfile.TemporaryDirectory(prefix="eva-custom-logic-") as temporary:
