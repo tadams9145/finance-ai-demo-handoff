@@ -1,4 +1,4 @@
-# EVA Workflow SDK 0.9.0
+# EVA Workflow SDK 0.10.0
 
 Developer preview for synthetic EVA workflows. The Python 3.12 core depends on
 Pydantic. It provides local authoring, validation, type generation, bundle
@@ -312,3 +312,39 @@ Finance responses validate nested wire fields and bounds. Consuming a claim also
 performs read-only validation against its immutable release, completed run and exact
 approved review. If acknowledgement or post-write validation fails, keep the write
 unknown and retain its original key; a later read failure does not undo acceptance.
+
+## Pinned custom logic
+
+Schema-4 workflows support a `logic` node with an immutable `LogicPin`. Include
+each used `FrozenLogic` in the workflow's `logic_definitions` map under its
+digest. SDK validation resolves the node's bindings against its declared
+input and output fields. An all-logic workflow can use an empty operations
+list. Portable bundles, release contracts, and generated locks use version 2
+for these workflows. SDK builds can read both formats.
+
+`validate_definition_shape(definition)` and `definition_digest(definition)`
+are local, data-only checks. The digest covers the exact definition JSON,
+including explicitly supplied field defaults. The matching runtime evaluates
+definitions and qualifies published versions. It owns the workspace and review
+authorization checks.
+
+Use the same methods on `Client` or `AsyncClient`. Save a draft with
+`save_logic_definition`, then pass the returned revision and digest to
+`test_logic_definition` and `publish_logic_definition`. Select a published
+version explicitly when building a workflow. `logic_versions` and `logic_usage`
+read the versions and workflow pointers visible to the current identity.
+After importing a version-2 bundle, qualify staged definitions with
+`qualify_logic_import` before publishing the workflow.
+
+Generate the Python or TypeScript consumer from the published release contract
+with `eva-workflow generate-client`. A bound client validates the pinned
+workflow's inputs and published results. Its receipt trace verifies the
+definition pin, evaluator identity, and declared outputs. A release referencing
+a retired evaluator remains readable. `eva-workflow doctor` reports available
+logic semantics and can check them against a selected release on a running
+local Studio.
+
+Version-2 bundles and release contracts are limited to 8 MiB of canonical JSON,
+with at most 20 pinned definitions, each up to 256 KiB. Logic invocation inputs
+and outputs are limited to 16,000 encoded bytes. The bounded profile permits
+up to 12 inputs, outputs, or derived fields, 50 decision rows, and 100 cases.

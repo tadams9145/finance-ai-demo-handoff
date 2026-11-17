@@ -16,6 +16,15 @@ from .errors import StudioRequestError, StudioWaitTimeout
 from .event_models import EventPage
 from .event_observation import _event_query, _EventPages
 from .instrumentation import Instrumentation
+from .logic_contract import FrozenLogic
+from .logic_records import (
+    LogicAcknowledgement,
+    LogicDraft,
+    LogicSharedSummary,
+    LogicTestReport,
+    LogicUsage,
+    Visibility,
+)
 from .models import Evidence, RunView
 from .observation import EvidenceTrace, _EvidenceWalk, _Observation
 from .release_contract import ReleaseContract
@@ -142,6 +151,94 @@ class AsyncClient:
         return await self._execute(
             partial(self._client.import_bundle, bundle.model_copy(deep=True)), write=True
         )
+
+    async def qualify_logic_import(
+        self,
+        draft: DraftResponse,
+        *,
+        acknowledgements: dict[str, LogicAcknowledgement] | None = None,
+    ) -> list[FrozenLogic]:
+        return await self._execute(
+            partial(
+                self._client.qualify_logic_import,
+                deepcopy(draft),
+                acknowledgements=deepcopy(acknowledgements),
+            ),
+            write=True,
+        )
+
+    async def logic_definitions(self) -> list[LogicDraft | LogicSharedSummary]:
+        return await self._execute(self._client.logic_definitions)
+
+    async def get_logic_definition(self, logic_id: str) -> LogicDraft:
+        return await self._execute(partial(self._client.get_logic_definition, logic_id))
+
+    async def save_logic_definition(
+        self,
+        definition: dict[str, Any],
+        *,
+        revision: int,
+        visibility: Visibility,
+        workflow_id: str | None = None,
+        case_reasons: dict[str, str] | None = None,
+    ) -> LogicDraft:
+        return await self._execute(
+            partial(
+                self._client.save_logic_definition,
+                deepcopy(definition),
+                revision=revision,
+                visibility=visibility,
+                workflow_id=workflow_id,
+                case_reasons=deepcopy(case_reasons),
+            ),
+            write=True,
+        )
+
+    async def test_logic_definition(
+        self,
+        logic_id: str,
+        *,
+        revision: int,
+        digest: str,
+        cases: list[dict[str, Any]] | None = None,
+    ) -> LogicTestReport:
+        return await self._execute(
+            partial(
+                self._client.test_logic_definition,
+                logic_id,
+                revision=revision,
+                digest=digest,
+                cases=deepcopy(cases),
+            ),
+        )
+
+    async def publish_logic_definition(
+        self,
+        logic_id: str,
+        *,
+        revision: int,
+        digest: str,
+        acknowledgement: LogicAcknowledgement | None = None,
+    ) -> FrozenLogic:
+        return await self._execute(
+            partial(
+                self._client.publish_logic_definition,
+                logic_id,
+                revision=revision,
+                digest=digest,
+                acknowledgement=deepcopy(acknowledgement),
+            ),
+            write=True,
+        )
+
+    async def logic_versions(self, logic_id: str) -> list[FrozenLogic]:
+        return await self._execute(partial(self._client.logic_versions, logic_id))
+
+    async def get_logic_version(self, logic_id: str, version: int) -> FrozenLogic:
+        return await self._execute(partial(self._client.get_logic_version, logic_id, version))
+
+    async def logic_usage(self, logic_id: str) -> list[LogicUsage]:
+        return await self._execute(partial(self._client.logic_usage, logic_id))
 
     async def export_bundle(self, workflow_id: str) -> WorkflowBundle:
         return await self._execute(partial(self._client.export_bundle, workflow_id))

@@ -4,20 +4,48 @@ import re
 
 from pydantic import TypeAdapter
 
-from .contracts import loads_document
-from .release_contract import ReleaseContract, ReleaseManifest
+from .contracts import encoded, loads_document
+from .logic_contract import LOGIC_MANIFEST_MAX_BYTES
+from .release_contract import (
+    LogicManifestEntry,
+    ReleaseContract,
+    ReleaseManifest,
+    ReleaseManifestV1,
+    ReleaseManifestV2,
+)
 
-_MANIFEST = TypeAdapter(ReleaseManifest)
+_MANIFEST_V1 = TypeAdapter(ReleaseManifestV1)
+_MANIFEST_V2 = TypeAdapter(ReleaseManifestV2)
 _VERSION = r"(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})\.(0|[1-9][0-9]{0,9})"
 CONSUMER_LOCK_MAX_BYTES = 4096
 
 
 def _validated_manifest(value: object) -> ReleaseManifest:
-    if type(value) is not dict or value.keys() != ReleaseManifest.__required_keys__:
+    if type(value) is not dict or type(value.get("schema_version")) is not int:
         raise ValueError("Invalid consumer lock manifest.")
-    if type(value["schema_version"]) is not int or type(value["release_version"]) is not int:
+    version = value["schema_version"]
+    required = (
+        ReleaseManifestV2.__required_keys__ if version == 2 else ReleaseManifestV1.__required_keys__
+    )
+    if value.keys() != required or type(value["release_version"]) is not int:
         raise ValueError("Invalid consumer lock manifest version.")
-    manifest = _MANIFEST.validate_python(value, strict=True)
+    manifest: ReleaseManifest = (
+        _MANIFEST_V2.validate_python(value, strict=True)
+        if version == 2
+        else _MANIFEST_V1.validate_python(value, strict=True)
+    )
+    if manifest["schema_version"] == 2:
+        entries = manifest["logic_digests"]
+        if (
+            len(entries) > 20
+            or len(encoded(manifest).encode()) > LOGIC_MANIFEST_MAX_BYTES
+            or any(
+                set(value["logic_digests"][key]) != LogicManifestEntry.__required_keys__
+                or type(value["logic_digests"][key]["version"]) is not int
+                for key in entries
+            )
+        ):
+            raise ValueError("Invalid consumer lock logic definitions.")
     if (
         re.fullmatch(_VERSION, manifest["generator_version"]) is None
         or len(manifest["operation_digests"]) > 20
@@ -27,9 +55,16 @@ def _validated_manifest(value: object) -> ReleaseManifest:
 
 
 def load_consumer_lock(document: str | bytes) -> ReleaseManifest:
-    """Parse a bounded closed version-1 consumer lock."""
+    """Parse a bounded closed consumer lock."""
     try:
-        return _validated_manifest(loads_document(document, max_bytes=CONSUMER_LOCK_MAX_BYTES))
+        value = loads_document(document, max_bytes=LOGIC_MANIFEST_MAX_BYTES, max_depth=64)
+        if (
+            value.get("schema_version") != 2
+            and len(document if isinstance(document, bytes) else document.encode())
+            > CONSUMER_LOCK_MAX_BYTES
+        ):
+            raise ValueError("Consumer lock is too large.")
+        return _validated_manifest(value)
     except (ValueError, TypeError, RecursionError):
         raise ValueError("Invalid consumer lock manifest.") from None
 

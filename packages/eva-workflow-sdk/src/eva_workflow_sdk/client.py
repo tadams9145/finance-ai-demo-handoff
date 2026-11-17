@@ -10,11 +10,23 @@ from typing import Any, Protocol, Self, cast
 from uuid import uuid4
 
 from .bundles import ConnectorPack, WorkflowBundle
-from .contracts import Operation, Wire, Workflow, comparison_key, safe_field
+from .contracts import Operation, Wire, Workflow, comparison_key, loads_document, safe_field
 from .errors import StudioRequestError, StudioWaitTimeout, _diagnostic
 from .event_models import EventPage
 from .event_observation import _check_event_page, _event_query, _EventPages
 from .instrumentation import Instrumentation, _measure, _TraceFields
+from .logic_contract import LOGIC_ARTIFACT_MAX_BYTES, FrozenLogic
+from .logic_records import (
+    LogicAcknowledgement,
+    LogicDraft,
+    LogicDraftWrite,
+    LogicRevision,
+    LogicSharedSummary,
+    LogicTestReport,
+    LogicTestRequest,
+    LogicUsage,
+    Visibility,
+)
 from .models import Evidence, RunView
 from .observation import EvidenceTrace, _EvidenceWalk, _Observation
 from .release_contract import ReleaseContract
@@ -85,6 +97,30 @@ def _read_model[Model: Wire](model: type[Model], value: Any) -> Model:
     except (ValueError, TypeError, RecursionError):
         pass
     raise StudioRequestError("Invalid Studio response shape or state.")
+
+
+def _logic_path(logic_id: str) -> str:
+    return f"/api/logic/definitions/{_identifier(logic_id)}"
+
+
+def _logic_records(value: Any) -> list[Any]:
+    if type(value) is not list:
+        raise StudioRequestError("Invalid Studio logic response.")
+    return value
+
+
+def _read_frozen(
+    value: Any, logic_id: str | None = None, version: int | None = None
+) -> FrozenLogic:
+    try:
+        record = FrozenLogic.model_validate(value)
+        if (logic_id is None or record.id == logic_id) and (
+            version is None or record.version == version
+        ):
+            return record
+    except (ValueError, TypeError, RecursionError):
+        pass
+    raise StudioRequestError("Invalid Studio logic version response.")
 
 
 def _diagnostic_locations(body: Any) -> tuple[set[str], set[str]]:
@@ -184,7 +220,17 @@ class Client:
             raise StudioRequestError(
                 "The Studio client is closed.", code="client_closed", outcome="not_sent"
             )
-        write = method != "GET" and path not in {"/api/validate", "/api/imports/preview"}
+        write = (
+            method != "GET"
+            and path
+            not in {
+                "/api/validate",
+                "/api/imports/preview",
+                "/api/logic/validate",
+                "/api/logic/import/preview",
+            }
+            and not (path.startswith("/api/logic/definitions/") and path.endswith("/test"))
+        )
         fields, nodes = _diagnostic_locations(body)
         status: int | None = None
         received = decoded = transport_closed = False
@@ -273,23 +319,175 @@ class Client:
         return cast(ConnectorResponse, record)
 
     def preview_import(self, document: str) -> ImportPreviewResponse:
+        try:
+            raw = loads_document(document, max_bytes=LOGIC_ARTIFACT_MAX_BYTES, max_depth=64)
+        except ValueError:
+            raw = {}
+        path = "/api/imports/preview"
+        body: dict[str, Any] = {"document": document}
+        if raw.get("version") == 2:
+            bundle = WorkflowBundle.model_validate(raw)
+            path = "/api/logic/import/preview"
+            body = {"document": bundle.model_dump(mode="json")}
         return cast(
             ImportPreviewResponse,
             self._object(
                 "POST",
-                "/api/imports/preview",
+                path,
                 {"workflow": dict, "operations": list, "valid": bool, "issues": list},
-                {"document": document},
+                body,
             ),
         )
 
     @_mutation
     def import_bundle(self, bundle: WorkflowBundle) -> DraftResponse:
-        record = self._object("POST", "/api/imports", _DRAFT, {"document": bundle.dumps()})
+        if bundle.version == 2:
+            bundle = WorkflowBundle.model_validate(bundle)
+            body = {"document": bundle.model_dump(mode="json")}
+            record = self._object("POST", "/api/logic/import", _DRAFT, body)
+            imported = _read_model(Workflow, record["spec"])
+            if imported.logic_definitions != bundle.content.workflow.logic_definitions:
+                raise StudioRequestError(
+                    "The imported draft did not match the supplied logic pins."
+                )
+        else:
+            record = self._object("POST", "/api/imports", _DRAFT, {"document": bundle.dumps()})
         _expect_identity(record["spec"], "id", bundle.content.workflow.id)
         if record["revision"] != 1:
             raise StudioRequestError("Invalid Studio draft revision.")
         return cast(DraftResponse, record)
+
+    @_mutation
+    def qualify_logic_import(
+        self,
+        draft: DraftResponse,
+        *,
+        acknowledgements: dict[str, LogicAcknowledgement] | None = None,
+    ) -> list[FrozenLogic]:
+        workflow = Workflow.model_validate(draft["spec"])
+        if (
+            workflow.schema_version != 4
+            or type(draft["revision"]) is not int
+            or draft["revision"] < 1
+        ):
+            raise ValueError("Supply a saved logic workflow revision.")
+        pins = workflow.logic_definitions
+        acks = {
+            key: LogicAcknowledgement.model_validate(value).model_dump()
+            for key, value in (acknowledgements or {}).items()
+        }
+        if any(key not in pins or value["digest"] != key for key, value in acks.items()):
+            raise ValueError("Qualification acknowledgements must match exact logic pins.")
+        path = f"/api/logic/workflows/{_identifier(workflow.id)}/qualify"
+        records = _logic_records(
+            self._call("POST", path, {"revision": draft["revision"], "acknowledgements": acks})
+        )
+        frozen = [_read_frozen(item) for item in records]
+        if len(frozen) != len(pins) or {item.digest: item for item in frozen} != pins:
+            raise StudioRequestError("Qualification response did not match the saved draft pins.")
+        return frozen
+
+    def logic_definitions(self) -> list[LogicDraft | LogicSharedSummary]:
+        records = _logic_records(self._call("GET", "/api/logic/definitions"))
+        return [
+            _read_model(LogicDraft, item)
+            if type(item) is dict and "revision" in item
+            else _read_model(LogicSharedSummary, item)
+            for item in records
+        ]
+
+    def get_logic_definition(self, logic_id: str) -> LogicDraft:
+        record = _read_model(LogicDraft, self._call("GET", _logic_path(logic_id)))
+        if record.id != logic_id:
+            raise StudioRequestError("The Studio logic definition did not match.")
+        return record
+
+    @_mutation
+    def save_logic_definition(
+        self,
+        definition: dict[str, Any],
+        *,
+        revision: int,
+        visibility: Visibility,
+        workflow_id: str | None = None,
+        case_reasons: dict[str, str] | None = None,
+    ) -> LogicDraft:
+        body = LogicDraftWrite(
+            definition=definition,
+            revision=revision,
+            visibility=visibility,
+            workflow_id=workflow_id,
+            case_reasons=case_reasons or {},
+        )
+        logic_id = body.definition["id"]
+        record = _read_model(
+            LogicDraft, self._call("PUT", _logic_path(logic_id), body.model_dump(mode="json"))
+        )
+        if (
+            record.id != logic_id
+            or record.revision != revision + 1
+            or record.visibility != visibility
+            or record.workflow_id != workflow_id
+            or record.definition != definition
+            or record.case_reasons != body.case_reasons
+        ):
+            raise StudioRequestError("The saved Studio logic did not match the request.")
+        return record
+
+    def test_logic_definition(
+        self,
+        logic_id: str,
+        *,
+        revision: int,
+        digest: str,
+        cases: list[dict[str, Any]] | None = None,
+    ) -> LogicTestReport:
+        body = LogicTestRequest(revision=revision, digest=digest, cases=cases)
+        path = f"{_logic_path(logic_id)}/test"
+        report = _read_model(
+            LogicTestReport, self._call("POST", path, body.model_dump(exclude_none=True))
+        )
+        if report.revision != revision or report.digest != digest:
+            raise StudioRequestError("The Studio logic test did not match the requested revision.")
+        return report
+
+    @_mutation
+    def publish_logic_definition(
+        self,
+        logic_id: str,
+        *,
+        revision: int,
+        digest: str,
+        acknowledgement: LogicAcknowledgement | None = None,
+    ) -> FrozenLogic:
+        body = LogicRevision(revision=revision, digest=digest).model_dump()
+        if acknowledgement is not None:
+            acknowledgement = LogicAcknowledgement.model_validate(acknowledgement)
+            if acknowledgement.digest != digest:
+                raise ValueError("Qualification acknowledgement must match the definition digest.")
+            body["acknowledgement"] = acknowledgement.model_dump()
+        path = f"{_logic_path(logic_id)}/publish"
+        frozen = _read_frozen(self._call("POST", path, body), logic_id)
+        if frozen.digest != digest:
+            raise StudioRequestError("The published logic did not match the requested digest.")
+        return frozen
+
+    def logic_versions(self, logic_id: str) -> list[FrozenLogic]:
+        records = _logic_records(self._call("GET", f"{_logic_path(logic_id)}/versions"))
+        versions = [_read_frozen(item, logic_id) for item in records]
+        if len({item.version for item in versions}) != len(versions):
+            raise StudioRequestError("Studio logic versions must be unique.")
+        return versions
+
+    def get_logic_version(self, logic_id: str, version: int) -> FrozenLogic:
+        if type(version) is not int or not 1 <= version <= 2**53 - 1:
+            raise ValueError("Use a positive logic version.")
+        path = f"{_logic_path(logic_id)}/versions/{version}"
+        return _read_frozen(self._call("GET", path), logic_id, version)
+
+    def logic_usage(self, logic_id: str) -> list[LogicUsage]:
+        records = _logic_records(self._call("GET", f"{_logic_path(logic_id)}/usage"))
+        return [_read_model(LogicUsage, item) for item in records]
 
     def export_bundle(self, workflow_id: str) -> WorkflowBundle:
         workflow_id = _identifier(workflow_id)
@@ -327,9 +525,13 @@ class Client:
     def validate(self, spec: dict[str, Any] | Workflow) -> ValidationResponse:
         if isinstance(spec, Workflow):
             spec = spec.model_dump()
+        path = "/api/validate"
+        if spec.get("schema_version") == 4:
+            spec = Workflow.model_validate(spec).model_dump(mode="json")
+            path = "/api/logic/validate"
         return cast(
             ValidationResponse,
-            self._object("POST", "/api/validate", {"valid": bool, "issues": list}, spec),
+            self._object("POST", path, {"valid": bool, "issues": list}, spec),
         )
 
     @_mutation
@@ -337,9 +539,15 @@ class Client:
         if isinstance(spec, Workflow):
             spec = spec.model_dump()
         workflow_id = _identifier(spec.get("id"))
+        base = "/api/workflows"
+        if spec.get("schema_version") == 4:
+            spec = Workflow.model_validate(spec).model_dump(mode="json")
+            base = "/api/logic/workflows"
         draft = self._object(
-            "PUT", f"/api/workflows/{workflow_id}", _DRAFT, {"spec": spec, "revision": revision}
+            "PUT", f"{base}/{workflow_id}", _DRAFT, {"spec": spec, "revision": revision}
         )
+        if base == "/api/logic/workflows":
+            _read_model(Workflow, draft["spec"])
         _expect_identity(draft["spec"], "id", workflow_id)
         if draft["revision"] != revision + 1:
             raise StudioRequestError("Invalid Studio draft revision.")

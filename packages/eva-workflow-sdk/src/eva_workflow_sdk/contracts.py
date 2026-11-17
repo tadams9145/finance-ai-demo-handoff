@@ -17,6 +17,8 @@ from pydantic import (
     model_validator,
 )
 
+from .logic_contract import FrozenLogic, LogicDigest, LogicPin
+
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")]
 Scalar = str | int | float | bool
 _RESERVED = {"__proto__", "prototype", "constructor"}
@@ -237,19 +239,31 @@ class ReviewPolicy(Wire):
 
 class Node(Wire):
     id: Name
-    kind: Literal["operation", "condition", "publish", "review"]
+    kind: Literal["operation", "condition", "publish", "review", "logic"]
     label: Annotated[str, Field(min_length=1, max_length=60)]
     operation: Name | None = None
     bindings: dict[str, Binding] = Field(default_factory=dict, max_length=12)
     equals: Scalar | None = None
     position: Position = Field(default_factory=Position)
     review: ReviewPolicy | None = None
+    logic: LogicPin | None = None
+
+    @model_validator(mode="after")
+    def logic_pin(self) -> "Node":
+        if self.kind == "logic":
+            if self.logic is None:
+                raise ValueError("Logic nodes require an immutable pin.")
+        elif "logic" in self.model_fields_set:
+            raise ValueError("Only logic nodes may declare a logic pin.")
+        return self
 
     @model_serializer(mode="wrap")
     def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         result: dict[str, Any] = handler(self)
         if self.review is None:
             result.pop("review", None)  # Preserve v1/v2 bundle and release digests.
+        if self.logic is None:
+            result.pop("logic", None)
         return result
 
 
@@ -260,7 +274,7 @@ class Edge(Wire):
 
 
 class Workflow(Wire):
-    schema_version: Literal[1, 2, 3] = 1
+    schema_version: Literal[1, 2, 3, 4] = 1
     id: Name
     name: Annotated[str, Field(min_length=1, max_length=80)]
     description: Annotated[str, Field(max_length=400)] = ""
@@ -268,9 +282,39 @@ class Workflow(Wire):
     example_input: dict[str, Any]
     nodes: Annotated[list[Node], Field(min_length=1, max_length=20)]
     edges: Annotated[list[Edge], Field(max_length=30)]
+    logic_definitions: Annotated[dict[LogicDigest, FrozenLogic], Field(max_length=20)] = Field(
+        default_factory=dict
+    )
+
+    @model_serializer(mode="wrap")
+    def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        result: dict[str, Any] = handler(self)
+        if self.schema_version < 4:
+            result.pop("logic_definitions", None)
+        return result
 
     @model_validator(mode="after")
     def version_rules(self) -> "Workflow":
+        if self.schema_version < 4 and (
+            "logic_definitions" in self.model_fields_set or any(n.logic for n in self.nodes)
+        ):
+            raise ValueError("Logic requires workflow schema version 4.")
+        if self.schema_version == 4:
+            if "logic_definitions" not in self.model_fields_set:
+                raise ValueError("Workflow schema version 4 requires a definition map.")
+            pins = [node.logic for node in self.nodes if node.logic is not None]
+            if {pin.digest for pin in pins} != self.logic_definitions.keys():
+                raise ValueError("Include exactly the logic definitions pinned by the workflow.")
+            identities: set[tuple[str, int]] = set()
+            for key, item in self.logic_definitions.items():
+                identity = (item.id, item.version)
+                if key != item.digest or identity in identities:
+                    raise ValueError("Logic definition keys and versions must be consistent.")
+                identities.add(identity)
+            for pin in pins:
+                frozen = self.logic_definitions[pin.digest]
+                if (pin.id, pin.version) != (frozen.id, frozen.version):
+                    raise ValueError("The logic pin does not match its frozen definition.")
         if self.schema_version == 1 and (
             not legacy_fields(self.inputs)
             or any(b.path for n in self.nodes for b in n.bindings.values())
@@ -278,7 +322,7 @@ class Workflow(Wire):
             raise ValueError("Rich contracts require schema version 2.")
         if (
             any(n.kind == "review" or n.review is not None for n in self.nodes)
-            and self.schema_version != 3
+            and self.schema_version < 3
         ):
             raise ValueError("Review nodes require schema version 3.")
         return self
@@ -416,7 +460,31 @@ def assignable(source: ValueSchema, target: ValueSchema) -> bool:
     return True
 
 
-def loads_document(text: str | bytes, *, max_bytes: int = 65536) -> dict[str, Any]:
+def _enforce_json_depth(text: str | bytes, maximum: int) -> None:
+    plain = text if isinstance(text, str) else text.decode("utf-8")
+    depth = 0
+    quoted = escaped = False
+    for char in plain:
+        if quoted:
+            if escaped:
+                escaped = False
+            elif char == chr(92):
+                escaped = True
+            elif char == '"':
+                quoted = False
+        elif char == '"':
+            quoted = True
+        elif char in "[{":
+            depth += 1
+            if depth > maximum:
+                raise ValueError("JSON exceeds its nesting limit.")
+        elif char in "]}":
+            depth -= 1
+
+
+def loads_document(
+    text: str | bytes, *, max_bytes: int = 65536, max_depth: int | None = None
+) -> dict[str, Any]:
     """Decode bounded plain JSON, refusing duplicate keys and non-finite numbers."""
 
     def pairs(items: list[tuple[str, Any]]) -> dict[str, Any]:
@@ -433,6 +501,8 @@ def loads_document(text: str | bytes, *, max_bytes: int = 65536) -> dict[str, An
     try:
         if len(text.encode() if isinstance(text, str) else text) > max_bytes:
             raise ValueError("Document is too large.")
+        if max_depth is not None:
+            _enforce_json_depth(text, max_depth)
         result = json.loads(text, object_pairs_hook=pairs, parse_constant=invalid)
         if type(result) is not dict:
             raise ValueError("Expected a JSON object.")

@@ -26,6 +26,14 @@ from .instrumentation import (
     InstrumentationEvent,
     create_opentelemetry_instrumentation,
 )
+from .logic_contract import (
+    FrozenLogic,
+    LogicDefinition,
+    LogicPin,
+    definition_digest,
+    validate_definition_shape,
+)
+from .logic_records import LogicAcknowledgement, LogicDraft, LogicTestReport, LogicUsage
 from .observation import EvidenceTrace
 from .release_comparison import ReleaseChange, ReleaseComparison, compare_releases
 from .release_contract import ReleaseContract, ReleaseManifest
@@ -51,9 +59,18 @@ from .transports import LoopbackTransport
 from .validation import validate
 from .workflow_diff import WorkflowChange, WorkflowDiff, compare_workflows, format_workflow_diff
 
-__version__ = "0.9.0"
+__version__ = "0.10.0"
 __all__ = [
     "FinanceClient",
+    "FrozenLogic",
+    "LogicAcknowledgement",
+    "LogicDefinition",
+    "LogicDraft",
+    "LogicPin",
+    "LogicTestReport",
+    "LogicUsage",
+    "definition_digest",
+    "validate_definition_shape",
     "AsyncClient",
     "BoundWorkflow",
     "ReleaseChange",

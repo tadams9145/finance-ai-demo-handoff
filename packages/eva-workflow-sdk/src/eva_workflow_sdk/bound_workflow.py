@@ -10,7 +10,8 @@ from .codegen import _published_fields
 from .contracts import FieldSpec, check_payload, check_value, digest
 from .errors import StudioRequestError
 from .event_models import EventPage
-from .models import RunView
+from .logic_contract import logic_fields
+from .models import Evidence, RunView
 from .observation import EvidenceTrace
 from .release_contract import ReleaseContract
 
@@ -100,6 +101,32 @@ class BoundWorkflow[Input, Output]:
     def reopen(self, run_id: str) -> "RunHandle[Output]":
         """Create a handle for an existing run without dispatching a request."""
         return RunHandle(self, _identifier(run_id, r"run_[a-f0-9]{24}"))
+
+    def _validate_logic_receipt(self, receipt: Evidence) -> None:
+        spec = self._contract.release.material.spec
+        node = next((item for item in spec.nodes if item.id == receipt.node_id), None)
+        pin = node.logic if node else None
+        if pin is None and receipt.logic is None:
+            return
+        if (
+            receipt.operation_id != "logic"
+            or pin is None
+            or receipt.logic is None
+            or receipt.logic.pin != pin
+        ):
+            raise StudioRequestError("The receipt did not match the pinned logic step.")
+        definition = spec.logic_definitions[pin.digest].definition
+        if receipt.logic.evaluator != definition["evaluator"]:
+            raise StudioRequestError("The receipt did not match the pinned evaluator.")
+        try:
+            if receipt.logic.error is None:
+                check_payload(logic_fields(definition, "outputs"), receipt.payload)
+            elif receipt.payload:
+                raise ValueError("Unexpected failed logic payload.")
+        except (ValueError, TypeError, RecursionError):
+            raise StudioRequestError(
+                "The receipt did not match the pinned output schema."
+            ) from None
 
     def _validate_run(self, run: RunView) -> bool:
         _check_release_identity(self._contract, run)
@@ -233,6 +260,8 @@ class RunHandle[Output]:
             for receipt in trace.receipts
         ):
             raise StudioRequestError("The trace did not match the pinned run and release.")
+        for receipt in trace.receipts:
+            self._workflow._validate_logic_receipt(receipt)
         if run.result is not None and run.result.receipt_id == receipt_id:
             root = trace.receipts[0]
             if root.operation_id != "publish" or digest(root.payload) != digest(run.result.fields):

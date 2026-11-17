@@ -14,6 +14,7 @@ from .contracts import (
     fields_map,
     safe_field,
 )
+from .logic_contract import logic_fields
 
 
 def projection_fields(spec: Workflow, catalog: dict[str, Operation], node: Node) -> list[FieldSpec]:
@@ -25,11 +26,13 @@ def projection_fields(spec: Workflow, catalog: dict[str, Operation], node: Node)
             source = fields_map(spec.inputs)
         else:
             source_node = nodes[binding.source]
-            source = (
-                fields_map(catalog[source_node.operation].outputs)
-                if source_node.operation is not None
-                else {"outcome": FieldSpec(name="outcome")}
-            )
+            if source_node.logic:
+                definition = spec.logic_definitions[source_node.logic.digest].definition
+                source = fields_map(logic_fields(definition, "outputs"))
+            elif source_node.operation is not None:
+                source = fields_map(catalog[source_node.operation].outputs)
+            else:
+                source = {"outcome": FieldSpec(name="outcome")}
         field, required = bound_schema(source, binding)
         fields.append(field.model_copy(update={"name": name, "required": required}))
     return fields
@@ -82,6 +85,7 @@ def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
         for n in spec.nodes
         if n.operation in catalog and catalog[n.operation].connection == "scripted-model"
     }
+    derived_drafts: set[str] = set()
     for key in order:
         node = nodes[key]
         predecessors = parents[key]
@@ -105,6 +109,18 @@ def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
                 expected = dict(fields_map(op.inputs))
                 required_fields = {f.name for f in op.inputs if f.required}
                 outputs[key] = fields_map(op.outputs)
+        elif node.kind == "logic" and node.logic is not None:
+            frozen = spec.logic_definitions.get(node.logic.digest)
+            if frozen is None:
+                add("logic_unavailable", "Choose a pinned logic definition.", key)
+            else:
+                expected = dict(fields_map(logic_fields(frozen.definition, "inputs")))
+                required_fields = {
+                    f.name for f in logic_fields(frozen.definition, "inputs") if f.required
+                }
+                outputs[key] = fields_map(logic_fields(frozen.definition, "outputs"))
+            if any(b.source in draft_nodes | derived_drafts for b in node.bindings.values()):
+                derived_drafts.add(key)
         elif node.kind == "condition":
             expected = {"value": None}
             required_fields = {"value"}
@@ -165,7 +181,12 @@ def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
                             key,
                             field,
                         )
-            if binding.source in draft_nodes and node.kind not in ("publish", "review"):
+            if (
+                binding.source in draft_nodes
+                and node.kind not in ("publish", "review", "logic")
+                or binding.source in derived_drafts
+                and node.kind not in ("publish", "logic")
+            ):
                 add(
                     "draft_authority",
                     "AI drafts can only be saved as annotations, not used as facts or decisions.",

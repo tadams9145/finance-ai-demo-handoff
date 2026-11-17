@@ -22,6 +22,9 @@ class _Capabilities(Wire):
     workflow_schema_versions: VersionList
     release_contract_versions: VersionList
     event_envelope_versions: VersionList
+    logic_languages: list[str] | None = None
+    logic_evaluators: list[str] | None = None
+    logic_profiles: list[str] | None = None
 
     @model_validator(mode="after")
     def unique_versions(self) -> "_Capabilities":
@@ -32,6 +35,10 @@ class _Capabilities(Wire):
         ):
             if len(versions) != len(set(versions)):
                 raise ValueError("Expected unique capability versions.")
+        logic_ready = 4 in self.workflow_schema_versions
+        for values in (self.logic_languages, self.logic_evaluators, self.logic_profiles):
+            if logic_ready and (not values or len(values) > 16 or len(values) != len(set(values))):
+                raise ValueError("Expected unique custom logic capability versions.")
         return self
 
 
@@ -77,11 +84,34 @@ def live_readiness(
                 and 1 in capabilities.release_contract_versions
                 and 1 in capabilities.event_envelope_versions
             )
+            logic_ready = (
+                4 in capabilities.workflow_schema_versions
+                and 2 in capabilities.release_contract_versions
+                and "eva.logic/1" in (capabilities.logic_languages or ())
+                and "eva.eval/1" in (capabilities.logic_evaluators or ())
+                and "bounded/1" in (capabilities.logic_profiles or ())
+            )
+            report["custom_logic"] = {
+                "ready": logic_ready,
+                "languages": capabilities.logic_languages or [],
+                "evaluators": capabilities.logic_evaluators or [],
+                "profiles": capabilities.logic_profiles or [],
+            }
             report["capabilities"] = "compatible" if compatible else "incompatible"
             if release_id is not None and 1 in capabilities.release_contract_versions:
                 contract = client.get_release_contract(release_id)
                 report["release_id"] = contract.release.id
                 report["release_digest"] = contract.release.digest
+                unavailable = sorted(
+                    {
+                        frozen.definition["evaluator"]
+                        for frozen in contract.release.material.spec.logic_definitions.values()
+                        if frozen.definition["evaluator"]
+                        not in (capabilities.logic_evaluators or ())
+                    }
+                )
+                if unavailable:
+                    report["unavailable_release_evaluators"] = unavailable
                 report["release"] = (
                     "verified"
                     if release_digest in (None, contract.release.digest)
@@ -93,6 +123,8 @@ def live_readiness(
                 report["code"] = "incompatible_runtime"
             elif report["release"] == "digest_mismatch":
                 report["code"] = "release_digest_mismatch"
+            elif report.get("unavailable_release_evaluators"):
+                report["code"] = "unsupported_evaluator"
             else:
                 report["ready"] = True
     except StudioRequestError as error:

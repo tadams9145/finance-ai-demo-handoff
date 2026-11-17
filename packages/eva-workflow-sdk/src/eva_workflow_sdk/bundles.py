@@ -14,6 +14,7 @@ from .contracts import (
     encoded,
     loads_document,
 )
+from .logic_contract import LOGIC_ARTIFACT_MAX_BYTES
 from .validation import validate
 
 
@@ -76,15 +77,17 @@ class BundleContent(Wire):
 
 class WorkflowBundle(Wire):
     format: Literal["eva.workflow.bundle"] = "eva.workflow.bundle"
-    version: Literal[1] = 1
+    version: Literal[1, 2] = 1
     content: BundleContent
     digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
     @model_validator(mode="after")
     def verified(self) -> "WorkflowBundle":
+        if (self.version == 2) != (self.content.workflow.schema_version == 4):
+            raise ValueError("Workflow and bundle versions do not match.")
         if digest(self.content) != self.digest:
             raise ValueError("The bundle digest does not match its content.")
-        if len(encoded(self).encode()) > 65536:
+        if len(encoded(self).encode()) > (LOGIC_ARTIFACT_MAX_BYTES if self.version == 2 else 65536):
             raise ValueError("Bundle is too large.")
         return self
 
@@ -93,12 +96,22 @@ class WorkflowBundle(Wire):
         cls, workflow: Workflow, operations: list[Operation], tests: list[Scenario] | None = None
     ) -> "WorkflowBundle":
         content = BundleContent(workflow=workflow, operations=operations, tests=tests or [])
-        return cls(content=content, digest=digest(content))
+        return cls(
+            version=2 if workflow.schema_version == 4 else 1,
+            content=content,
+            digest=digest(content),
+        )
 
     @classmethod
     def load(cls, text: str | bytes) -> "WorkflowBundle":
         try:
-            return cls.model_validate(loads_document(text))
+            document = loads_document(text, max_bytes=LOGIC_ARTIFACT_MAX_BYTES, max_depth=64)
+            if (
+                document.get("version") != 2
+                and len(text if isinstance(text, bytes) else text.encode()) > 65536
+            ):
+                raise ValueError("Bundle is too large.")
+            return cls.model_validate(document)
         except (ValueError, TypeError, RecursionError):
             raise ValueError(
                 "Invalid workflow bundle. Check the contracts, tests and digest."
@@ -106,7 +119,7 @@ class WorkflowBundle(Wire):
 
     def dumps(self) -> str:
         # Compact canonical JSON keeps the 64 KB bound identical to the wire representation.
-        return encoded(self) + "\n"
+        return encoded(self) + ("\n" if self.version == 1 else "")
 
 
 def compatibility(before: Operation, after: Operation) -> dict[str, Any]:

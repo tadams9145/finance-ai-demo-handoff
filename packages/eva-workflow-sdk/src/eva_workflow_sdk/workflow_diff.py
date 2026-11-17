@@ -99,6 +99,8 @@ def compare_workflows(before: WorkflowBundle, after: WorkflowBundle) -> Workflow
             comparison.add(
                 "node", path + "/kind", f"Step kind changed from {left.kind} to {right.kind}."
             )
+        if left.logic != right.logic:
+            comparison.add("node", path + "/logic", "Pinned custom logic changed.")
         if left.operation != right.operation:
             comparison.add(
                 "operation",

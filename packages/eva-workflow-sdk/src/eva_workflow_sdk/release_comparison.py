@@ -98,6 +98,8 @@ def _compare_behavior(changes: _Changes, before: ReleaseContract, after: Release
         path = f"/workflow/nodes/{node_id}"
         if previous.kind != current.kind:
             changes.review("step_changed", path)
+        if previous.logic != current.logic:
+            changes.review("logic_changed", f"{path}/logic")
         if previous.operation != current.operation:
             changes.review("operation_changed", f"{path}/operation")
         if comparison_key(previous.equals) != comparison_key(current.equals):

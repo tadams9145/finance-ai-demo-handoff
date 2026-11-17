@@ -2,9 +2,10 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
 from .contracts import Wire, digest, encoded
+from .logic_contract import EvaluatorVersion, LogicPin
 from .reviews import ReviewSummary
 
 RunId = Annotated[str, Field(pattern=r"^run_[a-f0-9]{24}$")]
@@ -145,6 +146,43 @@ class Lineage(Wire):
     origin: str
 
 
+class LogicErrorDetail(Wire):
+    kind: Literal["input_error", "evaluation_error"]
+    code: str
+    field: str | None = None
+    clause_id: str | None = None
+
+    @model_serializer(mode="wrap")
+    def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
+class LogicExplanation(Wire):
+    entries: Annotated[list[dict[str, Any]], Field(max_length=200)]
+    selected_row: str | None
+    truncated: bool
+
+    @model_validator(mode="after")
+    def bounded(self) -> "LogicExplanation":
+        if len(encoded(self).encode()) > 65536:
+            raise ValueError("The explanation exceeds its size limit.")
+        return self
+
+
+class LogicEvidence(Wire):
+    pin: LogicPin
+    evaluator: EvaluatorVersion
+    explanation: LogicExplanation
+    error: LogicErrorDetail | None = None
+
+    @model_serializer(mode="wrap")
+    def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        result: dict[str, Any] = handler(self)
+        if self.error is None:
+            result.pop("error", None)
+        return result
+
+
 class Evidence(Wire):
     id: ReceiptId
     run_id: RunId
@@ -159,6 +197,14 @@ class Evidence(Wire):
     lineage: dict[str, Lineage]
     captured_at: str
     integrity: Literal["verified"]
+    logic: LogicEvidence | None = None
+
+    @model_serializer(mode="wrap")
+    def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        result: dict[str, Any] = handler(self)
+        if self.logic is None:
+            result.pop("logic", None)
+        return result
 
     @model_validator(mode="after")
     def payload_digest(self) -> "Evidence":

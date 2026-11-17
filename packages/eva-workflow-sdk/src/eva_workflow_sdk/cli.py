@@ -15,13 +15,14 @@ from pydantic import ValidationError
 from . import __version__
 from .bundles import BundleContent, WorkflowBundle, compatibility
 from .client import Client, _identifier
-from .consumer_lock import CONSUMER_LOCK_MAX_BYTES, check_consumer_lock, load_consumer_lock
+from .consumer_lock import check_consumer_lock, load_consumer_lock
 from .contracts import Operation, loads_document
 from .diagnostics import format_inspection, inspect_diagnostics
 from .doctor import live_readiness
 from .errors import StudioRequestError
+from .logic_contract import LOGIC_ARTIFACT_MAX_BYTES, LOGIC_MANIFEST_MAX_BYTES
 from .release_comparison import ReleaseComparison, compare_releases
-from .release_contract import RELEASE_CONTRACT_MAX_BYTES, ReleaseContract, ReleaseManifest
+from .release_contract import ReleaseContract, ReleaseManifest
 from .starter import STARTER_BUNDLE, STARTER_REVIEW_CASES, TEMPLATES, init_project
 from .testkit import ReviewSuite
 
@@ -52,7 +53,7 @@ def _read(path: Path, max_bytes: int = 65536) -> bytes:
 
 def _bundle(path: Path) -> WorkflowBundle:
     try:
-        return WorkflowBundle.load(_read(path))
+        return WorkflowBundle.load(_read(path, LOGIC_ARTIFACT_MAX_BYTES))
     except ValueError:
         raise _CommandError(
             "invalid_bundle",
@@ -118,6 +119,16 @@ def _doctor(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         "live": {"ready": None, "status": "not_requested"},
         "sdk_version": __version__,
         "authoring": "ready",
+        "custom_logic": {
+            "workflow_schema_version": 4,
+            "release_contract_version": 2,
+            "bundle_version": 2,
+            "manifest_version": 2,
+            "language": "eva.logic/1",
+            "evaluator": "eva.eval/1",
+            "profile": "bounded/1",
+            "execution": "available" if runtime_ready else "unavailable",
+        },
         "test": "ready" if runtime_ready else "unavailable",
         "dev": "ready" if runtime_ready and ui else "unavailable",
         "missing_runtime_modules": missing,
@@ -316,7 +327,11 @@ def _authoring(args: argparse.Namespace) -> dict[str, Any]:
             "executed": False,
         }
     if args.command == "pack":
-        content = BundleContent.model_validate(loads_document(_read(args.content)))
+        raw = _read(args.content, LOGIC_ARTIFACT_MAX_BYTES)
+        document = loads_document(raw, max_bytes=LOGIC_ARTIFACT_MAX_BYTES, max_depth=64)
+        content = BundleContent.model_validate(document)
+        if content.workflow.schema_version < 4 and len(raw) > 65536:
+            raise ValueError("Legacy bundle content is too large.")
         bundle = WorkflowBundle.build(content.workflow, content.operations, content.tests)
         _write(args.output, bundle.dumps())
         return {"valid": True, "digest": bundle.digest, "executed": False}
@@ -336,11 +351,11 @@ def _authoring(args: argparse.Namespace) -> dict[str, Any]:
 
 
 def _release(path: Path) -> ReleaseContract:
-    return ReleaseContract.load(_read(path, RELEASE_CONTRACT_MAX_BYTES))
+    return ReleaseContract.load(_read(path, LOGIC_ARTIFACT_MAX_BYTES))
 
 
 def _lock(path: Path) -> ReleaseManifest:
-    return load_consumer_lock(_read(path, CONSUMER_LOCK_MAX_BYTES))
+    return load_consumer_lock(_read(path, LOGIC_MANIFEST_MAX_BYTES))
 
 
 def _compare_release_command(args: argparse.Namespace) -> tuple[ReleaseComparison, int]:
