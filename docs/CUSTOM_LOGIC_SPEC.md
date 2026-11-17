@@ -1,5 +1,7 @@
 # Custom logic in EVA Studio
 
+> **Current implementation branch.** The active session targets C0–C3 and the synthetic, offline portions of P1–P5 in `custom-logic-complete`. See [the frozen interfaces](CUSTOM_LOGIC_CONTRACT.md) and [delivery status](CUSTOM_LOGIC_PROGRESS.md). The original planning scope and checkout references below describe the prior handoff.
+
 17 November 2026. Design specification; **not an implemented capability**.
 Prepared against `16cec31` on `codex/visual-workflow-experiment`.
 

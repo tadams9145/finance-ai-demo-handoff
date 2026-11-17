@@ -1,5 +1,7 @@
 # Custom logic — new-session handoff
 
+> **Current implementation branch.** The active session targets C0–C3 and the synthetic, offline portions of P1–P5 in `custom-logic-complete`. See [the frozen interfaces](CUSTOM_LOGIC_CONTRACT.md) and [delivery status](CUSTOM_LOGIC_PROGRESS.md). The original planning scope and checkout references below describe the prior handoff.
+
 Prepared 17 November 2026. This handoff is for the next implementation session.
 **No custom-logic engine or authoring UI has been implemented by this planning
 turn.** The only intended changes in this turn are the four custom-logic

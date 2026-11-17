@@ -1,5 +1,7 @@
 # Copy-ready implementation prompt
 
+> **Current implementation branch.** The active session targets C0–C3 and the synthetic, offline portions of P1–P5 in `custom-logic-complete`. See [the frozen interfaces](CUSTOM_LOGIC_CONTRACT.md) and [delivery status](CUSTOM_LOGIC_PROGRESS.md). The original planning scope and checkout references below describe the prior handoff.
+
 Paste the text below into a new Codex session with access to the local workspace.
 This prompt authorizes the complete C0–C3 core; the plan's P1–P5 roadmap remains
 explicit later scope. It does not authorize production integrations.

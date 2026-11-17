@@ -1,5 +1,7 @@
 # Custom logic implementation and verification plan
 
+> **Current implementation branch.** The active session targets C0–C3 and the synthetic, offline portions of P1–P5 in `custom-logic-complete`. See [the frozen interfaces](CUSTOM_LOGIC_CONTRACT.md) and [delivery status](CUSTOM_LOGIC_PROGRESS.md). The original planning scope and checkout references below describe the prior handoff.
+
 17 November 2026. **Planned, not implemented.** Baseline: `16cec31`.
 The authoritative product/semantic requirements are in
 [CUSTOM_LOGIC_SPEC.md](CUSTOM_LOGIC_SPEC.md). This plan covers the complete
