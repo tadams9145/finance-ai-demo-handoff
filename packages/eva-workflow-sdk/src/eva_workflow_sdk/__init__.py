@@ -36,7 +36,15 @@ from .logic_contract import (
     definition_digest,
     validate_definition_shape,
 )
-from .logic_records import LogicAcknowledgement, LogicDraft, LogicTestReport, LogicUsage
+from .logic_records import (
+    LogicAcknowledgement,
+    LogicBatchReport,
+    LogicDraft,
+    LogicProposalReport,
+    LogicTestReport,
+    LogicUsage,
+    ServiceIntent,
+)
 from .models import ChildRun
 from .observation import EvidenceTrace
 from .release_comparison import ReleaseChange, ReleaseComparison, compare_releases
@@ -68,6 +76,9 @@ __all__ = [
     "FinanceClient",
     "FrozenLogic",
     "LogicAcknowledgement",
+    "LogicBatchReport",
+    "LogicProposalReport",
+    "ServiceIntent",
     "LogicDefinition",
     "LogicDraft",
     "LogicPin",

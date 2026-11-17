@@ -1,3 +1,4 @@
+import { dependencyManifest } from "./dependency-contract.js";
 import { canonicalJson, sha256, wireFloat } from "./canonical.js";
 import {
   getVerifiedShape,
@@ -166,6 +167,10 @@ function compareBehavior(
       if (!oldNode || !newNode) return;
       if (changed(oldNode.logic, newNode.logic))
         review("logic_changed", `${path}/logic`);
+      if (changed(oldNode.child, newNode.child))
+        review("child_changed", `${path}/child`);
+      if (changed(oldNode.extension, newNode.extension))
+        review("extension_changed", `${path}/extension`);
       if (oldNode.operation !== newNode.operation)
         review("operation_changed", `${path}/operation`);
       if (changed(oldNode.equals, newNode.equals))
@@ -281,7 +286,10 @@ export async function validateReleaseLock(
   const contract = await verifiedContract(source);
   const v2 = contract.schema_version === 2;
   const maximum = v2 ? 256 * 1024 : 4096;
-  const keys = v2 ? [...manifestKeys, "logic_digests"] : manifestKeys;
+  const dependencies = v2
+    ? dependencyManifest(getVerifiedShape(contract).dependencies)
+    : {};
+  const keys = [...manifestKeys, ...Object.keys(dependencies)];
   let value: unknown;
   try {
     value = typeof lock === "string" ? parseReleaseJson(lock, maximum) : lock;
@@ -333,22 +341,16 @@ export async function validateReleaseLock(
   );
   if (expected.some(([id, digest]) => operationDigests.get(id) !== digest))
     throw invalid();
-  const logicDigests = Object.fromEntries(
-    Object.entries(release.material.spec.logic_definitions ?? {})
-      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      .map(([digest, { id, version, definition }]) => {
-        const { evaluator, language, profile } = definition;
-        return [digest, { id, version, evaluator, language, profile }];
-      }),
-  );
-  if (
-    v2 &&
-    canonicalJson(manifest.logic_digests) !== canonicalJson(logicDigests)
-  )
-    throw invalid();
+  for (const [key, expected] of Object.entries(dependencies)) {
+    if (
+      canonicalJson((manifest as unknown as Record<string, unknown>)[key]) !==
+      canonicalJson(expected)
+    )
+      throw invalid();
+  }
   return {
     schema_version: contract.schema_version,
-    ...(v2 ? { logic_digests: logicDigests } : {}),
+    ...dependencies,
     workflow_id,
     release_id,
     release_digest,

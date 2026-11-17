@@ -499,3 +499,256 @@ test("logic authoring and separate import qualification use dedicated routes", a
   assert.deepEqual(await client.qualifyLogicImport(draft), [material]);
   assert.equal(calls.length, 7);
 });
+
+function embedded(spec, suffix, team = "fixture") {
+  const material = { spec, operations: {}, team };
+  return {
+    id: "rel_" + suffix.padStart(24, "0"),
+    workflow_id: spec.id,
+    version: 1,
+    digest: hashText(workflowText(material)),
+    material,
+    created_at: time,
+  };
+}
+
+function parent(child) {
+  const spec = workflow();
+  spec.nodes[0] = {
+    id: "calculate",
+    label: "Calculate",
+    kind: "subworkflow",
+    operation: null,
+    equals: null,
+    position: { x: 0, y: 0 },
+    child: { release_id: child.id, release_digest: child.digest },
+    bindings: { age: { source: "input", field: "age", path: [] } },
+  };
+  spec.logic_definitions = {};
+  spec.child_releases = { [child.digest]: child };
+  return spec;
+}
+
+function extensionWorkflow(extension) {
+  const spec = workflow();
+  const digest = hash(extension);
+  spec.logic_definitions = {};
+  spec.extensions = { [digest]: extension };
+  spec.nodes[0] = {
+    id: "calculate",
+    label: "Calculate",
+    kind: "extension",
+    operation: null,
+    equals: null,
+    position: { x: 0, y: 0 },
+    extension: { id: extension.id, version: extension.version, digest },
+    bindings: { age: { source: "input", field: "age", path: [] } },
+  };
+  return spec;
+}
+
+function extension() {
+  return {
+    id: "compute",
+    version: 1,
+    label: "Compute",
+    kind: "wasm_i32",
+    effect: "pure",
+    inputs: [{ name: "age", type: "integer" }],
+    outputs: [{ name: "target", type: "integer" }],
+    permissions: [],
+    dependencies: [],
+    limits: { max_steps: 10, max_bytes: 256, timeout_ms: 100 },
+    implementation: {
+      // Bounded i32 identity module, one input, one result, export `run`.
+      module_base64: Buffer.from(
+        "0061736d0100000001060160017f017f030201000707010372756e00000a0601040020000b",
+        "hex",
+      ).toString("base64"),
+      export_name: "run",
+    },
+  };
+}
+
+test("child pins transitively verify release material, versions and typed output", async () => {
+  const inner = embedded(workflow(), "2");
+  const outer = embedded(parent(inner), "1");
+  const spec = parent(outer);
+  const source = releaseText(spec);
+  const { release } = await parseReleaseContract(source);
+  const [child] = Object.values(release.material.spec.child_releases);
+  assert.equal(child.id, outer.id);
+  await assert.doesNotReject(parseWorkflowBundle(bundleText(spec)));
+  const retained = frozen();
+  const manifest = {
+    schema_version: 2,
+    workflow_id: spec.id,
+    release_id: release.id,
+    release_digest: release.digest,
+    release_version: release.version,
+    generator_version: "0.10.0",
+    operation_digests: {},
+    child_digests: { [outer.id]: outer.digest, [inner.id]: inner.digest },
+    logic_digests: {
+      [retained.digest]: {
+        id: retained.id,
+        version: retained.version,
+        language: retained.definition.language,
+        evaluator: retained.definition.evaluator,
+        profile: retained.definition.profile,
+      },
+    },
+  };
+  assert.deepEqual(await validateReleaseLock(manifest, source), manifest);
+  const shallowLock = {
+    ...manifest,
+    child_digests: { [outer.id]: outer.digest },
+  };
+  await assert.rejects(validateReleaseLock(shallowLock, source));
+  await assert.rejects(
+    validateReleaseLock({ ...manifest, logic_digests: {} }, source),
+  );
+  const retired = frozen({ ...definition(), evaluator: "eva.eval/2" }, 2);
+  const upgraded = parent(
+    embedded(parent(embedded(workflow(retired), "2")), "1"),
+  );
+  assert.deepEqual(
+    (await compareReleases(source, releaseText(upgraded))).changes.map(
+      ({ code }) => code,
+    ),
+    ["child_changed"],
+  );
+
+  const altered = {
+    ...outer,
+    material: {
+      ...outer.material,
+      spec: { ...outer.material.spec, description: "tampered" },
+    },
+  };
+  const mismatches = [
+    parent(altered),
+    parent({ ...outer, id: contractId }),
+    parent(embedded(parent(outer), "3", "wrong-team")),
+    parent(embedded({ ...workflow(), id: "finance-acr-business-v1" }, "a")),
+    { ...spec, child_releases: {} },
+    { ...spec, extensions: {} },
+    parent(embedded(parent(embedded(parent(outer), "4")), "3")),
+  ];
+  for (const mismatch of mismatches)
+    await assert.rejects(parseReleaseContract(releaseText(mismatch)));
+});
+
+test("extensions pin resource and effect declarations through a child manifest", async () => {
+  const definition = extension();
+  const child = embedded(extensionWorkflow(definition), "3");
+  const source = releaseText(parent(child));
+  const { release } = await parseReleaseContract(source);
+  const digest = hash(definition);
+  const manifest = {
+    schema_version: 2,
+    workflow_id: release.workflow_id,
+    release_id: release.id,
+    release_digest: release.digest,
+    release_version: release.version,
+    generator_version: "0.10.0",
+    operation_digests: {},
+    child_digests: { [child.id]: child.digest },
+    logic_digests: {},
+    extension_digests: {
+      [digest]: {
+        id: definition.id,
+        version: 1,
+        kind: "wasm_i32",
+        effect: "pure",
+      },
+    },
+  };
+  assert.deepEqual(await validateReleaseLock(manifest, source), manifest);
+  await assert.rejects(
+    validateReleaseLock({ ...manifest, extension_digests: {} }, source),
+  );
+  const next = {
+    ...definition,
+    limits: { ...definition.limits, timeout_ms: 99 },
+    version: 2,
+  };
+  const behavior = await compareReleases(
+    releaseText(extensionWorkflow(definition)),
+    releaseText(extensionWorkflow(next)),
+  );
+  assert.equal(behavior.status, "review_required");
+  assert.deepEqual(
+    behavior.changes.map(({ code }) => code),
+    ["extension_changed"],
+  );
+
+  for (const variant of [
+    { ...definition, effect: "write" },
+    { ...definition, permissions: ["synthetic_ledger_write"] },
+    { ...definition, dependencies: ["external"] },
+    { ...definition, limits: { ...definition.limits, max_bytes: 1 } },
+    {
+      ...definition,
+      implementation: { ...definition.implementation, module_base64: "we?!" },
+    },
+    {
+      ...definition,
+      inputs: [{ name: "age", type: "integer", enum: [2 ** 31] }],
+    },
+  ])
+    await assert.rejects(
+      parseReleaseContract(releaseText(extensionWorkflow(variant))),
+    );
+
+  const substituted = extensionWorkflow(definition);
+  substituted.extensions[digest] = { ...definition, label: "Tampered" };
+  await assert.rejects(parseReleaseContract(releaseText(substituted)));
+});
+
+test("bound children and service intent observation use exact isolated identities", async () => {
+  const child = embedded(workflow(), "2");
+  const source = releaseText(parent(child));
+  const childRunId = "run_000000000000000000000001";
+  let childDigest = child.digest;
+  const { client, calls } = stub((path, { method, body }) => {
+    if (path === `/api/runs/${runId}/children`)
+      return [
+        {
+          node_id: "calculate",
+          run_id: childRunId,
+          release_id: child.id,
+          release_digest: childDigest,
+          status: "awaiting_review",
+        },
+      ];
+    const base = `/api/logic/runs/${runId}/reconcile`;
+    if (method === "GET") assert.equal(path, base + "?node_id=calculate");
+    else {
+      assert.equal(path, base);
+      assert.deepEqual(JSON.parse(body), { node_id: "calculate" });
+    }
+    return {
+      run_id: runId,
+      node_id: "calculate",
+      status: "confirmed",
+      intent_key: "ext-recorded-key",
+    };
+  });
+  const handle = bindWorkflow(client, source).reopen(runId);
+  assert.equal((await handle.getChildren())[0].run_id, childRunId);
+  childDigest = hash({ substituted: true });
+  await assert.rejects(handle.getChildren(), /pinned release/);
+  assert.equal(
+    (await client.inspectServiceIntent(runId, "calculate")).intent_key,
+    "ext-recorded-key",
+  );
+  assert.equal(
+    (await client.reconcileServiceIntent(runId, "calculate")).status,
+    "confirmed",
+  );
+  assert.deepEqual(
+    calls.map(({ method }) => method),
+    ["GET", "GET", "GET", "POST"],
+  );
+});

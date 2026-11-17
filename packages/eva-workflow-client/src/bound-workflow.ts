@@ -15,6 +15,7 @@ import {
 } from "./observation.js";
 import {
   checkPayload,
+  childOutputFields,
   getVerifiedShape,
   invalidRelease,
   matches,
@@ -25,6 +26,7 @@ import {
 } from "./release-contract.js";
 import type { ReleaseContract, WorkflowShape } from "./release-contract.js";
 import type {
+  ChildRun,
   EvidenceTrace,
   JsonValue,
   Receipt,
@@ -211,27 +213,53 @@ export function bindWorkflow<
     return run;
   }
 
-  function verifyLogicReceipt(receipt: Receipt): void {
+  function verifyDependencyReceipt(receipt: Receipt): void {
     const spec = release.material.spec;
     const node = spec.nodes.find(({ id }) => id === receipt.node_id);
-    const pin = node?.logic;
-    const evidence = receipt.logic;
-    if (!pin && !evidence) return;
+    const matchesPin = (first: unknown, second: unknown) =>
+      first === undefined || second === undefined
+        ? first === second
+        : canonicalJson(first) === canonicalJson(second);
     try {
       if (
-        !pin ||
-        !evidence ||
-        canonicalJson(evidence.pin) !== canonicalJson(pin)
+        !matchesPin(node?.logic, receipt.logic?.pin) ||
+        !matchesPin(node?.extension, receipt.extension?.pin)
       )
         throw new PayloadError();
-      const definition = spec.logic_definitions?.[pin.digest]?.definition;
-      if (definition?.evaluator !== evidence.evaluator)
-        throw new PayloadError();
-      if (!evidence.error)
-        checkPayload(logicFieldList(definition.output_fields), receipt.payload);
+      if (receipt.logic) {
+        const definition =
+          spec.logic_definitions?.[receipt.logic.pin.digest]?.definition;
+        if (definition?.evaluator !== receipt.logic.evaluator)
+          throw new PayloadError();
+        if (!receipt.logic.error)
+          checkPayload(
+            logicFieldList(definition.output_fields),
+            receipt.payload,
+          );
+      }
+      if (receipt.extension) {
+        const extension = spec.extensions?.[receipt.extension.pin.digest];
+        if (extension?.kind !== receipt.extension.kind)
+          throw new PayloadError();
+        checkPayload(logicFieldList(extension.outputs), receipt.payload);
+      }
+      if (node?.child || receipt.child) {
+        const pin = node?.child;
+        const child = receipt.child;
+        if (
+          !pin ||
+          !child ||
+          pin.release_id !== child.release_id ||
+          pin.release_digest !== child.release_digest
+        )
+          throw new PayloadError();
+        const material = spec.child_releases?.[pin.release_digest];
+        if (!material) throw new PayloadError();
+        checkPayload(childOutputFields(material), receipt.payload);
+      }
     } catch {
       throw invalidRelease(
-        "The Studio logic evidence did not match the pinned definition.",
+        "The Studio dependency evidence did not match the pinned definition.",
       );
     }
   }
@@ -259,6 +287,24 @@ export function bindWorkflow<
       id: runId,
       inspect,
       getEvents,
+      async getChildren(signal?: AbortSignal): Promise<ChildRun[]> {
+        await verify();
+        const children = await client.getRunChildren(runId, signal);
+        const nodes = release.material.spec.nodes;
+        if (
+          children.some((child) => {
+            const pin = nodes.find((node) => node.id === child.node_id)?.child;
+            return (
+              pin?.release_id !== child.release_id ||
+              pin.release_digest !== child.release_digest
+            );
+          })
+        )
+          throw invalidRelease(
+            "The Studio child runs did not match the pinned release.",
+          );
+        return children;
+      },
       eventPages: (options?: RunEventPageOptions) =>
         iterateEventPages(getEvents, options),
       async observe(
@@ -319,7 +365,7 @@ export function bindWorkflow<
           throw invalidRelease(
             "The Studio evidence did not match the pinned run and release.",
           );
-        trace.receipts.forEach(verifyLogicReceipt);
+        trace.receipts.forEach(verifyDependencyReceipt);
         return trace;
       },
     });

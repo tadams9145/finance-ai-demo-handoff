@@ -29,7 +29,7 @@ export type LoopbackTransportOptions = {
 
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
 
-async function readBody(response: Response): Promise<string> {
+async function readBody(response: Response, limit: number): Promise<string> {
   const reader = response.body?.getReader();
   if (!reader) return "";
   const decoder = new TextDecoder("utf-8", { fatal: true });
@@ -40,7 +40,7 @@ async function readBody(response: Response): Promise<string> {
       const chunk = await reader.read();
       if (chunk.done) return body + decoder.decode();
       size += chunk.value.byteLength;
-      if (size > MAX_RESPONSE_BYTES) throw new Error();
+      if (size > limit) throw new Error();
       body += decoder.decode(chunk.value, { stream: true });
     }
   } catch (error) {
@@ -85,7 +85,14 @@ export function createLoopbackTransport(
       typeof path === "string" &&
       /^\/api\/[A-Za-z0-9_.\/-]+$/.exec(path)?.[0] === path &&
       !path.split("/").some((segment) => segment === "." || segment === "..");
-    if (!ordinaryPath && !(options.method === "GET" && isEventPath(path)))
+    const serviceIntentPath =
+      /^\/api\/logic\/runs\/run_[a-f0-9]{24}\/reconcile\?node_id=[a-z][a-z0-9_.-]{0,63}$/.exec(
+        path,
+      )?.[0] === path;
+    if (
+      !ordinaryPath &&
+      !(options.method === "GET" && (isEventPath(path) || serviceIntentPath))
+    )
       throw invalidRequest("Invalid Studio API path.");
     if (options.signal?.aborted)
       throw invalidRequest("Studio observation stopped.");
@@ -131,7 +138,12 @@ export function createLoopbackTransport(
           void response.body?.cancel().catch(() => {});
           throw failure;
         }
-        const body = await readBody(response);
+        const limit = path.startsWith("/api/logic/")
+          ? (options.method === "POST" && path.endsWith("/test") ? 2 : 8) *
+            1024 *
+            1024
+          : MAX_RESPONSE_BYTES;
+        const body = await readBody(response, limit);
         if (controller.signal.aborted) throw failure;
         if (
           response.ok &&

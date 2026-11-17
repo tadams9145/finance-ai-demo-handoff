@@ -361,3 +361,17 @@ Local extensions declare their exact input, output, effect, permission, and
 resource limits. The SDK checks declaration shapes and pins. The local runtime
 enforces the bounded Wasm arithmetic profile and records intent and
 reconciliation for the synthetic ledger adapter.
+
+Use `preview_logic_source` for CSV, JSON table, or spreadsheet formula mappings.
+`propose_logic` returns a candidate from the deterministic offline provider.
+Both methods check that the response matches the submitted source and preserves
+existing cases. Use `test_logic_proposal` to rehearse a candidate before saving.
+For a write interrupted after dispatch, `inspect_service_intent` reads the
+original synthetic ledger intent and `reconcile_service_intent` records the
+adapter's answer.
+
+Offline doctor checks whether the local runtime exposes child calls, proposal
+tools, and the synthetic ledger. It checks the local PATH for Node availability
+when reporting Wasm execution readiness. With `--origin`, live doctor uses the
+selected server's advertised capabilities. Node is optional for contract
+loading, inspection, and type generation.

@@ -1,5 +1,6 @@
 """Small HTTP SDK: the same API used by the visual studio. No credential discovery."""
 
+import hashlib
 import re
 import time
 from collections.abc import Callable, Iterator
@@ -15,16 +16,25 @@ from .errors import StudioRequestError, StudioWaitTimeout, _diagnostic
 from .event_models import EventPage
 from .event_observation import _check_event_page, _event_query, _EventPages
 from .instrumentation import Instrumentation, _measure, _TraceFields
-from .logic_contract import LOGIC_ARTIFACT_MAX_BYTES, FrozenLogic
+from .logic_contract import (
+    LOGIC_ARTIFACT_MAX_BYTES,
+    FrozenLogic,
+    definition_digest,
+    validate_definition_shape,
+)
 from .logic_records import (
     LogicAcknowledgement,
+    LogicBatchReport,
     LogicDraft,
     LogicDraftWrite,
+    LogicProposalReport,
     LogicRevision,
     LogicSharedSummary,
     LogicTestReport,
     LogicTestRequest,
     LogicUsage,
+    ServiceIntent,
+    SourceFormat,
     Visibility,
 )
 from .models import ChildRun, Evidence, RunView
@@ -228,6 +238,9 @@ class Client:
                 "/api/imports/preview",
                 "/api/logic/validate",
                 "/api/logic/import/preview",
+                "/api/logic/assistance/import",
+                "/api/logic/assistance/propose",
+                "/api/logic/assistance/test",
             }
             and not (path.startswith("/api/logic/definitions/") and path.endswith("/test"))
         )
@@ -489,6 +502,74 @@ class Client:
         records = _logic_records(self._call("GET", f"{_logic_path(logic_id)}/usage"))
         return [_read_model(LogicUsage, item) for item in records]
 
+    def _read_logic_proposal(
+        self,
+        path: str,
+        definition: dict[str, Any],
+        source: str,
+        body: dict[str, Any],
+        provider: str | None,
+    ) -> LogicProposalReport:
+        source_bytes = source.encode("utf-8")
+        if not 1 <= len(source_bytes) <= 65536:
+            raise ValueError("Use a source between 1 and 65,536 encoded bytes.")
+        base = definition_digest(definition)
+        report = _read_model(LogicProposalReport, self._call("POST", path, body))
+        if (
+            report.base_digest != base
+            or report.provider != provider
+            or report.source_digest != hashlib.sha256(source_bytes).hexdigest()
+            or report.proposal is not None
+            and (
+                report.proposal["id"] != definition.get("id")
+                or definition_digest({"cases": report.proposal["cases"]})
+                != definition_digest({"cases": definition.get("cases")})
+            )
+        ):
+            raise StudioRequestError(
+                "The proposal did not match the supplied definition and source."
+            )
+        return report
+
+    def preview_logic_source(
+        self,
+        definition: dict[str, Any],
+        *,
+        format: SourceFormat,
+        source: str,
+        mapping: dict[str, Any],
+    ) -> LogicProposalReport:
+        if format not in ("csv_table", "json_table", "spreadsheet_formula"):
+            raise ValueError("Use a supported logic source format.")
+        body = {"definition": definition, "format": format, "source": source, "mapping": mapping}
+        return self._read_logic_proposal(
+            "/api/logic/assistance/import", definition, source, body, None
+        )
+
+    def propose_logic(
+        self, definition: dict[str, Any], *, instruction: str, clause_id: str
+    ) -> LogicProposalReport:
+        clause_id = _identifier(clause_id)
+        if not 1 <= len(instruction) <= 2000:
+            raise ValueError("Use an instruction between 1 and 2,000 characters.")
+        provider = "offline-fixture/1"
+        body = {
+            "definition": definition,
+            "provider": provider,
+            "instruction": instruction,
+            "clause_id": clause_id,
+        }
+        return self._read_logic_proposal(
+            "/api/logic/assistance/propose", definition, instruction, body, provider
+        )
+
+    def test_logic_proposal(self, definition: dict[str, Any]) -> LogicBatchReport:
+        validate_definition_shape(definition)
+        return _read_model(
+            LogicBatchReport,
+            self._call("POST", "/api/logic/assistance/test", {"definition": definition}),
+        )
+
     def export_bundle(self, workflow_id: str) -> WorkflowBundle:
         workflow_id = _identifier(workflow_id)
         value = self._call("GET", f"/api/workflows/{workflow_id}/bundle")
@@ -619,6 +700,27 @@ class Client:
         ):
             raise StudioRequestError("Invalid Studio child run identity.")
         return records
+
+    def _service_intent(self, run_id: str, node_id: str, *, commit: bool) -> ServiceIntent:
+        run_id = _identifier(run_id, r"run_[a-f0-9]{24}")
+        node_id = _identifier(node_id)
+        path = f"/api/logic/runs/{run_id}/reconcile"
+        response = (
+            self._call("POST", path, {"node_id": node_id})
+            if commit
+            else self._call("GET", f"{path}?node_id={node_id}")
+        )
+        record = _read_model(ServiceIntent, response)
+        if record.run_id != run_id or record.node_id != node_id:
+            raise StudioRequestError("The service intent did not match the selected run and step.")
+        return record
+
+    def inspect_service_intent(self, run_id: str, node_id: str) -> ServiceIntent:
+        return self._service_intent(run_id, node_id, commit=False)
+
+    @_mutation
+    def reconcile_service_intent(self, run_id: str, node_id: str) -> ServiceIntent:
+        return self._service_intent(run_id, node_id, commit=True)
 
     def evidence(self, run_id: str, receipt_id: str) -> dict[str, Any]:
         return self._evidence(run_id, receipt_id)[0]

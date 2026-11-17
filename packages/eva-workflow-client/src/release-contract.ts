@@ -24,17 +24,24 @@ import {
   digestPattern,
   logicPin,
   prepareFrozenLogic,
-  verifyFrozenLogicDigest,
 } from "./logic-contract.js";
 import { logicFieldList } from "./schema-wire.js";
+import {
+  childPin,
+  Dependencies,
+  prepareExtension,
+  projectedFields,
+  releaseIdPattern,
+} from "./dependency-contract.js";
 import { isWireTimestamp, jsonData } from "./wire.js";
 import type {
   Binding,
   FieldSpec,
   Operation,
   LogicFrozen,
+  FrozenRelease,
+  WorkflowExtension,
   WorkflowBundle,
-  Release,
   Step,
   ValueSchema,
   Workflow,
@@ -42,19 +49,20 @@ import type {
 
 export type ReleaseContract = {
   schema_version: 1 | 2;
-  release: Release & {
-    material: {
-      spec: Workflow;
-      operations: Record<string, Operation>;
-      team: string;
-    };
-  };
+  release: FrozenRelease;
 };
 
 export type LogicManifestDigest = Pick<LogicFrozen, "id" | "version"> &
   Pick<LogicFrozen["definition"], "evaluator" | "language" | "profile">;
 
+export type ExtensionManifestDigest = Pick<
+  WorkflowExtension,
+  "id" | "version" | "kind" | "effect"
+>;
+
 export type ReleaseManifest = {
+  child_digests?: Record<string, string>;
+  extension_digests?: Record<string, ExtensionManifestDigest>;
   schema_version: 1 | 2;
   logic_digests?: Record<string, LogicManifestDigest>;
   workflow_id: string;
@@ -71,7 +79,7 @@ export {
   checkPayload,
   PayloadError,
 } from "./schema-wire.js";
-export const releaseIdPattern = /^rel_[a-f0-9]{24}$/;
+export { releaseIdPattern } from "./dependency-contract.js";
 const maxReleaseBytes = 5 * 1024 * 1024;
 export const maxExtendedReleaseBytes = 8 * 1024 * 1024;
 const encoder = new TextEncoder();
@@ -216,12 +224,17 @@ function operation(value: unknown, key: string): Operation {
   return op;
 }
 
-function workflow(value: unknown, workflowId: string): Workflow {
+function workflow(
+  value: unknown,
+  workflowId: string,
+  strictPositions = true,
+): Workflow {
   const v4 = object(value).schema_version === 4;
   const data = object(
     value,
     "schema_version id name description inputs example_input nodes edges" +
       (v4 ? " logic_definitions" : ""),
+    v4 ? "child_releases extensions" : "",
   );
   requireValid(
     data.id === workflowId &&
@@ -233,12 +246,11 @@ function workflow(value: unknown, workflowId: string): Workflow {
   const spec = data as unknown as Workflow;
   checkPayload(spec.inputs, spec.example_input);
   if (spec.schema_version === 1) requireValid(legacy(spec.inputs));
-  const usedLogic = new Set<string>();
   for (const item of array(spec.nodes, 20, 1)) {
     const node = object(
       item,
       "id kind label operation bindings equals position",
-      v4 ? "review logic" : "review",
+      v4 ? "review logic child extension" : "review",
     );
     requireValid(
       matches(node.id, namePattern) &&
@@ -248,7 +260,7 @@ function workflow(value: unknown, workflowId: string): Workflow {
           "condition",
           "publish",
           "review",
-          ...(v4 ? ["logic"] : []),
+          ...(v4 ? ["logic", "subworkflow", "extension"] : []),
         ].includes(node.kind as string),
     );
     requireValid(
@@ -264,7 +276,9 @@ function workflow(value: unknown, workflowId: string): Workflow {
       requireValid(
         typeof coordinate === "number" &&
           Math.abs(coordinate) <= 10000 &&
-          (!Number.isInteger(coordinate) || wireFloat(position, key)),
+          (!strictPositions ||
+            !Number.isInteger(coordinate) ||
+            wireFloat(position, key)),
       );
     if (node.kind === "review") {
       requireValid(spec.schema_version >= 3);
@@ -275,17 +289,6 @@ function workflow(value: unknown, workflowId: string): Workflow {
       for (const key of Object.keys(review))
         requireValid(integer(review, key, review[key], 60, 86400));
     } else requireValid(node.review === undefined);
-    if (node.kind === "logic") {
-      const pin = logicPin(node.logic);
-      const frozen = spec.logic_definitions?.[pin.digest];
-      requireValid(
-        frozen &&
-          frozen.digest === pin.digest &&
-          frozen.id === pin.id &&
-          frozen.version === pin.version,
-      );
-      usedLogic.add(pin.digest);
-    } else requireValid(!Object.hasOwn(node, "logic"));
     const bindings = Object.entries(object(node.bindings));
     requireValid(bindings.length <= 12);
     if (node.kind === "publish" || node.kind === "review")
@@ -312,21 +315,6 @@ function workflow(value: unknown, workflowId: string): Workflow {
         matches(edge.target, namePattern) &&
         ["next", "yes", "no", "approved"].includes(edge.port as string),
     );
-  }
-  if (v4) {
-    const pins = Object.entries(object(spec.logic_definitions));
-    requireValid(pins.length === usedLogic.size && pins.length <= 20);
-    const identities = new Set<string>();
-    for (const [key, item] of pins) {
-      const frozen = prepareFrozenLogic(item);
-      const identity = `${frozen.id}/${frozen.version}`;
-      requireValid(
-        usedLogic.has(key) &&
-          key === frozen.digest &&
-          !identities.has(identity),
-      );
-      identities.add(identity);
-    }
   }
   return spec;
 }
@@ -382,15 +370,25 @@ function assignable(source: ValueSchema, target: ValueSchema): boolean {
   return true;
 }
 
-export type WorkflowShape = {
+type GraphShape = {
   publishes: Map<string, FieldSpec[]>;
+  publishesDraft: boolean;
   review?: Step;
+};
+
+export type WorkflowShape = GraphShape & { dependencies: Dependencies };
+
+type NodeContract = {
+  inputs: FieldSpec[];
+  outputs: FieldSpec[];
+  publishesDraft?: boolean;
 };
 
 function graph(
   spec: Workflow,
   operations: Map<string, Operation>,
-): WorkflowShape {
+  contracts: Map<string, NodeContract>,
+): GraphShape {
   const nodes = new Map(spec.nodes.map((node) => [node.id, node]));
   requireValid(nodes.size === spec.nodes.length && !nodes.has("input"));
   const parents = new Map(
@@ -416,6 +414,7 @@ function graph(
   const dominators = new Map<string, Set<string>>();
   const outputs = new Map([["input", fieldMap(spec.inputs)]]);
   const publishes = new Map<string, FieldSpec[]>();
+  let publishesDraft = false;
   const reviews = spec.nodes.filter((node) => node.kind === "review");
   requireValid(reviews.length <= 1);
   const review = reviews[0];
@@ -448,21 +447,22 @@ function graph(
     const requiredPorts = {
       operation: "next",
       logic: "next",
+      subworkflow: "next",
+      extension: "next",
       condition: "no yes",
       publish: "",
       review: "approved",
     };
     requireValid(ports === requiredPorts[node.kind]);
     const op = node.operation ? operations.get(node.operation) : undefined;
-    const logic = node.logic
-      ? spec.logic_definitions?.[node.logic.digest]?.definition
-      : undefined;
+    const contract = contracts.get(node.id);
     if (node.kind === "operation") {
       requireValid(op);
       used.add(op.id);
       if (op.connection === "scripted-model") drafts.add(node.id);
     }
-    const inputs = logic ? logicFieldList(logic.inputs) : op?.inputs;
+    if (contract?.publishesDraft) derivedDrafts.add(node.id);
+    const inputs = contract?.inputs ?? op?.inputs;
     if (inputs)
       requireValid(
         inputs.every(
@@ -488,6 +488,7 @@ function graph(
             (draft && node.kind === "review"),
         );
         if (node.kind === "logic") derivedDrafts.add(node.id);
+        if (node.kind === "publish") publishesDraft = true;
       }
       const field = resolve(outputs.get(binding.source)!, binding);
       if (inputs) {
@@ -518,13 +519,12 @@ function graph(
       publishes.set(node.id, result);
     }
     if (op) outputs.set(node.id, fieldMap(op.outputs));
-    if (logic)
-      outputs.set(node.id, fieldMap(logicFieldList(logic.output_fields)));
+    if (contract) outputs.set(node.id, fieldMap(contract.outputs));
     if (node.kind === "condition")
       outputs.set(node.id, fieldMap([{ name: "outcome", type: "string" }]));
   }
   requireValid(used.size === operations.size && publishes.size);
-  return { publishes, review };
+  return { publishes, publishesDraft, review };
 }
 
 const verified = new WeakMap<ReleaseContract, WorkflowShape>();
@@ -534,6 +534,175 @@ function freeze(value: unknown): void {
     for (const item of Object.values(value)) freeze(item);
     if (!Object.isFrozen(value)) Object.freeze(value);
   }
+}
+
+function releaseRecord(value: unknown): FrozenRelease {
+  const release = object(
+    value,
+    "id workflow_id version digest material created_at",
+  );
+  const material = object(release.material, "spec operations team");
+  requireValid(
+    matches(release.id, releaseIdPattern) &&
+      matches(release.workflow_id, namePattern) &&
+      matches(release.digest, digestPattern) &&
+      integer(
+        release,
+        "version",
+        release.version,
+        1,
+        Number.MAX_SAFE_INTEGER,
+      ) &&
+      isWireTimestamp(release.created_at) &&
+      boundedText(material.team, 128, 1),
+  );
+  return value as FrozenRelease;
+}
+
+function releaseGraph(
+  release: FrozenRelease,
+  dependencies: Dependencies,
+  ancestors: ReadonlySet<string>,
+  depth: number,
+  strictPositions = true,
+): GraphShape {
+  const spec = workflow(
+    release.material.spec,
+    release.workflow_id,
+    strictPositions,
+  );
+  const entries = Object.entries(object(release.material.operations));
+  requireValid(entries.length <= 20);
+  const operations = new Map(
+    entries.map(([id, item]) => [id, operation(item, id)]),
+  );
+  return graph(
+    spec,
+    operations,
+    dependencyNodes(spec, dependencies, ancestors, depth, strictPositions),
+  );
+}
+
+function dependencyNodes(
+  spec: Workflow,
+  dependencies: Dependencies,
+  ancestors: ReadonlySet<string> = new Set(),
+  depth = 0,
+  strictPositions = true,
+): Map<string, NodeContract> {
+  const contracts = new Map<string, NodeContract>();
+  const nodes = array(spec.nodes, 20, 1);
+  dependencies.enter(nodes.length, depth);
+
+  if (spec.schema_version < 4) {
+    requireValid(
+      nodes.every((value) => {
+        const node = object(value);
+        return !["logic", "child", "extension"].some((key) =>
+          Object.hasOwn(node, key),
+        );
+      }),
+    );
+    return contracts;
+  }
+
+  const logic = object(spec.logic_definitions);
+  const children = Object.hasOwn(spec, "child_releases")
+    ? object(spec.child_releases)
+    : {};
+  const extensions = Object.hasOwn(spec, "extensions")
+    ? object(spec.extensions)
+    : {};
+  requireValid(
+    !Object.hasOwn(spec, "child_releases") || Object.keys(children).length > 0,
+  );
+  requireValid(
+    !Object.hasOwn(spec, "extensions") || Object.keys(extensions).length > 0,
+  );
+  const usedLogic = new Set<string>();
+  const usedChildren = new Set<string>();
+  const usedExtensions = new Set<string>();
+
+  for (const item of nodes) {
+    const node = object(item);
+    requireValid(matches(node.id, namePattern));
+    for (const [kind, key] of [
+      ["logic", "logic"],
+      ["subworkflow", "child"],
+      ["extension", "extension"],
+    ])
+      requireValid((node.kind === kind) === Object.hasOwn(node, key));
+
+    if (node.kind === "logic") {
+      const pin = logicPin(node.logic);
+      const frozen = prepareFrozenLogic(logic[pin.digest]);
+      requireValid(
+        frozen.id === pin.id &&
+          frozen.version === pin.version &&
+          frozen.digest === pin.digest,
+      );
+      if (!usedLogic.has(pin.digest)) dependencies.addLogic(frozen);
+      usedLogic.add(pin.digest);
+      contracts.set(node.id, {
+        inputs: logicFieldList(frozen.definition.inputs),
+        outputs: logicFieldList(frozen.definition.output_fields),
+      });
+    }
+    if (node.kind === "extension") {
+      const pin = logicPin(node.extension);
+      const extension = prepareExtension(extensions[pin.digest]);
+      requireValid(
+        extension.id === pin.id && extension.version === pin.version,
+      );
+      if (!usedExtensions.has(pin.digest))
+        dependencies.addExtension(pin.digest, extension);
+      usedExtensions.add(pin.digest);
+      contracts.set(node.id, {
+        inputs: logicFieldList(extension.inputs),
+        outputs: logicFieldList(extension.outputs),
+      });
+    }
+    if (node.kind === "subworkflow") {
+      requireValid(depth < 3);
+      const pin = childPin(node.child);
+      const child = releaseRecord(children[pin.release_digest]);
+      requireValid(
+        child.id === pin.release_id && child.digest === pin.release_digest,
+      );
+      dependencies.addChild(child, ancestors);
+      usedChildren.add(pin.release_digest);
+      const childGraph = releaseGraph(
+        child,
+        dependencies,
+        new Set([...ancestors, child.id]),
+        depth + 1,
+        strictPositions,
+      );
+      contracts.set(node.id, {
+        inputs: child.material.spec.inputs,
+        outputs: projectedFields(childGraph.publishes),
+        publishesDraft: childGraph.publishesDraft,
+      });
+    }
+  }
+
+  requireValid(
+    usedLogic.size === Object.keys(logic).length &&
+      usedChildren.size === Object.keys(children).length &&
+      usedExtensions.size === Object.keys(extensions).length,
+  );
+  return contracts;
+}
+
+/** Resolve output fields from an already authenticated or verified child release. */
+export function childOutputFields(value: FrozenRelease): FieldSpec[] {
+  jsonData(value, 0, 64);
+  const release = releaseRecord(value);
+  const dependencies = new Dependencies(release.material.team);
+  return projectedFields(
+    releaseGraph(release, dependencies, new Set([release.id]), 0, false)
+      .publishes,
+  );
 }
 
 export function prepareReleaseContract(value: unknown): {
@@ -549,38 +718,18 @@ export function prepareReleaseContract(value: unknown): {
     requireValid(
       integer(envelope, "schema_version", envelope.schema_version, 1, 2),
     );
-    const release = object(
-      envelope.release,
-      "id workflow_id version digest material created_at",
-    );
-    requireValid(
-      matches(release.id, releaseIdPattern) &&
-        matches(release.workflow_id, namePattern) &&
-        matches(release.digest, /^[a-f0-9]{64}$/) &&
-        integer(
-          release,
-          "version",
-          release.version,
-          1,
-          Number.MAX_SAFE_INTEGER,
-        ) &&
-        isWireTimestamp(release.created_at),
-    );
-    const material = object(release.material, "spec operations team");
-    requireValid(boundedText(material.team, 128, 1));
     requireValid(
       canonicalJson(value).length <=
         (v2 ? maxExtendedReleaseBytes : maxReleaseBytes),
     );
-    const spec = workflow(material.spec, release.workflow_id);
-    requireValid(v2 === (spec.schema_version === 4));
-    const entries = Object.entries(object(material.operations));
-    requireValid(entries.length <= 20);
-    const operations = new Map(
-      entries.map(([id, item]) => [id, operation(item, id)]),
-    );
-    const shape = graph(spec, operations);
-    return { contract: value as ReleaseContract, shape };
+    const release = releaseRecord(envelope.release);
+    const dependencies = new Dependencies(release.material.team);
+    const graph = releaseGraph(release, dependencies, new Set([release.id]), 0);
+    requireValid(v2 === (release.material.spec.schema_version === 4));
+    return {
+      contract: value as ReleaseContract,
+      shape: { ...graph, dependencies },
+    };
   } catch {
     throw invalidRelease();
   }
@@ -593,7 +742,7 @@ export async function verifyReleaseContract(
   freeze(contract);
   if ((await sha256(contract.release.material)) !== contract.release.digest)
     throw invalidRelease("Studio release material digest mismatch.");
-  await verifyWorkflowPins(contract.release.material.spec);
+  await shape.dependencies.verifyDigests();
   verified.set(contract, shape);
   return contract;
 }
@@ -627,42 +776,13 @@ export async function parseReleaseContract(
   }
 }
 
-async function verifyWorkflowPins(spec: Workflow): Promise<void> {
-  await Promise.all(
-    Object.values(spec.logic_definitions ?? {}).map(verifyFrozenLogicDigest),
-  );
-}
-
-// V4 authoring accepts omitted workflow defaults. Frozen artifacts are checked
-// separately against the complete canonical workflow shape.
+// Authoring accepts omitted workflow defaults and server-owned operation
+// catalog entries. The embedded dependencies are already immutable.
 export async function validateWorkflowPins(spec: Workflow): Promise<void> {
   requireValid(spec.schema_version === 4);
-  const used = new Set<string>();
-  const pins = object(spec.logic_definitions);
-  for (const node of array(spec.nodes, 20, 1)) {
-    const entry = object(node);
-    if (entry.kind !== "logic") {
-      requireValid(!Object.hasOwn(entry, "logic"));
-      continue;
-    }
-    const pin = logicPin(entry.logic);
-    const frozen = prepareFrozenLogic(pins[pin.digest]);
-    requireValid(
-      frozen.id === pin.id &&
-        frozen.version === pin.version &&
-        frozen.digest === pin.digest,
-    );
-    used.add(pin.digest);
-  }
-  const identities = new Set<string>();
-  requireValid(used.size === Object.keys(pins).length);
-  for (const digest of used) {
-    const frozen = pins[digest] as LogicFrozen;
-    const identity = `${frozen.id}/${frozen.version}`;
-    requireValid(!identities.has(identity));
-    identities.add(identity);
-  }
-  await verifyWorkflowPins(spec);
+  const dependencies = new Dependencies();
+  dependencyNodes(spec, dependencies);
+  await dependencies.verifyDigests();
 }
 
 async function validateBundle(
@@ -695,7 +815,8 @@ async function validateBundle(
     requireValid(matches(data.id, namePattern) && !operations.has(data.id));
     operations.set(data.id, operation(data, data.id));
   }
-  graph(spec, operations);
+  const dependencies = new Dependencies();
+  graph(spec, operations, dependencyNodes(spec, dependencies));
   const scenarios = new Set<string>();
   for (const item of array(content.tests, 12)) {
     const scenario = object(item, "name inputs status expected_fields reason");
@@ -723,7 +844,7 @@ async function validateBundle(
     requireValid(validOutcome);
     checkPayload(spec.inputs, scenario.inputs);
   }
-  await verifyWorkflowPins(spec);
+  await dependencies.verifyDigests();
   requireValid((await sha256(content)) === envelope.digest);
   return value as WorkflowBundle;
 }

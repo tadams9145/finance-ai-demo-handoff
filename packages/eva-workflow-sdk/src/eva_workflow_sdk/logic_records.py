@@ -12,9 +12,10 @@ from .logic_contract import (
     definition_digest,
     validate_definition_shape,
 )
-from .models import LogicExplanation
+from .models import IntentKey, LogicExplanation, RunId
 
 Visibility = Literal["private", "shared"]
+SourceFormat = Literal["csv_table", "json_table", "spreadsheet_formula"]
 CaseReason = Annotated[str, Field(min_length=1, max_length=1000)]
 
 
@@ -127,20 +128,51 @@ class _Analysis(Wire):
     otherwise_reachable: bool | None
 
 
-class LogicTestReport(LogicRevision):
-    evaluator: EvaluatorVersion
+class LogicBatchReport(Wire):
     passed: bool
     cases: Annotated[list[_Case], Field(max_length=100)]
     coverage: _Coverage
     analysis: _Analysis
 
     @model_validator(mode="after")
-    def bounded_report(self) -> "LogicTestReport":
+    def bounded_report(self) -> "LogicBatchReport":
         if len(encoded(self).encode()) > 2 * 1024 * 1024:
             raise ValueError("The test report is too large.")
         if len({case.id for case in self.cases}) != len(self.cases):
             raise ValueError("Expected unique test report cases.")
         return self
+
+
+class LogicTestReport(LogicBatchReport, LogicRevision):
+    evaluator: EvaluatorVersion
+
+
+class LogicProposalReport(Wire):
+    base_digest: LogicDigest
+    source_digest: LogicDigest
+    status: Literal["ready", "needs_mapping", "unsupported", "conflict"]
+    diagnostics: list[_LogicIssue]
+    questions: list[str]
+    proposal: dict[str, Any] | None
+    summary: str
+    provider: Literal["offline-fixture/1"] | None
+
+    @model_validator(mode="after")
+    def proposal_integrity(self) -> "LogicProposalReport":
+        if (self.status == "ready") != (self.proposal is not None):
+            raise ValueError("The proposal report status is inconsistent.")
+        if self.proposal is not None:
+            validate_definition_shape(self.proposal)
+            if self.proposal.get("provenance", {}).get("source_digest") != self.source_digest:
+                raise ValueError("The proposal did not match its source provenance.")
+        return self
+
+
+class ServiceIntent(Wire):
+    node_id: Name
+    run_id: RunId
+    status: Literal["confirmed", "unconfirmed"]
+    intent_key: IntentKey
 
 
 class LogicUsage(Wire):

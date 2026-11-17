@@ -19,10 +19,14 @@ from .instrumentation import Instrumentation
 from .logic_contract import FrozenLogic
 from .logic_records import (
     LogicAcknowledgement,
+    LogicBatchReport,
     LogicDraft,
+    LogicProposalReport,
     LogicSharedSummary,
     LogicTestReport,
     LogicUsage,
+    ServiceIntent,
+    SourceFormat,
     Visibility,
 )
 from .models import ChildRun, Evidence, RunView
@@ -240,6 +244,39 @@ class AsyncClient:
     async def logic_usage(self, logic_id: str) -> list[LogicUsage]:
         return await self._execute(partial(self._client.logic_usage, logic_id))
 
+    async def preview_logic_source(
+        self,
+        definition: dict[str, Any],
+        *,
+        format: SourceFormat,
+        source: str,
+        mapping: dict[str, Any],
+    ) -> LogicProposalReport:
+        return await self._execute(
+            partial(
+                self._client.preview_logic_source,
+                deepcopy(definition),
+                format=format,
+                source=source,
+                mapping=deepcopy(mapping),
+            )
+        )
+
+    async def propose_logic(
+        self, definition: dict[str, Any], *, instruction: str, clause_id: str
+    ) -> LogicProposalReport:
+        return await self._execute(
+            partial(
+                self._client.propose_logic,
+                deepcopy(definition),
+                instruction=instruction,
+                clause_id=clause_id,
+            )
+        )
+
+    async def test_logic_proposal(self, definition: dict[str, Any]) -> LogicBatchReport:
+        return await self._execute(partial(self._client.test_logic_proposal, deepcopy(definition)))
+
     async def export_bundle(self, workflow_id: str) -> WorkflowBundle:
         return await self._execute(partial(self._client.export_bundle, workflow_id))
 
@@ -321,6 +358,14 @@ class AsyncClient:
 
     async def get_run_children(self, run_id: str) -> list[ChildRun]:
         return await self._execute(partial(self._client.get_run_children, run_id))
+
+    async def inspect_service_intent(self, run_id: str, node_id: str) -> ServiceIntent:
+        return await self._execute(partial(self._client.inspect_service_intent, run_id, node_id))
+
+    async def reconcile_service_intent(self, run_id: str, node_id: str) -> ServiceIntent:
+        return await self._execute(
+            partial(self._client.reconcile_service_intent, run_id, node_id), write=True
+        )
 
     async def evidence(self, run_id: str, receipt_id: str) -> dict[str, Any]:
         return await self._execute(partial(self._client.evidence, run_id, receipt_id))

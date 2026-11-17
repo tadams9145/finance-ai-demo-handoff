@@ -107,7 +107,46 @@ statusCodes[422] = [
 ];
 statusCodes[410] = [...statusCodes[410], "finance_cursor_expired"];
 
+const logicAdmissionCodes = [
+  "logic_mismatch",
+  "logic_scope",
+  "invalid_definition",
+  "invalid_cases",
+  "invalid_case_reason",
+  "case_reason_required",
+  "decision_defect",
+  "analysis_acknowledgement",
+  "case_failure",
+  "case_coverage",
+  "logic_unpublished",
+  "logic_conflict",
+  "logic_route_required",
+  "unsupported_evaluator",
+  "extension_input",
+  "reconcile_conflict",
+] as const;
+statusCodes[403] = [...statusCodes[403], "logic_scope"];
+statusCodes[409] = [
+  ...statusCodes[409],
+  "logic_conflict",
+  "logic_integrity",
+  "child_integrity",
+  "child_rejected",
+  "child_blocked",
+  "extension_integrity",
+  "reconcile_conflict",
+  "outcome_unknown",
+];
+statusCodes[422] = [
+  ...statusCodes[422],
+  ...logicAdmissionCodes,
+  "invalid_expression",
+  "type_mismatch",
+];
+statusCodes[503] = ["evaluation_deadline", "extension_unavailable"];
+
 const admissionCodes = new Set([
+  ...logicAdmissionCodes,
   "session_expired",
   "origin_denied",
   "permission_denied",

@@ -19,6 +19,8 @@ from .event_models import EVENT_CURSOR_PATTERN
 _MAX_RESPONSE = 8 * 1024 * 1024
 _SESSION_PATHS = {"/api/session", "/api/session/identity"}
 _EVENT_PATH = r"/api/(?:runs/run_[a-f0-9]{24}|finance/cases/ACR-[0-9]{1,24})/events"
+_RECONCILE_PATH = r"/api/logic/runs/run_[a-f0-9]{24}/reconcile"
+_RECONCILE_QUERY = r"node_id=[a-z][a-z0-9_.-]{0,63}"
 _EVENT_QUERY = rf"limit=(?:[1-9][0-9]?|100)(?:&cursor={EVENT_CURSOR_PATTERN[1:-1]})?"
 
 
@@ -146,8 +148,13 @@ class LoopbackTransport:
                 marker
                 and (
                     method != "GET"
-                    or re.fullmatch(_EVENT_PATH, path) is None
-                    or re.fullmatch(_EVENT_QUERY, query) is None
+                    or not (
+                        (re.fullmatch(_EVENT_PATH, path) and re.fullmatch(_EVENT_QUERY, query))
+                        or (
+                            re.fullmatch(_RECONCILE_PATH, path)
+                            and re.fullmatch(_RECONCILE_QUERY, query)
+                        )
+                    )
                 )
             )
         ):

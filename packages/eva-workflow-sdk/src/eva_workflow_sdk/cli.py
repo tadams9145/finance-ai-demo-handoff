@@ -8,6 +8,7 @@ from importlib import import_module
 from importlib.metadata import PackageNotFoundError, version
 from importlib.util import find_spec
 from pathlib import Path
+from shutil import which
 from typing import Any
 
 from pydantic import ValidationError
@@ -112,6 +113,10 @@ def _doctor(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
         else "incompatible"
     )
     runtime_ready = not missing and runtime_compatibility != "incompatible"
+    assistance_ready = runtime_ready and find_spec("studio_lab.logic_assistance") is not None
+    extension_ready = runtime_ready and find_spec("studio_lab.logic_extensions") is not None
+    wasm_ready = extension_ready and which("node") is not None
+    child_calls_ready = runtime_ready and find_spec("studio_lab.child_calls") is not None
     report: dict[str, Any] = {
         "schema_version": 1,
         "runtime_version": runtime_version,
@@ -128,6 +133,15 @@ def _doctor(args: argparse.Namespace) -> tuple[dict[str, Any], int]:
             "evaluator": "eva.eval/1",
             "profile": "bounded/1",
             "execution": "available" if runtime_ready else "unavailable",
+            "source_formats": (
+                ["csv_table", "json_table", "spreadsheet_formula"] if assistance_ready else []
+            ),
+            "proposal_providers": ["offline-fixture/1"] if assistance_ready else [],
+            "child_calls": "available" if child_calls_ready else "unavailable",
+            "extensions": {
+                "wasm_i32": "available" if wasm_ready else "unavailable",
+                "synthetic_service": "available" if extension_ready else "unavailable",
+            },
         },
         "test": "ready" if runtime_ready else "unavailable",
         "dev": "ready" if runtime_ready and ui else "unavailable",

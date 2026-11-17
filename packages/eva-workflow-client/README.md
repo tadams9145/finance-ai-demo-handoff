@@ -1,4 +1,4 @@
-# @eva/workflow-client 0.9.0
+# @eva/workflow-client 0.10.0
 
 Dependency-free TypeScript client for the synthetic EVA Studio API. The Node
 package supports Node 22 and later. Install
@@ -85,13 +85,60 @@ change includes a field path and remediation. The comparison accepts raw
 contract JSON or contracts previously loaded with `parseReleaseContract` or
 `getReleaseContract`. It checks whether previously valid inputs still fit the
 candidate and whether candidate branch outputs still fit the existing
-consumer. A route, binding, pinned operation, or review policy change can
-require review even when input and output shapes stay compatible.
+consumer. A route, binding, review policy, or pinned operation, logic definition,
+child release, or extension change can require behavioral review with compatible IO.
 
 `validateReleaseLock(rawLock, pinnedContract)` checks the exact manifest,
 including operation digests. Pass `{ generatorVersion }` as the third argument
 to require a particular generator version. Comparison and lock validation
 are offline and leave the lock intact.
+
+## Author and consume pinned custom logic
+
+Workflow schema 4 uses bundle, release contract, and generated lock format 2.
+`validateLogicDefinition(definition)` checks a definition's wire shape,
+declared fields, references, and limits. `validateFrozenLogic(frozen)` also
+verifies its canonical SHA-256 digest. Both preserve explicit and omitted field
+defaults in the definition. `parseWorkflowBundle(rawJson)` reads portable
+bundles, and release and lock validation check transitive logic, child release,
+and extension pins. Authorization, evaluation, and case qualification run in
+Studio.
+
+```ts
+const draft = await client.saveLogicDefinition(definition.id, {
+  revision: 0,
+  visibility: "private",
+  workflow_id: workflowId,
+  definition,
+  case_reasons: {},
+});
+const revision = { revision: draft.revision, digest: draft.digest };
+const report = await client.testLogicDefinition(draft.id, revision);
+
+if (report.passed && report.analysis.status === "proven") {
+  const frozen = await client.publishLogicDefinition(draft.id, revision);
+  // Attach frozen to the workflow and save the revision before publishing it.
+}
+```
+
+Use `getLogicVersion`, `logicVersions`, and `logicUsage` to inspect immutable
+versions and their authorized use. A version upgrade changes that caller's node
+pin and definition map. Use `importBundle` to stage a v2 bundle, then
+`qualifyLogicImport(draft, acknowledgements)` to qualify its imported definitions
+before publishing the workflow. A lost mutation acknowledgement leaves the
+outcome unknown. Read the saved draft or frozen versions to reconcile the
+original revision and digest.
+
+A bound handle's `trace()` can read retained logic receipts even when their
+evaluator is unavailable. `getChildren()` lists isolated child runs against the
+parent's exact child release pins. Read each child by its run ID to observe
+its result, event feed, or independent review. For an uncertain local service
+write, use `inspectServiceIntent(runId, nodeId)` and, when confirmed,
+`reconcileServiceIntent(runId, nodeId)` with the original run and node IDs.
+
+Each logic definition is limited to 256 KiB of canonical JSON, 512 expression
+nodes, depth 16, 50 table rows, and 100 cases. V2 bundles and release contracts
+are limited to 8 MiB, and generated locks to 256 KiB.
 
 ## Exercise consumer failure handling
 

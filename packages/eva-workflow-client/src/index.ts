@@ -1,6 +1,7 @@
 export type * from "./types.js";
 import type {
   CatalogItem,
+  ChildRun,
   ConnectorPack,
   ConnectorRegistration,
   Draft,
@@ -24,6 +25,7 @@ import type {
   LogicTestRequest,
   LogicTestResult,
   LogicUsage,
+  ServiceIntent,
   Release,
   Run,
   Receipt,
@@ -73,6 +75,9 @@ import {
 import type { ReleaseContract } from "./release-contract.js";
 import {
   acknowledgement,
+  childReceipt,
+  childRuns,
+  extensionReceipt,
   logicDraft,
   logicReceipt,
   logicRevisionRequest,
@@ -81,6 +86,7 @@ import {
   logicUsage,
   logicVersion,
   logicVersions,
+  serviceIntent,
   validateSaveRequest,
 } from "./logic-client-wire.js";
 
@@ -140,6 +146,7 @@ export {
   validateFrozenLogic,
 } from "./logic-contract.js";
 export type {
+  ExtensionManifestDigest,
   LogicManifestDigest,
   ReleaseContract,
   ReleaseManifest,
@@ -174,7 +181,7 @@ function validateLogicWorkflow(spec: Workflow): Promise<void> {
 }
 
 function id(value: string, pattern = /^[a-z][a-z0-9_.-]{0,63}$/): string {
-  if (typeof value !== "string" || !pattern.test(value))
+  if (!matches(value, pattern))
     throw new StudioRequestError("Invalid Studio identifier.");
   return value;
 }
@@ -674,7 +681,7 @@ export class Client {
     )
       throw invalidRequest("Wait for the Studio session update to finish.");
     const logic = path.startsWith("/logic/");
-    const logicTest = logic && path.endsWith("/test");
+    const logicTest = logic && method === "POST" && path.endsWith("/test");
     const logicSave =
       logic && method === "PUT" && path.startsWith("/logic/definitions/");
     const logicArtifact =
@@ -1358,6 +1365,57 @@ export class Client {
   ): Promise<Run> {
     return this.startRun(releaseId, inputs, requestKey, false);
   }
+  async getRunChildren(
+    runId: string,
+    signal?: AbortSignal,
+  ): Promise<ChildRun[]> {
+    requestId(runId, /^run_[a-f0-9]{24}$/);
+    return readResponse(async () =>
+      childRuns(
+        await this.call(`/runs/${runId}/children`, "GET", undefined, signal),
+        runId,
+      ),
+    );
+  }
+
+  async inspectServiceIntent(
+    runId: string,
+    nodeId: string,
+    signal?: AbortSignal,
+  ): Promise<ServiceIntent> {
+    requestId(runId, /^run_[a-f0-9]{24}$/);
+    requestId(nodeId);
+    return readResponse(async () =>
+      serviceIntent(
+        await this.call(
+          `/logic/runs/${runId}/reconcile?node_id=${nodeId}`,
+          "GET",
+          undefined,
+          signal,
+        ),
+        runId,
+        nodeId,
+      ),
+    );
+  }
+
+  async reconcileServiceIntent(
+    runId: string,
+    nodeId: string,
+  ): Promise<ServiceIntent> {
+    requestId(runId, /^run_[a-f0-9]{24}$/);
+    requestId(nodeId);
+    return writeResponse(async () =>
+      serviceIntent(
+        await this.call(`/logic/runs/${runId}/reconcile`, "POST", {
+          node_id: nodeId,
+        }),
+        runId,
+        nodeId,
+      ),
+    );
+  }
+
   async getReleaseContract(releaseId: string): Promise<ReleaseContract> {
     if (!matches(releaseId, releaseIdPattern))
       throw invalidRequest("Invalid Studio release identifier.");
@@ -1577,6 +1635,8 @@ export class Client {
               "captured_at",
               "integrity",
               "logic",
+              "child",
+              "extension",
             ],
           );
           identity(result, "run_id", runId);
@@ -1614,6 +1674,16 @@ export class Client {
             if (result.operation_id !== "logic")
               throw new StudioRequestError("Invalid Studio logic receipt.");
             logicReceipt(result.logic, result.payload);
+          }
+          if (Object.hasOwn(result, "child")) {
+            if (result.operation_id !== "subworkflow")
+              throw new StudioRequestError("Invalid Studio child receipt.");
+            childReceipt(result.child, runId, result.content_digest);
+          }
+          if (Object.hasOwn(result, "extension")) {
+            if (result.operation_id !== "extension")
+              throw new StudioRequestError("Invalid Studio extension receipt.");
+            extensionReceipt(result.extension);
           }
           text(result.node_id);
           text(result.invocation_id);

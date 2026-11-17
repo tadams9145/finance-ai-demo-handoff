@@ -7,7 +7,8 @@ import {
   validateLogicCases,
   validateLogicDefinition,
 } from "./logic-contract.js";
-import { releaseIdPattern } from "./release-contract.js";
+import { releaseIdPattern } from "./dependency-contract.js";
+import { runStatus } from "./wire.js";
 import {
   array,
   boundedText,
@@ -20,6 +21,7 @@ import {
 } from "./schema-wire.js";
 import type { Data } from "./schema-wire.js";
 import type {
+  ChildRun,
   LogicDraft,
   LogicFrozen,
   LogicSaveRequest,
@@ -27,6 +29,7 @@ import type {
   LogicTestRequest,
   LogicTestResult,
   LogicUsage,
+  ServiceIntent,
 } from "./types.js";
 
 const maximum = Number.MAX_SAFE_INTEGER;
@@ -187,7 +190,7 @@ export function logicExplanation(value: unknown): void {
       typeof data.truncated === "boolean",
   );
   const entries = array(data.entries, 200);
-  requireValid(canonicalJson(entries).length <= 64 * 1024 + 1);
+  requireValid(canonicalJson(value).length <= 64 * 1024);
   entries.forEach((entry) => {
     requireValid(matches(object(entry).clause_id, namePattern));
   });
@@ -213,6 +216,87 @@ export function logicReceipt(value: unknown, payload: unknown): void {
     );
     errorFields(error);
   }
+}
+
+const runIdPattern = /^run_[a-f0-9]{24}$/;
+const receiptIdPattern = /^rcp_[a-f0-9]{24}$/;
+const intentPattern = /^[A-Za-z0-9_-]{8,80}$/;
+
+export function childReceipt(
+  value: unknown,
+  runId: string,
+  digest: unknown,
+): void {
+  const data = object(
+    value,
+    "run_id release_id release_digest receipt_id result_digest",
+  );
+  requireValid(
+    matches(data.run_id, runIdPattern) &&
+      data.run_id !== runId &&
+      matches(data.release_id, releaseIdPattern) &&
+      matches(data.release_digest, digestPattern) &&
+      matches(data.receipt_id, receiptIdPattern) &&
+      data.result_digest === digest,
+  );
+}
+
+export function extensionReceipt(value: unknown): void {
+  const data = object(value, "pin kind", "intent_key reconciled");
+  logicPin(data.pin);
+  if (data.kind === "synthetic_service") {
+    requireValid(
+      matches(data.intent_key, intentPattern) &&
+        (!Object.hasOwn(data, "reconciled") ||
+          typeof data.reconciled === "boolean"),
+    );
+  } else {
+    requireValid(
+      data.kind === "wasm_i32" &&
+        !Object.hasOwn(data, "intent_key") &&
+        !Object.hasOwn(data, "reconciled"),
+    );
+  }
+}
+
+export function childRuns(value: unknown, parent: string): ChildRun[] {
+  const items = array(value, 20);
+  const nodes = new Set<string>();
+  const runs = new Set<string>();
+  for (const entry of items) {
+    const data = object(
+      entry,
+      "node_id run_id release_id release_digest status",
+    );
+    requireValid(
+      matches(data.node_id, namePattern) &&
+        !nodes.has(data.node_id) &&
+        matches(data.run_id, runIdPattern) &&
+        data.run_id !== parent &&
+        !runs.has(data.run_id) &&
+        matches(data.release_id, releaseIdPattern) &&
+        matches(data.release_digest, digestPattern) &&
+        runStatus(data.status),
+    );
+    runs.add(data.run_id);
+    nodes.add(data.node_id);
+  }
+  return value as ChildRun[];
+}
+
+export function serviceIntent(
+  value: unknown,
+  runId: string,
+  nodeId: string,
+): ServiceIntent {
+  const data = object(value, "run_id node_id intent_key status");
+  requireValid(
+    data.run_id === runId &&
+      data.node_id === nodeId &&
+      matches(data.intent_key, intentPattern) &&
+      (data.status === "confirmed" || data.status === "unconfirmed"),
+  );
+  return value as ServiceIntent;
 }
 
 export function logicTestResult(

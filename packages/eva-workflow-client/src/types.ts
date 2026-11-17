@@ -14,7 +14,16 @@ export type FieldSpec = ValueSchema & { name: string; required?: boolean };
 export type Binding = { source: string; field: string; path?: string[] };
 export type Step = {
   id: string;
-  kind: "operation" | "condition" | "publish" | "review" | "logic";
+  kind:
+    | "operation"
+    | "condition"
+    | "publish"
+    | "review"
+    | "logic"
+    | "subworkflow"
+    | "extension";
+  child?: ChildPin;
+  extension?: LogicPin;
   logic?: LogicPin;
   review?: { expires_after_seconds: number; evidence_max_age_seconds: number };
   label: string;
@@ -31,6 +40,8 @@ export type EdgeSpec = {
 export type Workflow = {
   schema_version: 1 | 2 | 3 | 4;
   logic_definitions?: Record<string, LogicFrozen>;
+  child_releases?: Record<string, FrozenRelease>;
+  extensions?: Record<string, WorkflowExtension>;
   id: string;
   name: string;
   description: string;
@@ -141,6 +152,29 @@ export type LogicDefinition = {
   provenance?: { source: string; source_digest: string };
 };
 export type LogicPin = { id: string; version: number; digest: string };
+export type ChildPin = { release_id: string; release_digest: string };
+export type WorkflowExtension = {
+  id: string;
+  version: number;
+  label: string;
+  inputs: FieldSpec[];
+  outputs: FieldSpec[];
+  dependencies: [];
+  limits: { max_steps: number; max_bytes: number; timeout_ms: number };
+} & (
+  | {
+      kind: "wasm_i32";
+      effect: "pure";
+      permissions: [];
+      implementation: { module_base64: string; export_name: "run" };
+    }
+  | {
+      kind: "synthetic_service";
+      effect: "write";
+      permissions: ["synthetic_ledger_write"];
+      implementation: { adapter: "synthetic-ledger/1" };
+    }
+);
 export type LogicFrozen = LogicPin & { definition: LogicDefinition };
 export type LogicSaveRequest = {
   revision: number;
@@ -251,6 +285,13 @@ export type Release = {
   digest: string;
   created_at: string;
 };
+export type FrozenRelease = Release & {
+  material: {
+    spec: Workflow;
+    operations: Record<string, Operation>;
+    team: string;
+  };
+};
 export type RunStep = {
   sequence: number;
   node_id: string;
@@ -315,6 +356,26 @@ export type Run = {
     }[];
   };
 };
+export type ChildRun = ChildPin & {
+  node_id: string;
+  run_id: string;
+  status: Run["status"];
+};
+export type ChildEvidence = ChildPin & {
+  run_id: string;
+  receipt_id: string;
+  result_digest: string;
+};
+export type ExtensionEvidence = { pin: LogicPin } & (
+  | { kind: "wasm_i32" }
+  | { kind: "synthetic_service"; intent_key: string; reconciled?: boolean }
+);
+export type ServiceIntent = {
+  run_id: string;
+  node_id: string;
+  status: "confirmed" | "unconfirmed";
+  intent_key: string;
+};
 export type Receipt = {
   id: string;
   node_id: string;
@@ -327,6 +388,8 @@ export type Receipt = {
   release_digest: string;
   captured_at: string;
   integrity: "verified";
+  child?: ChildEvidence;
+  extension?: ExtensionEvidence;
   logic?: {
     pin: LogicPin;
     evaluator: string;
