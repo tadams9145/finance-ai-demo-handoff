@@ -1286,9 +1286,67 @@ export class Client {
     if (v2) await validateWorkflowPins(result.spec as Workflow);
     return result as unknown as Draft;
   }
+  async logicImportComparisons(draft: Draft) {
+    const path = `/logic/workflows/${requestId(draft.spec.id)}/qualify`;
+    const data = record(await this.call(path, "GET"), [
+      "revision",
+      "comparisons",
+    ]);
+    if (
+      data.revision !== draft.revision ||
+      !Array.isArray(data.comparisons) ||
+      data.comparisons.length > 20
+    )
+      throw new StudioRequestError(
+        "Import comparisons did not match the saved draft.",
+      );
+    const comparisons = data.comparisons.map((entry: unknown) => {
+      const change = record(entry, [
+        "id",
+        "version",
+        "digest",
+        "previous_version",
+        "previous_digest",
+        "cases",
+      ]);
+      const pin = draft.spec.logic_definitions?.[String(change.digest)];
+      if (
+        !pin ||
+        pin.id !== change.id ||
+        pin.version !== change.version ||
+        !Number.isSafeInteger(change.previous_version) ||
+        Number(change.previous_version) < 1 ||
+        !Array.isArray(change.cases) ||
+        change.cases.length > 100
+      )
+        throw new StudioRequestError(
+          "Import comparisons did not match the pinned version.",
+        );
+      digest(change.previous_digest);
+      const cases = change.cases.map((value: unknown) => {
+        const item = record(value, ["id", "before", "after"]);
+        text(item.id);
+        return {
+          id: item.id,
+          before: record(item.before),
+          after: item.after === null ? null : record(item.after),
+        };
+      });
+      return {
+        id: pin.id,
+        version: pin.version,
+        digest: pin.digest,
+        previous_version: Number(change.previous_version),
+        previous_digest: String(change.previous_digest),
+        cases,
+      };
+    });
+    return { revision: draft.revision, comparisons };
+  }
   async qualifyLogicImport(
     draft: Draft,
     acknowledgements: Record<string, LogicAcknowledgement> = {},
+    caseReasons?: Record<string, Record<string, string>>,
   ): Promise<LogicFrozen[]> {
     draft = logicRequest(draft, maxExtendedReleaseBytes);
     const workflowId = requestId(draft?.spec?.id);
@@ -1297,6 +1355,27 @@ export class Client {
     await validateLogicWorkflow(draft.spec);
     acknowledgements = logicRequest(acknowledgements, 65536);
     const pins = draft.spec.logic_definitions ?? {};
+    if (caseReasons !== undefined) {
+      caseReasons = logicRequest(caseReasons, 256 * 1024);
+      if (
+        canonicalJson(caseReasons).length > 256 * 1024 ||
+        Object.entries(caseReasons).some(
+          ([pin, reasons]) =>
+            !Object.hasOwn(pins, pin) ||
+            !reasons ||
+            typeof reasons !== "object" ||
+            Array.isArray(reasons) ||
+            Object.keys(reasons).length > 100 ||
+            Object.values(reasons).some(
+              (reason) =>
+                typeof reason !== "string" ||
+                !reason.trim() ||
+                Array.from(reason).length > 1000,
+            ),
+        )
+      )
+        throw invalidRequest("Invalid Studio import case reasons.");
+    }
     try {
       for (const [pin, entry] of Object.entries(record(acknowledgements))) {
         if (!Object.hasOwn(pins, pin)) throw new Error();
@@ -1312,6 +1391,7 @@ export class Client {
         {
           revision: draft.revision,
           acknowledgements,
+          ...(caseReasons === undefined ? {} : { case_reasons: caseReasons }),
         },
       );
       if (!Array.isArray(value) || value.length !== Object.keys(pins).length)

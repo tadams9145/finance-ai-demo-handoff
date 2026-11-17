@@ -59,7 +59,22 @@ export declare class Client {
     workflows(): Promise<Draft[]>;
     approveFixture(operationId: string): Promise<OperationRecord>;
     importBundle(bundle: WorkflowBundle): Promise<Draft>;
-    qualifyLogicImport(draft: Draft, acknowledgements?: Record<string, LogicAcknowledgement>): Promise<LogicFrozen[]>;
+    logicImportComparisons(draft: Draft): Promise<{
+        revision: number;
+        comparisons: {
+            id: string;
+            version: number;
+            digest: string;
+            previous_version: number;
+            previous_digest: string;
+            cases: {
+                id: string;
+                before: Record<string, unknown>;
+                after: Record<string, unknown> | null;
+            }[];
+        }[];
+    }>;
+    qualifyLogicImport(draft: Draft, acknowledgements?: Record<string, LogicAcknowledgement>, caseReasons?: Record<string, Record<string, string>>): Promise<LogicFrozen[]>;
     publish(workflowId: string, expectedRevision: number): Promise<Release>;
     run(releaseId: string, inputs: Record<string, JsonValue>, requestKey: string): Promise<Run>;
     getRunChildren(runId: string, signal?: AbortSignal): Promise<ChildRun[]>;

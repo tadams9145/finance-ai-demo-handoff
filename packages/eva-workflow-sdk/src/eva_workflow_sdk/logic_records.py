@@ -188,3 +188,23 @@ class LogicUsage(Wire):
         if (self.revision is None) == (self.release_id is None):
             raise ValueError("Expected exactly one usage location.")
         return self
+
+
+class ImportCaseChange(Wire):
+    id: Name
+    before: dict[str, Any]
+    after: dict[str, Any] | None
+
+
+class ImportVersionChange(Wire):
+    id: Name
+    version: ReleaseNumber
+    digest: LogicDigest
+    previous_version: ReleaseNumber
+    previous_digest: LogicDigest
+    cases: Annotated[list[ImportCaseChange], Field(max_length=100)]
+
+
+class ImportComparisons(Wire):
+    revision: ReleaseNumber
+    comparisons: Annotated[list[ImportVersionChange], Field(max_length=20)]

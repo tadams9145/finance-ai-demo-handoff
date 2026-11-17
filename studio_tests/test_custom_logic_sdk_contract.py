@@ -237,3 +237,39 @@ def test_sdk_uses_version_routes_and_checks_saved_definition():
     workflow = client.save(_spec(definition), revision=0)
     assert workflow["revision"] == 1
     assert transport.requests[-1][1] == "/api/logic/workflows/support"
+
+
+def test_import_reason_map_canonical_limit_and_revision_match():
+    contract = _contract(_definition())
+    spec = contract.release.material.spec
+    pin = next(iter(spec.logic_definitions.values()))
+    draft = {"revision": 2, "spec": spec.model_dump(), "saved_at": "2026-11-17T00:00:00Z"}
+    reasons = {pin.digest: {}}
+    index = 0
+    while len(encoded(reasons)) + 6100 < 256 * 1024:
+        reasons[pin.digest][f"case-{index}"] = "é" * 1000
+        index += 1
+    while len(encoded(reasons)) + 1100 < 256 * 1024:
+        reasons[pin.digest][f"case-{index}"] = "r" * 1000
+        index += 1
+    reasons[pin.digest]["last"] = "r"
+    missing = 256 * 1024 - len(encoded(reasons))
+    reasons[pin.digest]["last"] += "é" * (missing // 6) + "r" * (missing % 6)
+    assert len(encoded(reasons)) == 256 * 1024
+
+    class Transport(_Transport):
+        def request(self, method, url, *, json, **kwargs):
+            if url == "/api/session":
+                return _Response({"csrf": "synthetic"})
+            assert url == f"/api/logic/workflows/{spec.id}/qualify"
+            if method == "GET":
+                return _Response({"revision": 2, "comparisons": []})
+            assert len(encoded(json["case_reasons"])) == 256 * 1024
+            return _Response([pin.model_dump()])
+
+    c = Client(Transport())
+    assert c.logic_import_comparisons(draft).comparisons == []
+    assert c.qualify_logic_import(draft, case_reasons=reasons) == [pin]
+    reasons[pin.digest]["last"] += "r"
+    with pytest.raises(ValueError, match="canonical byte limit"):
+        c.qualify_logic_import(draft, case_reasons=reasons)

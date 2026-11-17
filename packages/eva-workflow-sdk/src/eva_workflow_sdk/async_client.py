@@ -18,6 +18,7 @@ from .event_observation import _event_query, _EventPages
 from .instrumentation import Instrumentation
 from .logic_contract import FrozenLogic
 from .logic_records import (
+    ImportComparisons,
     LogicAcknowledgement,
     LogicBatchReport,
     LogicDraft,
@@ -156,17 +157,22 @@ class AsyncClient:
             partial(self._client.import_bundle, bundle.model_copy(deep=True)), write=True
         )
 
+    async def logic_import_comparisons(self, draft: DraftResponse) -> ImportComparisons:
+        return await self._execute(partial(self._client.logic_import_comparisons, deepcopy(draft)))
+
     async def qualify_logic_import(
         self,
         draft: DraftResponse,
         *,
         acknowledgements: dict[str, LogicAcknowledgement] | None = None,
+        case_reasons: dict[str, dict[str, str]] | None = None,
     ) -> list[FrozenLogic]:
         return await self._execute(
             partial(
                 self._client.qualify_logic_import,
                 deepcopy(draft),
                 acknowledgements=deepcopy(acknowledgements),
+                case_reasons=deepcopy(case_reasons),
             ),
             write=True,
         )

@@ -752,3 +752,37 @@ test("bound children and service intent observation use exact isolated identitie
     ["GET", "GET", "GET", "POST"],
   );
 });
+
+test("transition reasons use the shared 256 KiB canonical limit", async () => {
+  const pin = frozen();
+  const draft = JSON.parse(
+    workflowText({ spec: workflow(pin), revision: 2, saved_at: time }),
+  );
+  const reasons = { [pin.digest]: {} };
+  let index = 0;
+  while (encoded(reasons).length + 6100 < 256 * 1024) {
+    reasons[pin.digest][`case-${index++}`] = "é".repeat(1000);
+  }
+  while (encoded(reasons).length + 1100 < 256 * 1024) {
+    reasons[pin.digest][`case-${index++}`] = "r".repeat(1000);
+  }
+  reasons[pin.digest].last = "r";
+  const missing = 256 * 1024 - encoded(reasons).length;
+  // Keep individual reasons within 1,000 characters while filling the remainder.
+  reasons[pin.digest].last +=
+    "é".repeat(Math.floor(missing / 6)) + "r".repeat(missing % 6);
+  assert.equal(encoded(reasons).length, 256 * 1024);
+  const { client } = stub((path, { method, body }) => {
+    assert.equal(path, "/api/logic/workflows/ticket/qualify");
+    if (method === "GET") return { revision: 2, comparisons: [] };
+    assert.equal(encoded(JSON.parse(body).case_reasons).length, 256 * 1024);
+    return [pin];
+  });
+  assert.deepEqual(await client.logicImportComparisons(draft), {
+    revision: 2,
+    comparisons: [],
+  });
+  assert.deepEqual(await client.qualifyLogicImport(draft, {}, reasons), [pin]);
+  reasons[pin.digest].last += "r";
+  await assert.rejects(client.qualifyLogicImport(draft, {}, reasons));
+});

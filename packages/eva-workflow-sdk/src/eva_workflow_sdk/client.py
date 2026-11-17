@@ -11,7 +11,15 @@ from typing import Any, Protocol, Self, cast
 from uuid import uuid4
 
 from .bundles import ConnectorPack, WorkflowBundle
-from .contracts import Operation, Wire, Workflow, comparison_key, loads_document, safe_field
+from .contracts import (
+    Operation,
+    Wire,
+    Workflow,
+    comparison_key,
+    encoded,
+    loads_document,
+    safe_field,
+)
 from .errors import StudioRequestError, StudioWaitTimeout, _diagnostic
 from .event_models import EventPage
 from .event_observation import _check_event_page, _event_query, _EventPages
@@ -23,6 +31,7 @@ from .logic_contract import (
     validate_definition_shape,
 )
 from .logic_records import (
+    ImportComparisons,
     LogicAcknowledgement,
     LogicBatchReport,
     LogicDraft,
@@ -370,12 +379,26 @@ class Client:
             raise StudioRequestError("Invalid Studio draft revision.")
         return cast(DraftResponse, record)
 
+    def logic_import_comparisons(self, draft: DraftResponse) -> ImportComparisons:
+        workflow = Workflow.model_validate(draft["spec"])
+        path = f"/api/logic/workflows/{_identifier(workflow.id)}/qualify"
+        result = _read_model(ImportComparisons, self._call("GET", path))
+        if result.revision != draft["revision"] or any(
+            item.digest not in workflow.logic_definitions
+            or workflow.logic_definitions[item.digest].id != item.id
+            or workflow.logic_definitions[item.digest].version != item.version
+            for item in result.comparisons
+        ):
+            raise StudioRequestError("Import comparisons did not match the saved draft.")
+        return result
+
     @_mutation
     def qualify_logic_import(
         self,
         draft: DraftResponse,
         *,
         acknowledgements: dict[str, LogicAcknowledgement] | None = None,
+        case_reasons: dict[str, dict[str, str]] | None = None,
     ) -> list[FrozenLogic]:
         workflow = Workflow.model_validate(draft["spec"])
         if (
@@ -392,9 +415,23 @@ class Client:
         if any(key not in pins or value["digest"] != key for key, value in acks.items()):
             raise ValueError("Qualification acknowledgements must match exact logic pins.")
         path = f"/api/logic/workflows/{_identifier(workflow.id)}/qualify"
-        records = _logic_records(
-            self._call("POST", path, {"revision": draft["revision"], "acknowledgements": acks})
-        )
+        payload: dict[str, Any] = {"revision": draft["revision"], "acknowledgements": acks}
+        if case_reasons is not None:
+            if len(encoded(case_reasons)) > 256 * 1024:
+                raise ValueError("Import case reasons exceed the canonical byte limit.")
+            if any(
+                key not in pins
+                or type(reasons) is not dict
+                or len(reasons) > 100
+                or any(
+                    type(reason) is not str or not reason.strip() or len(reason) > 1000
+                    for reason in reasons.values()
+                )
+                for key, reasons in case_reasons.items()
+            ):
+                raise ValueError("Case reasons must identify changed cases on an exact pin.")
+            payload["case_reasons"] = case_reasons
+        records = _logic_records(self._call("POST", path, payload))
         frozen = [_read_frozen(item) for item in records]
         if len(frozen) != len(pins) or {item.digest: item for item in frozen} != pins:
             raise StudioRequestError("Qualification response did not match the saved draft pins.")

@@ -13,6 +13,7 @@ from eva_workflow_sdk.contracts import Name, digest, encoded, loads_document, sa
 from pydantic import TypeAdapter
 
 from .logic_engine import Program, analyze_table, validate_definition
+from .logic_engine_numeric import Failure
 from .logic_engine_parser import parse_expression
 
 _ROW_ID = TypeAdapter(Name)
@@ -289,6 +290,10 @@ def import_candidate(definition: _JSON, fmt: str, source: str, mapping: _JSON) -
         return _propose(report, draft, fmt)
     except Problem as exc:
         return _failure(report, exc)
+    except Failure:
+        return _failure(
+            report, _conflict("The formula operands must match the mapped field types.")
+        )
     except (ValueError, TypeError, KeyError, csv.Error, RecursionError):
         return _failure(
             report,
