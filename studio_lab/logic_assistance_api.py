@@ -7,7 +7,7 @@ from fastapi import FastAPI
 from pydantic import Field
 
 from . import custom_logic, logic_assistance, logic_extensions
-from .contracts import Denied, Name, Wire
+from .contracts import Denied, Name, Wire, digest, encoded
 
 
 class ImportProposal(Wire):
@@ -26,6 +26,17 @@ class OfflineProposal(Wire):
 
 class TestProposal(Wire):
     definition: dict[str, Any]
+
+
+class CompareProposal(TestProposal):
+    digest: custom_logic.HexDigest
+    cases: Annotated[list[dict[str, Any]], Field(max_length=100)]
+
+
+class ProposalComparison(Wire):
+    digest: custom_logic.HexDigest
+    cases_digest: custom_logic.HexDigest
+    batch: custom_logic.LogicTestReport
 
 
 class ProposalIssue(Wire):
@@ -72,6 +83,23 @@ def register(app: FastAPI, team_dependency: Any) -> None:
         custom_logic.require_size(body.definition, 256 * 1024)
         custom_logic._validate(body.definition)
         return custom_logic.bound_test_response(custom_logic._batch(body.definition, None))
+
+    @app.post("/api/logic/assistance/compare", response_model=ProposalComparison)
+    def compare(body: CompareProposal, team: team_dependency) -> dict[str, Any]:
+        custom_logic._validate(body.definition)
+        actual = digest(body.definition)
+        if actual != body.digest:
+            raise Denied(
+                "integrity_mismatch", "The comparison digest must match the exact definition.", 409
+            )
+        batch = custom_logic._batch(body.definition, body.cases, compare_existing=True)
+        envelope = {"digest": actual, "cases_digest": digest(body.cases), "batch": {}}
+        # Exclude the two braces of the placeholder batch already counted by the batch limit.
+        overhead = len(encoded(envelope).encode("utf-8")) - 2
+        envelope["batch"] = custom_logic.bound_test_response(
+            batch, maximum=2 * 1024 * 1024 - overhead
+        )
+        return envelope
 
     @app.get("/api/logic/extensions", response_model=list[Extension])
     def extensions(team: team_dependency) -> list[dict[str, Any]]:

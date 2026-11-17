@@ -359,14 +359,19 @@ def _revision(
     return record
 
 
-def _batch(definition: dict[str, Any], cases: list[dict[str, Any]] | None) -> dict[str, Any]:
+def _batch(
+    definition: dict[str, Any],
+    cases: list[dict[str, Any]] | None,
+    *,
+    compare_existing: bool = False,
+) -> dict[str, Any]:
     if cases is not None:
         require_size(cases, 1024 * 1024)
     deadline = monotonic() + 15
     try:
         if cases is not None:
-            validate_case_batch(cases, definition)
-        batch = logic_engine.test_definition(definition, cases)
+            validate_case_batch(cases, None if compare_existing else definition)
+        batch = logic_engine.test_definition(definition, cases, compare_existing=compare_existing)
     except (ValueError, TypeError, KeyError, RecursionError):
         raise Denied("invalid_cases", "Check the case IDs, inputs and expectations.") from None
     if monotonic() > deadline:
@@ -391,13 +396,15 @@ def test(
     return bound_test_response(response)
 
 
-def bound_test_response(response: dict[str, Any]) -> dict[str, Any]:
-    if _bytes(response) > 2 * 1024 * 1024:
+def bound_test_response(
+    response: dict[str, Any], *, maximum: int = 2 * 1024 * 1024
+) -> dict[str, Any]:
+    if _bytes(response) > maximum:
         for case in response["cases"]:
             explanation = case.get("actual", {}).get("explanation")
             if explanation:
                 explanation.update(entries=[], truncated=True)
-    require_size(response, 2 * 1024 * 1024)
+    require_size(response, maximum)
     return response
 
 

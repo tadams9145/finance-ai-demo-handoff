@@ -48,6 +48,7 @@ _DYNAMIC = {
     "/api/logic/assistance/import": "Converts bounded CSV, JSON or a supported spreadsheet expression into a proposal without saving.",
     "/api/logic/assistance/propose": "Returns an editable proposal from the deterministic offline provider.",
     "/api/logic/assistance/test": "Tests proposal data without authorizing publication.",
+    "/api/logic/assistance/compare": "Tests an independent case batch against the exact original definition digest and returns both canonical digests. The raw request and response envelopes each have a 2 MiB limit.",
     "/api/logic/extensions": "Lists bounded local extension examples and their exact execution contracts.",
     "/api/logic/runs/{run_id}/reconcile": "Inspects or explicitly reconciles the original synthetic service intent without replay.",
     "/api/runs/{run_id}/children": "Lists the isolated child runs bound to this parent run.",
@@ -178,6 +179,17 @@ def _request_examples() -> dict[str, Any]:
             "clause_id": "yes",
         },
         "/api/logic/assistance/test": {"definition": definition},
+        "/api/logic/assistance/compare": {
+            "definition": definition,
+            "digest": pin["digest"],
+            "cases": [
+                {
+                    "id": "another-count",
+                    "inputs": {"count": 8},
+                    "expect": {"kind": "output", "outputs": {"present": True}},
+                }
+            ],
+        },
         "/api/logic/parse": {"source": "1 + 2", "id_prefix": "sum"},
         "/api/logic/definitions/{logic_id}": {
             "revision": 0,

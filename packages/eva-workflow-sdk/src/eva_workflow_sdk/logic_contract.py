@@ -210,13 +210,14 @@ class _Expressions:
             self.validate(expr, names)
 
 
-def validate_case_batch(cases: Any, definition: dict[str, Any]) -> None:
+def validate_case_batch(cases: Any, definition: dict[str, Any] | None) -> None:
+    """Validate case shape, checking output schemas when a definition is supplied."""
     from .contracts import check_payload, safe_field
 
     _array(cases, 100)
     _json(cases)
     _limit(cases, LOGIC_BATCH_MAX_BYTES)
-    outputs = logic_fields(definition, "outputs")
+    outputs = logic_fields(definition, "outputs") if definition is not None else None
     ids: set[str] = set()
     for item in cases:
         case = _object(item, {"id", "inputs", "expect"})
@@ -227,7 +228,17 @@ def validate_case_batch(cases: Any, definition: dict[str, Any]) -> None:
         expected = _object(case["expect"], {"kind"}, ("outputs", "code", "field", "clause_id"))
         if expected["kind"] == "output":
             _object(expected, {"kind", "outputs"})
-            check_payload(outputs, expected["outputs"])
+            values = expected["outputs"]
+            if outputs is not None:
+                check_payload(outputs, values)
+            else:
+                if (
+                    type(values) is not dict
+                    or len(values) > 12
+                    or any(not safe_field(field) for field in values)
+                ):
+                    raise ValueError("Comparison expectations require safe output field names.")
+                _limit(values, LOGIC_PAYLOAD_MAX_BYTES)
         elif expected["kind"] in ("input_error", "evaluation_error"):
             _object(expected, {"kind", "code"}, ("field", "clause_id"))
             if (

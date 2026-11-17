@@ -446,12 +446,17 @@ def analyze_table(definition: WireObject) -> TableAnalysis:
     return analyze(program)
 
 
-def test_definition(definition: WireObject, cases: list[WireObject] | None = None) -> WireObject:
+def test_definition(
+    definition: WireObject,
+    cases: list[WireObject] | None = None,
+    *,
+    compare_existing: bool = False,
+) -> WireObject:
     batch = definition.get("cases", []) if cases is None and type(definition) is dict else cases
     if batch is None:
         batch = []
     if cases is not None:
-        validate_case_batch(cases, definition)
+        validate_case_batch(cases, None if compare_existing else definition)
 
     from .logic_engine_analysis import analyze
 

@@ -1105,3 +1105,125 @@ def test_another_author_cannot_replace_workflow_with_private_nested_child(studio
         saved_parent = checked(owner.get("/api/workflows/parent"))
         assert saved_parent["revision"] == 1
         assert child["digest"] in saved_parent["spec"]["child_releases"]
+
+
+def test_assistance_compare_keeps_near_limit_definition_and_large_batch_separate(studio):
+    from eva_workflow_sdk.contracts import encoded
+
+    definition = support()
+    definition["inputs"].append(
+        {"name": "padding", "type": "array", "items": {"type": "string"}, "required": False}
+    )
+    padding = ["z" * 1900] * 8
+
+    def sample(case_id):
+        return {
+            "id": case_id,
+            "inputs": {"backlog": 17, "padding": padding},
+            "expect": {"kind": "output", "outputs": {"deadline": 60}},
+        }
+
+    definition["cases"].extend(sample(f"saved-{index}") for index in range(17))
+    cases = [sample(f"independent-{index}") for index in range(50)]
+    definition_bytes = len(encoded(definition).encode())
+    cases_bytes = len(encoded(cases).encode())
+    assert 250 * 1024 < definition_bytes <= 256 * 1024
+    assert 512 * 1024 < cases_bytes <= 1024 * 1024
+    pin = digest(definition)
+    app = create_app(studio)
+    route = "/api/logic/assistance/compare"
+    with TestClient(app) as author, TestClient(app) as observer:
+        identity(app, author)
+        identity(app, observer, "observer")
+        payload = {"definition": definition, "digest": pin, "cases": cases}
+        before = studio.db.total_changes
+        result = checked(author.post(route, json=payload))
+        assert result["digest"] == pin
+        assert result["cases_digest"] == digest(cases)
+        assert result["batch"]["passed"]
+        assert [item["id"] for item in result["batch"]["cases"]] == [item["id"] for item in cases]
+        assert len(encoded(result).encode()) <= 2 * 1024 * 1024
+        assert observer.post(route, json=payload).status_code == 403
+        mismatch = author.post(route, json={**payload, "digest": "0" * 64})
+        assert mismatch.status_code == 409
+        assert mismatch.json()["code"] == "integrity_mismatch"
+        oversized = [sample(f"excess-{index}") for index in range(70)]
+        assert len(encoded(oversized).encode()) > 1024 * 1024
+        assert author.post(route, json={**payload, "cases": oversized}).status_code == 413
+        raw_chunks = iter((b" " * (1024 * 1024), b" " * (1024 * 1024), b"{}"))
+        assert (
+            author.post(
+                route, content=raw_chunks, headers={"content-type": "application/json"}
+            ).status_code
+            == 413
+        )
+        retained = checked(
+            author.post("/api/logic/assistance/test", json={"definition": definition})
+        )
+        assert set(retained) == {"passed", "cases", "coverage", "analysis"}
+        assert [item["id"] for item in retained["cases"]] == [
+            item["id"] for item in definition["cases"]
+        ]
+        assert studio.db.total_changes == before
+
+
+def test_assistance_compare_retains_old_expectations_across_schema_changes(studio):
+    original = support()
+    changed = deepcopy(original)
+    changed["output_fields"][0]["name"] = "target"
+    table = changed["table"]
+    table["otherwise"]["target"] = table["otherwise"].pop("deadline")
+    for row in table["rows"]:
+        row["outputs"]["target"] = row["outputs"].pop("deadline")
+    for case in changed["cases"]:
+        outputs = case["expect"]["outputs"]
+        outputs["target"] = outputs.pop("deadline")
+
+    app = create_app(studio)
+    route = "/api/logic/assistance/compare"
+    with TestClient(app) as author:
+        identity(app, author)
+        original_cases = original["cases"]
+        response = checked(
+            author.post(
+                route,
+                json={
+                    "definition": changed,
+                    "digest": digest(changed),
+                    "cases": original_cases,
+                },
+            )
+        )
+        assert response["cases_digest"] == digest(original_cases)
+        first = response["batch"]["cases"][0]
+        assert first["expect"] == original_cases[0]["expect"]
+        assert first["actual"]["outputs"] == {"target": 60}
+        assert first["passed"] is False
+        saved = checked(save_rule(author, changed))
+        strict_test = author.post(
+            "/api/logic/definitions/support-target/test",
+            json={
+                "revision": saved["revision"],
+                "digest": saved["digest"],
+                "cases": original_cases,
+            },
+        )
+        assert strict_test.status_code == 422
+
+        changed["inputs"][0]["name"] = "volume"
+        changed["constraints"]["volume"] = changed["constraints"].pop("backlog")
+        table["rows"][0]["when"]["args"][0]["name"] = "volume"
+        for case in changed["cases"]:
+            case["inputs"]["volume"] = case["inputs"].pop("backlog")
+        response = checked(
+            author.post(
+                route,
+                json={
+                    "definition": changed,
+                    "digest": digest(changed),
+                    "cases": original_cases,
+                },
+            )
+        )
+        actual = response["batch"]["cases"][0]["actual"]
+        assert (actual["kind"], actual["code"]) == ("input_error", "invalid_input")

@@ -52,6 +52,8 @@ def _body_limit(path: str, method: str) -> int:
     parts = path.rstrip("/").split("/")
     if parts[:3] != ["", "api", "logic"]:
         return 65536
+    if method == "POST" and parts[3:] == ["assistance", "compare"]:
+        return 2 * 1024 * 1024
     if method == "POST" and parts[3:] in (
         ["assistance", "import"],
         ["assistance", "propose"],
