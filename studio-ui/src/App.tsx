@@ -77,6 +77,8 @@ import type {
   FieldSpec,
   ImportPreview,
   WorkflowBundle,
+  LogicFrozen,
+  JsonValue,
 } from "./types";
 
 import { WorkflowCanvas } from "./WorkflowCanvas";
@@ -106,6 +108,19 @@ import {
 } from "./workflow-authoring";
 import { parseWireJson } from "../../packages/eva-workflow-client/src/canonical.js";
 import { ApiReference } from "./ApiReference";
+import { CustomLogicDialog } from "./CustomLogic";
+import { LogicExplanationView } from "./LogicExamples";
+import { RunLogicEvidence } from "./RunLogicEvidence";
+import { QualifyLogicImport } from "./QualifyLogicImport";
+import { LogicValues } from "./LogicFields";
+import {
+  pruneWorkflowPins,
+  setChildPin,
+  setExtensionPin,
+  setLogicPin,
+} from "./custom-logic";
+import { WorkflowCallLibrary, type CallCandidate } from "./WorkflowCallLibrary";
+import { childOutputFields } from "../../packages/eva-workflow-client/src/release-contract";
 import { IntegrationWorkbench } from "./IntegrationWorkbench";
 import { ReviewInbox } from "./ReviewInbox";
 import {
@@ -126,6 +141,9 @@ const RUN_ACCEPTED =
 const RUN_BLOCKED = "Run blocked. See the reason below.";
 const RUN_COMPLETED = "Run completed. The saved result is ready to inspect.";
 const flowSteps = [
+  { kind: "logic", label: "Custom logic" },
+  { kind: "subworkflow", label: "Subworkflow" },
+  { kind: "extension", label: "Local extension" },
   { kind: "condition", label: "Condition" },
   { kind: "publish", label: "Save result" },
   { kind: "review", label: "Review" },
@@ -212,7 +230,13 @@ const WorkflowNode = memo(
                 ? `equals ${String(step.equals ?? "…")}`
                 : step.kind === "review"
                   ? "Approve → save · Reject → end"
-                  : "Saved result")}
+                  : step.kind === "logic"
+                    ? `Rule version ${step.logic?.version ?? "—"}`
+                    : step.kind === "subworkflow"
+                      ? step.child?.release_id
+                      : step.kind === "extension"
+                        ? `Extension version ${step.extension?.version ?? "—"}`
+                        : "Saved result")}
           </code>
           <span>
             {inputCount} {inputCount === 1 ? "input" : "inputs"}
@@ -262,6 +286,38 @@ function jsonObject(
   return value as Record<string, unknown>;
 }
 
+function importRequest(
+  text: string,
+  preview = false,
+): [string, "POST", unknown] {
+  let versionTwo = false;
+  try {
+    const document = jsonObject(text);
+    versionTwo =
+      document.format === "eva.workflow.bundle" && document.version === 2;
+  } catch {
+    /* The legacy endpoint supplies the validation error. */
+  }
+  return versionTwo
+    ? [
+        preview ? "/logic/import/preview" : "/logic/import",
+        "POST",
+        `{"document":${text.trim()}}`,
+      ]
+    : [preview ? "/imports/preview" : "/imports", "POST", { document: text }];
+}
+
+function readRunInput(text: string): Record<string, JsonValue> {
+  try {
+    const value = parseWireJson(text);
+    return value && typeof value === "object" && !Array.isArray(value)
+      ? (value as Record<string, JsonValue>)
+      : {};
+  } catch {
+    return {};
+  }
+}
+
 const decodeDraft = async <T,>(text: string): Promise<T> =>
   parseWireJson(text) as T;
 
@@ -281,6 +337,25 @@ function StudioApp() {
     fixture_sign_in: false,
   });
   const [identityOpen, setIdentityOpen] = useState(false);
+  const [logicLaunch, setLogicLaunch] = useState<{
+    workflowId: string;
+    workflowName: string;
+    trigger: HTMLElement;
+    node?: Step;
+  } | null>(null);
+  const [callLaunch, setCallLaunch] = useState<{
+    workflowId: string;
+    trigger: HTMLElement;
+    kind: CallCandidate["kind"];
+    node?: Step;
+  } | null>(null);
+  const logicFocusAfterAdd = useRef(false);
+  const [qualifyImportOpen, setQualifyImportOpen] = useState(false);
+  const qualifyImportTrigger = useRef<HTMLButtonElement>(null);
+  const callFocusAfterAdd = useRef(false);
+  const callInspectorTrigger = useRef<HTMLButtonElement>(null);
+  const logicInspectorTrigger = useRef<HTMLButtonElement>(null);
+  const [typedRunInputs, setTypedRunInputs] = useState(true);
   const [accessCode, setAccessCode] = useState("");
   const [showAccessCode, setShowAccessCode] = useState(false);
   const accessRef = useRef<HTMLInputElement>(null);
@@ -305,7 +380,12 @@ function StudioApp() {
   const newWorkflowTrigger = useRef<HTMLButtonElement>(null);
   const workflowInputsTrigger = useRef<HTMLButtonElement>(null);
   const newWorkflowCreated = useRef(false);
-  const blockWorkflowSwitch = dirty || inputEditsPending;
+  const blockWorkflowSwitch =
+    dirty ||
+    inputEditsPending ||
+    !!logicLaunch ||
+    !!callLaunch ||
+    qualifyImportOpen;
   const [release, setRelease] = useState<Release | null>(null),
     [run, setRun] = useState<Run | null>(null),
     [receipt, setReceipt] = useState<Receipt | null>(null);
@@ -395,6 +475,32 @@ function StudioApp() {
   );
   const step = spec?.nodes.find((n) => n.id === selected),
     op = step?.operation ? operations[step.operation] : undefined;
+  const stepLogic = step?.logic
+    ? spec?.logic_definitions?.[step.logic.digest]
+    : undefined;
+  const stepChild = step?.child
+    ? spec?.child_releases?.[step.child.release_digest]
+    : undefined;
+  const stepExtension = step?.extension
+    ? spec?.extensions?.[step.extension.digest]
+    : undefined;
+  const callInputs = stepChild?.material.spec.inputs ?? stepExtension?.inputs;
+  useEffect(() => {
+    if (
+      callFocusAfterAdd.current &&
+      !callLaunch &&
+      (stepChild || stepExtension)
+    ) {
+      callFocusAfterAdd.current = false;
+      callInspectorTrigger.current?.focus();
+    }
+  }, [callLaunch, stepChild, stepExtension]);
+  useEffect(() => {
+    if (logicFocusAfterAdd.current && !logicLaunch && stepLogic) {
+      logicFocusAfterAdd.current = false;
+      logicInspectorTrigger.current?.focus();
+    }
+  }, [logicLaunch, stepLogic]);
   const stepCategory =
     step &&
     stepCategories[
@@ -473,6 +579,14 @@ function StudioApp() {
             typeof data?.message === "string"
               ? data.message
               : "The request could not be completed.";
+          if (path.startsWith("/logic/") && response.status === 422) {
+            const locator = [data?.field, data?.clause_id].filter(
+              (item) =>
+                typeof item === "string" &&
+                /^[a-z][a-z0-9_.-]{0,63}$/.test(item),
+            );
+            if (locator.length) failure.message += ` (${locator.join(" · ")})`;
+          }
           throw failure;
         }
         return data as T;
@@ -774,7 +888,13 @@ function StudioApp() {
     // Schema and example changes replace these values. Keep their decoded numeric tokens.
     copy.inputs = draft.spec.inputs;
     copy.example_input = draft.spec.example_input;
+    if (draft.spec.logic_definitions)
+      copy.logic_definitions = draft.spec.logic_definitions;
+    if (draft.spec.child_releases)
+      copy.child_releases = draft.spec.child_releases;
+    if (draft.spec.extensions) copy.extensions = draft.spec.extensions;
     fn(copy);
+    pruneWorkflowPins(copy);
     setUndo((old) => [...old.slice(-24), draft.spec]);
     setDraft({ ...draft, spec: copy });
     setDirty(true);
@@ -809,7 +929,7 @@ function StudioApp() {
     if (!draft) throw new Error("Open a workflow first.");
     if (!dirty) return draft;
     const saved = await api<Draft>(
-      `/workflows/${draft.spec.id}`,
+      `${draft.spec.schema_version === 4 ? "/logic" : ""}/workflows/${draft.spec.id}`,
       "PUT",
       authoringWire({
         spec: draft.spec,
@@ -827,7 +947,7 @@ function StudioApp() {
   };
   const check = async () => {
     const result = await api<{ valid: boolean; issues: Issue[] }>(
-      "/validate",
+      spec?.schema_version === 4 ? "/logic/validate" : "/validate",
       "POST",
       authoringWire(spec),
     );
@@ -866,7 +986,11 @@ function StudioApp() {
   };
   const execute = async (durable = false) => {
     setRunOpen(true);
-    durable = durable || !!spec?.nodes.some((node) => node.kind === "review");
+    durable =
+      durable ||
+      !!spec?.nodes.some((node) =>
+        ["review", "logic", "subworkflow", "extension"].includes(node.kind),
+      );
     const inputText = runInput.trim();
     try {
       jsonObject(inputText);
@@ -902,7 +1026,7 @@ function StudioApp() {
     edit((copy) => {
       if (operation?.schema_version === 2 && copy.schema_version === 1)
         copy.schema_version = 2;
-      if (kind === "review") copy.schema_version = 3;
+      if (kind === "review" && copy.schema_version < 3) copy.schema_version = 3;
       copy.nodes.push({
         id,
         kind,
@@ -930,6 +1054,81 @@ function StudioApp() {
         },
       });
     });
+    selectStep(id);
+  };
+  const openLogic = (trigger: HTMLElement, node?: Step) => {
+    if (spec)
+      setLogicLaunch({
+        workflowId: spec.id,
+        workflowName: spec.name,
+        trigger,
+        node,
+      });
+  };
+  const applyLogic = (frozen: LogicFrozen) => {
+    if (!spec || !logicLaunch || logicLaunch.workflowId !== spec.id) return;
+    const id =
+      logicLaunch.node?.id ?? `logic-${crypto.randomUUID().slice(0, 8)}`;
+    edit((copy) => {
+      if (!logicLaunch.node)
+        copy.nodes.push({
+          id,
+          kind: "logic",
+          label: frozen.definition.label,
+          operation: null,
+          bindings: {},
+          equals: null,
+          position: {
+            x: 50,
+            y: Math.max(0, ...copy.nodes.map((node) => node.position.y)) + 190,
+          },
+        });
+      setLogicPin(copy, id, frozen);
+    });
+    setNotice(
+      `Rule version ${frozen.version} selected. Save the workflow draft to retain this pin.`,
+    );
+    setLogicLaunch(null);
+    logicFocusAfterAdd.current = true;
+    selectStep(id);
+  };
+  const openCall = (
+    kind: CallCandidate["kind"],
+    trigger: HTMLElement,
+    node?: Step,
+  ) => {
+    if (spec) setCallLaunch({ workflowId: spec.id, trigger, kind, node });
+  };
+  const applyCall = (candidate: CallCandidate) => {
+    if (!spec || !callLaunch || callLaunch.workflowId !== spec.id) return;
+    const id = callLaunch.node?.id ?? `call-${crypto.randomUUID().slice(0, 8)}`;
+    const label =
+      candidate.kind === "subworkflow"
+        ? candidate.release.material.spec.name
+        : candidate.extension.label;
+    edit((copy) => {
+      if (!callLaunch.node)
+        copy.nodes.push({
+          id,
+          kind: candidate.kind,
+          label,
+          operation: null,
+          bindings: {},
+          equals: null,
+          position: {
+            x: 50,
+            y: Math.max(0, ...copy.nodes.map((node) => node.position.y)) + 190,
+          },
+        });
+      if (candidate.kind === "subworkflow")
+        setChildPin(copy, id, candidate.release);
+      else setExtensionPin(copy, id, candidate.digest, candidate.extension);
+    });
+    setNotice(
+      "Call version selected. Save the workflow draft to retain this pin.",
+    );
+    setCallLaunch(null);
+    callFocusAfterAdd.current = true;
     selectStep(id);
   };
   const connect = (connection: Connection) => {
@@ -968,21 +1167,32 @@ function StudioApp() {
             : []),
         ];
       });
+    const outputs = (node: Step): FieldSpec[] => {
+      if (node.operation) return operations[node.operation]?.outputs ?? [];
+      if (node.logic)
+        return (
+          spec.logic_definitions?.[node.logic.digest]?.definition
+            .output_fields ?? []
+        );
+      if (node.extension)
+        return spec.extensions?.[node.extension.digest]?.outputs ?? [];
+      if (node.child) {
+        const child = spec.child_releases?.[node.child.release_digest];
+        try {
+          return child ? childOutputFields(child) : [];
+        } catch {
+          return [];
+        }
+      }
+      return node.kind === "condition"
+        ? [{ name: "outcome", type: "string" }]
+        : [];
+    };
     return [
       ...fields("input", "Run input", spec.inputs),
       ...spec.nodes
         .filter((n) => n.id !== selected)
-        .flatMap((n) =>
-          fields(
-            n.id,
-            n.label,
-            n.operation
-              ? operations[n.operation]?.outputs || []
-              : n.kind === "condition"
-                ? [{ name: "outcome", type: "string" as const }]
-                : [],
-          ),
-        ),
+        .flatMap((node) => fields(node.id, node.label, outputs(node))),
     ];
   }, [spec, selected, operations]);
   const bind = (field: string, value: string) => {
@@ -1468,6 +1678,41 @@ function StudioApp() {
           </form>
         </DialogContent>
       </Dialog>
+      {qualifyImportOpen && draft && (
+        <QualifyLogicImport
+          api={api}
+          draft={draft}
+          trigger={qualifyImportTrigger.current}
+          onClose={() => setQualifyImportOpen(false)}
+          onSuccess={() => {
+            setQualifyImportOpen(false);
+            setNotice(
+              "Pinned rule versions qualified. Publish the workflow in Builder.",
+            );
+          }}
+        />
+      )}
+      {logicLaunch && logicLaunch.workflowId === spec?.id && (
+        <CustomLogicDialog
+          launch={{ ...logicLaunch, pin: logicLaunch.node?.logic }}
+          api={api}
+          canAuthor={canAuthor}
+          onClose={() => setLogicLaunch(null)}
+          onUse={applyLogic}
+        />
+      )}
+      {callLaunch && callLaunch.workflowId === spec?.id && (
+        <WorkflowCallLibrary
+          kind={callLaunch.kind}
+          workflowId={callLaunch.workflowId}
+          api={api}
+          trigger={callLaunch.trigger}
+          childDigest={callLaunch.node?.child?.release_digest}
+          extensionPin={callLaunch.node?.extension}
+          onClose={() => setCallLaunch(null)}
+          onUse={applyCall}
+        />
+      )}
       {loading ? (
         <main className="loading-page">
           <Loader2 className="spin" />
@@ -1727,7 +1972,16 @@ function StudioApp() {
                               key={kind}
                               className="utility-step"
                               disabled={cannotAdd}
-                              onClick={() => add(undefined, kind)}
+                              onClick={(event) => {
+                                if (kind === "logic")
+                                  openLogic(event.currentTarget);
+                                else if (
+                                  kind === "subworkflow" ||
+                                  kind === "extension"
+                                )
+                                  openCall(kind, event.currentTarget);
+                                else add(undefined, kind);
+                              }}
                             >
                               <span
                                 className="catalog-icon"
@@ -2085,6 +2339,71 @@ function StudioApp() {
                               </Field>
                             </div>
                           )}
+                          {stepLogic && (
+                            <div className="inspector-section">
+                              <h3 className="inspector-section-title">
+                                <WorkflowGlyph kind="logic" size={16} /> Pinned
+                                rule
+                              </h3>
+                              <p>
+                                {stepLogic.definition.label} · Version{" "}
+                                {stepLogic.version}
+                              </p>
+                              <p className="section-description">
+                                {stepLogic.definition.evaluator}
+                              </p>
+                              <Button
+                                ref={logicInspectorTrigger}
+                                variant="outline"
+                                size="sm"
+                                disabled={!!busy}
+                                onClick={(event) =>
+                                  openLogic(event.currentTarget, step)
+                                }
+                              >
+                                Compare rule versions
+                              </Button>
+                            </div>
+                          )}
+                          {(stepChild || stepExtension) && (
+                            <div className="inspector-section">
+                              <h3 className="inspector-section-title">
+                                <WorkflowGlyph
+                                  kind={stepChild ? "subworkflow" : "extension"}
+                                  size={16}
+                                />{" "}
+                                Pinned call
+                              </h3>
+                              <p>
+                                {stepChild?.material.spec.name ??
+                                  stepExtension?.label}{" "}
+                                · Version{" "}
+                                {stepChild?.version ?? stepExtension?.version}
+                              </p>
+                              <p className="section-description">
+                                {stepChild
+                                  ? "Runs independently with its published release."
+                                  : stepExtension?.effect === "write"
+                                    ? "Writes to the isolated synthetic ledger."
+                                    : "Pure local calculation."}
+                              </p>
+                              <Button
+                                ref={callInspectorTrigger}
+                                variant="outline"
+                                size="sm"
+                                disabled={!!busy}
+                                onClick={(event) =>
+                                  openCall(
+                                    stepChild ? "subworkflow" : "extension",
+                                    event.currentTarget,
+                                    step,
+                                  )
+                                }
+                              >
+                                Change pinned call
+                              </Button>
+                            </div>
+                          )}
                           {step.kind === "condition" && (
                             <div className="inspector-section">
                               <h3 className="inspector-section-title">
@@ -2132,7 +2451,11 @@ function StudioApp() {
                               </Button>
                             )}
                             {(
-                              op?.inputs.map((f) => f.name) ||
+                              (
+                                op?.inputs ??
+                                stepLogic?.definition.inputs ??
+                                callInputs
+                              )?.map((f) => f.name) ||
                               (step.kind === "condition"
                                 ? ["value"]
                                 : Object.keys(step.bindings))
@@ -2464,6 +2787,109 @@ function StudioApp() {
                                 {pretty(op.fixture_response)}
                               </pre>
                             </>
+                          ) : stepChild || stepExtension ? (
+                            <div className="logic-subgroup">
+                              <h3>
+                                {stepChild?.material.spec.name ??
+                                  stepExtension?.label}{" "}
+                                · Version{" "}
+                                {stepChild?.version ?? stepExtension?.version}
+                              </h3>
+                              <dl className="logic-value-list">
+                                <div>
+                                  <dt>Digest</dt>
+                                  <dd>
+                                    <code>
+                                      {step.child?.release_digest ??
+                                        step.extension?.digest}
+                                    </code>
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt>Inputs</dt>
+                                  <dd>
+                                    {callInputs
+                                      ?.map((field) => field.name)
+                                      .join(", ") || "None"}
+                                  </dd>
+                                </div>
+                                {stepChild && (
+                                  <div>
+                                    <dt>Release</dt>
+                                    <dd>
+                                      <code>{stepChild.id}</code>
+                                    </dd>
+                                  </div>
+                                )}
+                                {stepExtension && (
+                                  <>
+                                    <div>
+                                      <dt>Outputs</dt>
+                                      <dd>
+                                        {stepExtension.outputs
+                                          .map((field) => field.name)
+                                          .join(", ") || "None"}
+                                      </dd>
+                                    </div>
+                                    <div>
+                                      <dt>Effect</dt>
+                                      <dd>{stepExtension.effect}</dd>
+                                    </div>
+                                    <div>
+                                      <dt>Permissions</dt>
+                                      <dd>
+                                        {stepExtension.permissions.join(", ") ||
+                                          "None"}
+                                      </dd>
+                                    </div>
+                                  </>
+                                )}
+                              </dl>
+                            </div>
+                          ) : stepLogic ? (
+                            <div className="logic-subgroup">
+                              <h3>
+                                {stepLogic.definition.label} · Version{" "}
+                                {stepLogic.version}
+                              </h3>
+                              <dl className="logic-value-list">
+                                <div>
+                                  <dt>Digest</dt>
+                                  <dd>
+                                    <code>{stepLogic.digest}</code>
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt>Evaluator</dt>
+                                  <dd>{stepLogic.definition.evaluator}</dd>
+                                </div>
+                                <div>
+                                  <dt>Inputs</dt>
+                                  <dd>
+                                    {stepLogic.definition.inputs
+                                      .map((field) => field.name)
+                                      .join(", ")}
+                                  </dd>
+                                </div>
+                                <div>
+                                  <dt>Outputs</dt>
+                                  <dd>
+                                    {stepLogic.definition.output_fields
+                                      .map((field) => field.name)
+                                      .join(", ")}
+                                  </dd>
+                                </div>
+                              </dl>
+                              <Button
+                                variant="outline"
+                                size="sm"
+                                onClick={(event) =>
+                                  openLogic(event.currentTarget, step)
+                                }
+                              >
+                                Inspect rule versions
+                              </Button>
+                            </div>
                           ) : (
                             <pre
                               className="code-block"
@@ -2512,8 +2938,9 @@ function StudioApp() {
                     <div className="run-setup-intro">
                       <h2 id="test-run-inputs">Run inputs</h2>
                       <p id="test-run-inputs-note">
-                        Choose an example or edit the JSON to test the workflow
-                        with synthetic inputs.
+                        {spec.schema_version === 4
+                          ? "Choose an example or enter synthetic values for this run."
+                          : "Choose an example or edit the JSON to test the workflow with synthetic inputs."}
                       </p>
                     </div>
                     <div className="run-inputs">
@@ -2556,16 +2983,44 @@ function StudioApp() {
                         <FileJson size={16} aria-hidden="true" /> Use example
                         inputs
                       </Button>
-                      <Textarea
-                        aria-labelledby="test-run-inputs"
-                        aria-describedby="test-run-inputs-note"
-                        className="resize-none run-json"
-                        value={runInput}
-                        onChange={(e) => {
-                          setRunInput(e.target.value);
-                        }}
-                        rows={3}
-                      />
+                      {spec.schema_version === 4 && (
+                        <Button
+                          variant="ghost"
+                          size="sm"
+                          type="button"
+                          onClick={() =>
+                            setTypedRunInputs((current) => !current)
+                          }
+                        >
+                          {typedRunInputs ? "Edit JSON" : "Edit input fields"}
+                        </Button>
+                      )}
+                      {spec.schema_version === 4 && typedRunInputs ? (
+                        <fieldset
+                          className="logic-run-fields"
+                          disabled={!!busy}
+                          aria-label="Synthetic run input values"
+                        >
+                          <LogicValues
+                            fields={spec.inputs}
+                            values={readRunInput(runInput)}
+                            onChange={(values) =>
+                              setRunInput(formatAuthoringJson(values))
+                            }
+                          />
+                        </fieldset>
+                      ) : (
+                        <Textarea
+                          aria-labelledby="test-run-inputs"
+                          aria-describedby="test-run-inputs-note"
+                          className="resize-none run-json"
+                          value={runInput}
+                          onChange={(e) => {
+                            setRunInput(e.target.value);
+                          }}
+                          rows={3}
+                        />
+                      )}
                     </div>
                     <div className="run-setup-actions">
                       <Button
@@ -2612,6 +3067,7 @@ function StudioApp() {
                     <RunInspector
                       run={run}
                       api={api}
+                      onRunOpen={openRunHistory}
                       refresh={() =>
                         void work("Refreshing run", async () => {
                           setRun(await api<Run>(`/runs/${run.id}`));
@@ -2722,6 +3178,7 @@ function StudioApp() {
                   <RunInspector
                     run={run}
                     api={api}
+                    onRunOpen={openRunHistory}
                     selectedStep={routedStep}
                     stepUnavailable={!!routeStepId && !routedStep}
                     receiptUnavailable={
@@ -2898,9 +3355,26 @@ function StudioApp() {
                   <p className="section-description">{spec.description}</p>
                   <p className="section-description">
                     Download this draft, edit it in code, and validate it
-                    through <code>POST /api/validate</code>.
+                    through{" "}
+                    <code>
+                      {spec.schema_version === 4
+                        ? "POST /api/logic/validate"
+                        : "POST /api/validate"}
+                    </code>
+                    .
                   </p>
                   <div className="contract-actions">
+                    {canAuthor &&
+                      Object.keys(spec.logic_definitions ?? {}).length > 0 && (
+                        <Button
+                          ref={qualifyImportTrigger}
+                          variant="outline"
+                          disabled={!!busy || dirty}
+                          onClick={() => setQualifyImportOpen(true)}
+                        >
+                          Qualify pinned rules
+                        </Button>
+                      )}
                     <Button
                       variant="outline"
                       onClick={() => {
@@ -2937,10 +3411,13 @@ function StudioApp() {
                         void work("Exporting", async () => {
                           const bundle = await api<WorkflowBundle>(
                             `/workflows/${spec.id}/bundle`,
+                            "GET",
+                            undefined,
+                            decodeDraft,
                           );
                           const a = document.createElement("a");
                           a.href = URL.createObjectURL(
-                            new Blob([JSON.stringify(bundle)], {
+                            new Blob([authoringWire(bundle)], {
                               type: "application/json",
                             }),
                           );
@@ -3000,9 +3477,7 @@ function StudioApp() {
                   event.preventDefault();
                   void work("Checking import", async () => {
                     const preview = await api<ImportPreview>(
-                      "/imports/preview",
-                      "POST",
-                      { document: importText },
+                      ...importRequest(importText, true),
                     );
                     setImportPreview(preview);
                     if (!preview.valid)
@@ -3073,11 +3548,7 @@ function StudioApp() {
                     onClick={() =>
                       void work("Importing", async () => {
                         const imported = await api<Draft>(
-                          "/imports",
-                          "POST",
-                          {
-                            document: importText,
-                          },
+                          ...importRequest(importText),
                           decodeDraft,
                         );
                         setDraft(imported);
@@ -3098,7 +3569,9 @@ function StudioApp() {
                         setImportPreview(null);
                         setCatalog(await api<CatalogItem[]>("/catalog"));
                         setNotice(
-                          "Workflow imported. Approve its new synthetic fixtures in Builder before publishing.",
+                          imported.spec.schema_version === 4
+                            ? "Workflow imported. Qualify its pinned rule versions before publishing."
+                            : "Workflow imported. Approve its new synthetic fixtures in Builder before publishing.",
                         );
                       })
                     }
@@ -3231,14 +3704,16 @@ function RunInspector({
   receiptUnavailable,
   onStepSelect,
   onReviewOpen,
+  onRunOpen,
 }: {
   run: Run;
-  api: <T>(path: string) => Promise<T>;
+  api: <T>(path: string, method?: string, body?: unknown) => Promise<T>;
   selectedStep?: Run["steps"][number];
   stepUnavailable?: boolean;
   receiptUnavailable?: boolean;
   onStepSelect?: (id: string) => void;
   onReviewOpen?: (id: string) => void;
+  onRunOpen?: (id: string) => void;
   refresh: () => void;
   receipt: Receipt | null;
   inspect: (id: string) => void;
@@ -3255,7 +3730,10 @@ function RunInspector({
     business ? dossier.acr_id : undefined,
     business ? run : null,
   );
-  const completed = run.steps.filter((s) => s.status === "completed");
+  const completed = run.steps.filter(
+    (s) => s.status === "completed" || (s.status === "blocked" && s.receipt_id),
+  );
+  const logicEvidence = receipt?.logic;
   const active = ["queued", "running", "recovering"].includes(run.status);
   const reviewStatus = run.approval?.status;
   const decisionRecorded =
@@ -3367,6 +3845,13 @@ function RunInspector({
           </div>
         </div>
       )}
+      <RunLogicEvidence
+        key={run.id}
+        run={run}
+        api={api}
+        openRun={onRunOpen}
+        refresh={refresh}
+      />
       {active && executionDetails}
       {run.status === "awaiting_review" && approvalDetails}
       <section
@@ -3398,8 +3883,15 @@ function RunInspector({
                       else if (s.receipt_id) inspect(s.receipt_id);
                     }}
                   >
-                    <CircleCheck size={15} aria-hidden="true" />
-                    <span>{s.label}</span>
+                    {s.status === "blocked" ? (
+                      <CircleHelp size={15} aria-hidden="true" />
+                    ) : (
+                      <CircleCheck size={15} aria-hidden="true" />
+                    )}
+                    <span>
+                      {s.label}
+                      {s.status === "blocked" ? " · Blocked" : ""}
+                    </span>
                     <ArrowUpRight size={13} aria-hidden="true" />
                   </button>
                   {index < completed.length - 1 && (
@@ -3543,6 +4035,130 @@ function RunInspector({
                   </dd>
                 </div>
               </dl>
+              {receipt.child && (
+                <details>
+                  <summary>
+                    <WorkflowGlyph kind="subworkflow" size={15} /> Child receipt
+                  </summary>
+                  <dl className="logic-value-list">
+                    <div>
+                      <dt>Child release</dt>
+                      <dd>
+                        <code>{receipt.child.release_id}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Release digest</dt>
+                      <dd>
+                        <code>{receipt.child.release_digest}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Child result receipt</dt>
+                      <dd>
+                        <code>{receipt.child.receipt_id}</code>
+                      </dd>
+                    </div>
+                  </dl>
+                  {onRunOpen && (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onRunOpen(receipt.child!.run_id)}
+                    >
+                      Open child run
+                    </Button>
+                  )}
+                </details>
+              )}
+              {receipt.extension && (
+                <details>
+                  <summary>
+                    <WorkflowGlyph kind="extension" size={15} /> Extension
+                    receipt
+                  </summary>
+                  <dl className="logic-value-list">
+                    <div>
+                      <dt>Extension</dt>
+                      <dd>
+                        {receipt.extension.pin.id} · Version{" "}
+                        {receipt.extension.pin.version}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Digest</dt>
+                      <dd>
+                        <code>{receipt.extension.pin.digest}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Kind</dt>
+                      <dd>{receipt.extension.kind}</dd>
+                    </div>
+                    {receipt.extension.kind === "synthetic_service" &&
+                      receipt.extension.intent_key && (
+                        <div>
+                          <dt>Intent</dt>
+                          <dd>
+                            <code>{receipt.extension.intent_key}</code>
+                          </dd>
+                        </div>
+                      )}
+                    {receipt.extension.kind === "synthetic_service" &&
+                      receipt.extension.reconciled && (
+                        <div>
+                          <dt>Outcome</dt>
+                          <dd>
+                            Recovered from the retained ledger confirmation
+                          </dd>
+                        </div>
+                      )}
+                  </dl>
+                </details>
+              )}
+              {logicEvidence && (
+                <details className="logic-receipt">
+                  <summary>
+                    <WorkflowGlyph kind="logic" size={15} /> Rule explanation
+                  </summary>
+                  <dl className="logic-value-list">
+                    <div>
+                      <dt>Rule</dt>
+                      <dd>
+                        {logicEvidence.pin.id} · Version{" "}
+                        {logicEvidence.pin.version}
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Digest</dt>
+                      <dd>
+                        <code>{logicEvidence.pin.digest}</code>
+                      </dd>
+                    </div>
+                    <div>
+                      <dt>Evaluator</dt>
+                      <dd>{logicEvidence.evaluator}</dd>
+                    </div>
+                    {logicEvidence.error && (
+                      <div>
+                        <dt>Failure</dt>
+                        <dd>
+                          {[
+                            logicEvidence.error.code,
+                            logicEvidence.error.field,
+                            logicEvidence.error.clause_id,
+                          ]
+                            .filter(Boolean)
+                            .join(" · ")}
+                        </dd>
+                      </div>
+                    )}
+                  </dl>
+                  <LogicExplanationView
+                    explanation={logicEvidence.explanation}
+                  />
+                </details>
+              )}
               <details>
                 <summary>
                   <FileJson size={15} aria-hidden="true" /> Permitted output

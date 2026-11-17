@@ -305,3 +305,62 @@ revision and case generation. A later snapshot change preserves the draft and
 requires explicit use of the current case context before a new dispatch. Typed
 sequence/revision values are never silently replaced. Confirmation rechecks the
 loaded context; exact original-request recovery keeps its original payload.
+
+## Custom logic authoring and reuse
+
+Open Custom logic from the Builder library. Choose a published version or
+create a workflow-private rule. Choose support queue and Division probe are
+explicit synthetic templates with independent expected examples. Under Fields,
+declare inputs and outputs, including whether an input is required and whether
+it accepts null. Under Program, edit derived values, final output formulas and
+decision rows. The formula dialog offers a visual expression tree and parsed
+formula text. Entered text stays in the dialog while the server parses it, and
+switching to the builder reconciles the two views. Applying or cancelling a
+formula returns focus to its trigger. The decision table checks all ordinary
+rows and uses Otherwise when none matches. Moving a valid constant into a table copies it to each row with distinct
+expression IDs. A table output can move to a common formula when every row
+and Otherwise provide the same valid constant.
+Removing a table requires an explicit confirmation.
+
+Examples keep submitted inputs, expectations and actual execution separate.
+Authors can enter expected input or evaluation errors, try a new input and
+review coverage plus the analyzer result for the exact saved revision.
+Changed or removed saved expectations require a reason. Editing a draft
+clears its test result and any analyzer acknowledgement. A revision conflict
+keeps the local draft open. An uncertain save or publication requires an
+explicit check of the retained record before retrying. Lost access clears
+protected rule previews and disables their actions.
+
+Publish a workflow-private version, or explicitly save visibility as shared and
+test and publish again. Choose an exact version in Builder and map the node's
+inputs. The selected rule is pinned when the workflow draft is saved, and the
+workflow has its own publication action. The version chooser compares expected
+examples and displays authorized usage. To demonstrate adoption, use v1 in two
+workflows and change Ticket intake alone to v2. Changing a pin requires
+behavioral review even when the declared fields match.
+
+Reference rows have typed declared fields and a distinct revision. Assistance
+presents CSV, JSON table and spreadsheet formula sources with explicit
+mapping, plus a deterministic offline drafting fixture. Preview page shows
+changed or removed formulas in derived values, ordinary rows, Otherwise and
+final outputs. Authors can test the current draft and proposal with the same
+independent examples. Applying a proposal preserves those expectations and
+returns to Program for editing. Qualification requires a separate save and
+server test. Exported logic bundles import as drafts. Qualify pinned rules
+shows test results and any digest-bound acknowledgements before publication.
+
+The call library selects a verified child release or a local extension. Child
+runs and receipts can be opened from permitted parent evidence, where a child
+may already be waiting for independent review. Use the retained ledger status
+before explicitly continuing a confirmed synthetic write. The run inspector
+shows successful and failed logic receipts with pinned evaluator, clause IDs
+and selected row, subject to evidence access.
+
+In API & SDK, choose a published v2 release to inspect its pinned rule
+identity and view the generated Python or TypeScript source. Studio verifies
+the release and both copies of the consumer lock before offering the project.
+The code preview uses the files included in the download.
+
+Browser qualification covers 1440×900, 1280×800 and 390×844 authoring, keyboard
+and focus behavior, contained overflow and axe results. Static component
+checks do not establish these outcomes.

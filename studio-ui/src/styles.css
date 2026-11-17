@@ -2761,3 +2761,265 @@ summary > .lucide,
 .acr-exact-fields {
   margin-top: 12px;
 }
+
+[data-category="logic"] {
+  --category-color: var(--category-condition);
+  --category-background: var(--category-condition-surface);
+}
+
+.logic-dialog {
+  width: min(54rem, calc(100% - 24px));
+  max-width: none;
+}
+
+.logic-formula-dialog {
+  width: min(44rem, calc(100% - 24px));
+  max-width: none;
+}
+
+.logic-stack,
+.logic-subgroup,
+.logic-tree,
+.logic-card,
+.logic-value,
+.logic-cell {
+  display: grid;
+  min-inline-size: 0;
+  gap: 0.65rem;
+  align-content: start;
+  justify-items: start;
+}
+
+.logic-stack,
+.logic-subgroup,
+.logic-value,
+.logic-card,
+.logic-cell,
+.logic-tree {
+  inline-size: 100%;
+}
+
+fieldset.logic-stack,
+fieldset.logic-subgroup {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+fieldset.logic-subgroup > legend {
+  margin-block-end: 0.6rem;
+  font-weight: 600;
+}
+
+.logic-stack h3,
+.logic-subgroup h3 {
+  font-size: 0.95rem;
+  font-weight: 650;
+}
+
+.logic-stack h4,
+.logic-subgroup h4 {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.logic-controls,
+.logic-columns {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: end;
+  gap: 0.75rem;
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
+.logic-columns {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  align-items: start;
+}
+
+.logic-controls > .field,
+.logic-controls > .logic-value {
+  flex: 1 1 10rem;
+  min-inline-size: 0;
+}
+
+.logic-dialog .field,
+.logic-formula-dialog .field {
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
+.logic-select {
+  inline-size: 100%;
+  min-inline-size: 0;
+  min-block-size: 2.25rem;
+  padding: 0.4rem 0.6rem;
+  color: var(--foreground);
+  background: var(--surface);
+  border: 1px solid var(--input-border);
+  border-radius: 0.375rem;
+  font: inherit;
+}
+
+.logic-toggle {
+  display: flex;
+  align-items: flex-start;
+  gap: 0.45rem;
+  font-size: 0.8125rem;
+}
+
+.logic-toggle > input {
+  flex: none;
+  margin-block-start: 0.2rem;
+  accent-color: var(--primary);
+}
+
+.logic-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  height: auto;
+  justify-content: start;
+  margin-block-end: 1rem;
+}
+
+.logic-stack > [data-slot="tabs"],
+.logic-stack > div:has(> .logic-tabs) {
+  inline-size: 100%;
+  min-inline-size: 0;
+}
+
+.logic-card,
+.logic-operand {
+  border: 1px solid var(--border);
+  border-radius: 0.5rem;
+  padding: 0.75rem;
+}
+
+details.logic-card:not([open]) {
+  display: block;
+}
+
+.logic-card > summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.logic-card > summary small,
+.logic-card > p {
+  color: var(--muted);
+}
+
+.logic-card > summary small {
+  margin-inline-start: 0.35rem;
+  font-weight: 400;
+}
+
+.logic-card[open] > summary {
+  margin-block-end: 0.4rem;
+}
+
+.logic-tree .logic-operand {
+  min-inline-size: 0;
+  inline-size: 100%;
+  padding-inline: clamp(0.15rem, 0.65vw, 0.7rem);
+}
+
+.logic-tree .logic-operand .logic-operand {
+  padding-inline: 0.15rem;
+}
+
+.logic-operand > legend {
+  padding-inline: 0.2rem;
+  font-size: 0.75rem;
+  color: var(--muted);
+}
+
+.logic-dialog code,
+.logic-formula-dialog code,
+.logic-subgroup code,
+.logic-value-list {
+  overflow-wrap: anywhere;
+}
+
+.logic-cell code {
+  font-size: 0.8125rem;
+}
+
+.logic-status {
+  color: var(--muted);
+}
+
+.logic-value-list {
+  margin: 0;
+  min-inline-size: 0;
+}
+
+dl.logic-value-list {
+  display: grid;
+  gap: 0.25rem;
+}
+
+dl.logic-value-list > div {
+  display: grid;
+  grid-template-columns: minmax(4rem, 1fr) minmax(0, 2fr);
+  gap: 0.5rem;
+  padding-block: 0.2rem;
+}
+
+ul.logic-value-list,
+ol.logic-value-list,
+.logic-clause-list {
+  padding-inline-start: 1.25rem;
+}
+
+.logic-clause-list > li + li {
+  margin-block-start: 0.5rem;
+}
+
+.logic-table-scroll {
+  max-inline-size: 100%;
+  overflow-x: auto;
+}
+
+.logic-comparison {
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+  text-align: left;
+}
+
+.logic-comparison :is(th, td) {
+  padding: 0.55rem;
+  vertical-align: top;
+  border-block-end: 1px solid var(--border);
+}
+
+.logic-footer {
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.logic-run-fields {
+  margin: 0;
+  border: 0;
+  padding: 0;
+  min-inline-size: 0;
+  inline-size: 100%;
+}
+
+@media (max-width: 640px) {
+  .logic-columns {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+[data-category="subworkflow"] {
+  --category-color: var(--category-api);
+  --category-background: var(--category-api-surface);
+}
+
+[data-category="extension"] {
+  --category-color: var(--category-data);
+  --category-background: var(--category-data-surface);
+}

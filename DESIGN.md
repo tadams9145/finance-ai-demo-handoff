@@ -218,3 +218,23 @@ decorative and do not change accessible names; essential labels remain visible.
 - Show committed run state, including queued work and a decision awaiting continuation.
 - Keep saved drafts, published versions, and test runs identifiable through their existing labels and IDs.
 - Keep fonts, graphics, and application assets local.
+
+### Custom logic and pinned calls
+
+Use the Custom logic glyph in the step library, canvas and authorized receipt
+inspector. Place authoring in a wide dialog so a rule can be edited without
+compressing the workflow canvas. Use native labeled controls for exact types,
+null and absent values. Field, program, example, reference, version and
+assistance panels share the existing dialog, tab, field and button treatments.
+
+Present a decision row as a labeled disclosure with its condition and named
+output formulas. Keep Otherwise visible as a distinct outcome. Render formula
+changes and version comparisons in local scrolling tables. On narrow screens,
+stack the field and outcome columns while keeping the controls visible. Place
+revision, digest, evaluator and coverage near their corresponding rule or test
+result. Show clause evidence only in a permitted receipt or example view.
+
+Subworkflow and local extension steps use the normal execution connector and
+input mappings. Show the child release or extension digest with the call.
+Distinguish pure local calculation from a synthetic ledger write in both
+configuration and evidence.

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { Download, Loader2, Play, Plug, RefreshCw } from "lucide-react";
+import { Copy, Download, Loader2, Play, Plug, RefreshCw } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Choice, Field } from "@/components/ui/field";
 import { Textarea } from "@/components/ui/textarea";
@@ -9,13 +9,16 @@ import {
   parseReleaseContract,
   releaseIdPattern,
   type ReleaseContract,
-  type ReleaseManifest,
 } from "../../packages/eva-workflow-client/src/release-contract";
 import { integrationArchive } from "./integration-archive";
+import {
+  verifyIntegrationProject,
+  type IntegrationProject,
+} from "./integration-project";
 import type { Release, Run } from "./types";
 
 type Language = "python" | "typescript";
-type Project = { files: Record<string, string>; manifest: ReleaseManifest };
+
 type Api = <T>(
   path: string,
   method?: "GET" | "POST",
@@ -47,18 +50,6 @@ const runStatuses = new Set<Run["status"]>([
 const loadFailure =
   "The published release contract could not be verified. Refresh releases and try again.";
 
-function confirmRelease(contract: ReleaseContract, expected: Release) {
-  const release = contract.release;
-  if (
-    release.id !== expected.id ||
-    release.workflow_id !== expected.workflow_id ||
-    release.digest !== expected.digest ||
-    release.version !== expected.version
-  )
-    throw new Error(loadFailure);
-  return release;
-}
-
 export function IntegrationWorkbench({
   api,
   work,
@@ -86,6 +77,16 @@ export function IntegrationWorkbench({
   const [contractError, setContractError] = useState("");
   const [language, setLanguage] = useState<Language>("python");
   const [entries, setEntries] = useState<Record<string, Entry>>({});
+  const [generated, setGenerated] = useState<{
+    releaseId: string;
+    language: Language;
+    files: Record<string, string>;
+  }>();
+  const [showGenerated, setShowGenerated] = useState(false);
+  const [sourceChoice, setSourceChoice] = useState<"worker" | "workflow">(
+    "worker",
+  );
+  const [copyStatus, setCopyStatus] = useState("");
   const [lastDownload, setLastDownload] = useState<{
     releaseId: string;
     language: Language;
@@ -119,7 +120,10 @@ export function IntegrationWorkbench({
   }, [active, invalidInput, busy]);
 
   useEffect(() => {
-    if (!active) return;
+    if (!active) {
+      setGenerated(undefined);
+      return;
+    }
     let current = true;
     setListError(false);
     void api<Release[]>("/releases").then(
@@ -167,7 +171,11 @@ export function IntegrationWorkbench({
         setContract(next);
       },
       () => {
-        if (current) setContractError(selectedId);
+        if (current) {
+          setContract(null);
+          setGenerated(undefined);
+          setContractError(selectedId);
+        }
       },
     );
     return () => {
@@ -258,29 +266,37 @@ export function IntegrationWorkbench({
     }
   }
 
-  async function download() {
+  const files =
+    generated?.releaseId === release?.id && generated?.language === language
+      ? generated.files
+      : undefined;
+  const sourceFile =
+    sourceChoice === "worker"
+      ? language === "python"
+        ? "worker.py"
+        : "worker.mjs"
+      : language === "python"
+        ? "workflow.py"
+        : "workflow.ts";
+  const source = files?.[sourceFile];
+
+  async function generate(download: boolean) {
     if (!release || busy) return;
-    setLastDownload(undefined);
+    setCopyStatus("");
+    if (download) setLastDownload(undefined);
     await work("Preparing integration project", async () => {
-      const project = await api<Project>(
-        `/releases/${release.id}/integration?language=${language}`,
-      );
-      const manifest = project.manifest;
-      if (
-        manifest?.schema_version !== 1 ||
-        manifest.workflow_id !== release.workflow_id ||
-        manifest.release_id !== release.id ||
-        manifest.release_digest !== release.digest ||
-        manifest.release_version !== release.version
-      )
-        throw new Error(
-          "The generated project did not match the selected release.",
-        );
-      confirmRelease(
-        await parseReleaseContract(project.files["release-contract.json"]),
+      const result = await verifyIntegrationProject(
+        await api<IntegrationProject>(
+          `/releases/${release.id}/integration?language=${language}`,
+        ),
         release,
       );
-      const zip = integrationArchive(project.files);
+      if (!download) {
+        setGenerated({ releaseId: release.id, language, files: result });
+        setShowGenerated(true);
+        return;
+      }
+      const zip = integrationArchive(result);
       const link = document.createElement("a");
       const url = URL.createObjectURL(
         new Blob([zip], { type: "application/zip" }),
@@ -373,6 +389,19 @@ export function IntegrationWorkbench({
                     <code>{release.digest}</code>
                   </dd>
                 </div>
+                {contract?.schema_version === 2 &&
+                  Object.values(
+                    contract.release.material.spec.logic_definitions ?? {},
+                  ).map((frozen) => (
+                    <div key={frozen.digest}>
+                      <dt>{frozen.definition.label}</dt>
+                      <dd>
+                        Version {frozen.version} · {frozen.definition.evaluator}
+                        <br />
+                        <code>{frozen.digest}</code>
+                      </dd>
+                    </div>
+                  ))}
               </dl>
               <Field label="Project language">
                 <Choice
@@ -391,7 +420,7 @@ export function IntegrationWorkbench({
                   variant="outline"
                   disabled={!!busy}
                   aria-busy={busy === "Preparing integration project"}
-                  onClick={() => void download()}
+                  onClick={() => void generate(true)}
                 >
                   {busy === "Preparing integration project" ? (
                     <Loader2 className="spin" size={15} aria-hidden="true" />
@@ -400,6 +429,16 @@ export function IntegrationWorkbench({
                   )}
                   Download project
                 </Button>
+                {contract?.schema_version === 2 && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    disabled={!!busy}
+                    onClick={() => void generate(false)}
+                  >
+                    View generated example
+                  </Button>
+                )}
                 <span role="status" className="field-hint">
                   {lastDownload?.releaseId === release.id &&
                   lastDownload.language === language
@@ -407,6 +446,66 @@ export function IntegrationWorkbench({
                     : ""}
                 </span>
               </div>
+              {contract?.schema_version === 2 && showGenerated && files && (
+                <section className="logic-subgroup">
+                  <h4>Generated source</h4>
+                  <Field label="Project file">
+                    <Choice
+                      label="Project file"
+                      value={sourceChoice}
+                      items={[
+                        {
+                          value: "worker",
+                          label:
+                            language === "python" ? "worker.py" : "worker.mjs",
+                        },
+                        {
+                          value: "workflow",
+                          label:
+                            language === "python"
+                              ? "workflow.py"
+                              : "workflow.ts",
+                        },
+                      ]}
+                      onChange={(value) => {
+                        setSourceChoice(value as typeof sourceChoice);
+                        setCopyStatus("");
+                      }}
+                    />
+                  </Field>
+                  {source && (
+                    <>
+                      <pre
+                        className="code-block"
+                        tabIndex={0}
+                        aria-label={sourceFile}
+                      >
+                        <code>{source}</code>
+                      </pre>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        onClick={async () => {
+                          try {
+                            await navigator.clipboard.writeText(source);
+                            setCopyStatus("Copied.");
+                          } catch {
+                            setCopyStatus(
+                              "Select the generated text to copy it.",
+                            );
+                          }
+                        }}
+                      >
+                        <Copy size={15} aria-hidden="true" /> Copy generated
+                        source
+                      </Button>
+                      <p className="field-hint" role="status">
+                        {copyStatus}
+                      </p>
+                    </>
+                  )}
+                </section>
+              )}
             </>
           )}
         </div>
