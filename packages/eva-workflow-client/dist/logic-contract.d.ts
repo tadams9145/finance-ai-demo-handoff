@@ -1,0 +1,11 @@
+import type { FieldSpec, LogicDefinition, LogicFrozen, LogicPin } from "./types.js";
+export declare const definitionBytes: number;
+export declare const batchBytes: number;
+export declare const digestPattern: RegExp;
+export declare const evaluatorPattern: RegExp;
+export declare function validateLogicCases(value: unknown, outputs?: FieldSpec[]): void;
+export declare function validateLogicDefinition(value: unknown): LogicDefinition;
+export declare function logicPin(value: unknown): LogicPin;
+export declare function prepareFrozenLogic(value: unknown): LogicFrozen;
+export declare function validateFrozenLogic(value: unknown): Promise<LogicFrozen>;
+export declare function verifyFrozenLogicDigest(frozen: LogicFrozen): Promise<void>;

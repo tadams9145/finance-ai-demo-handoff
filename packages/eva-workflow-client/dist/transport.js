@@ -1,6 +1,7 @@
 import { invalidRequest, StudioRequestError } from "./errors.js";
+import { isEventPath } from "./events.js";
 const MAX_RESPONSE_BYTES = 16 * 1024 * 1024;
-async function readBody(response) {
+async function readBody(response, limit) {
     const reader = response.body?.getReader();
     if (!reader)
         return "";
@@ -13,7 +14,7 @@ async function readBody(response) {
             if (chunk.done)
                 return body + decoder.decode();
             size += chunk.value.byteLength;
-            if (size > MAX_RESPONSE_BYTES)
+            if (size > limit)
                 throw new Error();
             body += decoder.decode(chunk.value, { stream: true });
         }
@@ -46,8 +47,12 @@ export function createLoopbackTransport(baseUrl, { timeoutMs = 10000, fetch: fet
     const transport = async (path, options) => {
         if (closed)
             throw invalidRequest("The Studio transport is closed.");
-        if (!/^\/api\/[A-Za-z0-9_.\/-]+$/.test(path) ||
-            path.split("/").some((segment) => segment === "." || segment === ".."))
+        const ordinaryPath = typeof path === "string" &&
+            /^\/api\/[A-Za-z0-9_.\/-]+$/.exec(path)?.[0] === path &&
+            !path.split("/").some((segment) => segment === "." || segment === "..");
+        const serviceIntentPath = /^\/api\/logic\/runs\/run_[a-f0-9]{24}\/reconcile\?node_id=[a-z][a-z0-9_.-]{0,63}$/.exec(path)?.[0] === path;
+        if (!ordinaryPath &&
+            !(options.method === "GET" && (isEventPath(path) || serviceIntentPath)))
             throw invalidRequest("Invalid Studio API path.");
         if (options.signal?.aborted)
             throw invalidRequest("Studio observation stopped.");
@@ -84,7 +89,12 @@ export function createLoopbackTransport(baseUrl, { timeoutMs = 10000, fetch: fet
                     void response.body?.cancel().catch(() => { });
                     throw failure;
                 }
-                const body = await readBody(response);
+                const limit = path.startsWith("/api/logic/")
+                    ? (options.method === "POST" && path.endsWith("/test") ? 2 : 8) *
+                        1024 *
+                        1024
+                    : MAX_RESPONSE_BYTES;
+                const body = await readBody(response, limit);
                 if (controller.signal.aborted)
                     throw failure;
                 if (response.ok &&

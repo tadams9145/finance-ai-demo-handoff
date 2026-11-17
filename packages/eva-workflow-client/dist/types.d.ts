@@ -22,7 +22,10 @@ export type Binding = {
 };
 export type Step = {
     id: string;
-    kind: "operation" | "condition" | "publish" | "review";
+    kind: "operation" | "condition" | "publish" | "review" | "logic" | "subworkflow" | "extension";
+    child?: ChildPin;
+    extension?: LogicPin;
+    logic?: LogicPin;
     review?: {
         expires_after_seconds: number;
         evidence_max_age_seconds: number;
@@ -42,7 +45,10 @@ export type EdgeSpec = {
     port: "next" | "yes" | "no" | "approved";
 };
 export type Workflow = {
-    schema_version: 1 | 2 | 3;
+    schema_version: 1 | 2 | 3 | 4;
+    logic_definitions?: Record<string, LogicFrozen>;
+    child_releases?: Record<string, FrozenRelease>;
+    extensions?: Record<string, WorkflowExtension>;
     id: string;
     name: string;
     description: string;
@@ -50,6 +56,215 @@ export type Workflow = {
     example_input: Record<string, JsonValue>;
     nodes: Step[];
     edges: EdgeSpec[];
+};
+export type LogicExpression = {
+    id: string;
+    op: "ref";
+    name: string;
+} | {
+    id: string;
+    op: "literal";
+    type: "integer" | "decimal" | "date" | "string" | "boolean" | "null";
+    value: Scalar | null;
+} | {
+    id: string;
+    op: "div" | "round";
+    args: LogicExpression[];
+    scale: number;
+    rounding: "half_even" | "half_up";
+} | {
+    id: string;
+    op: "field" | "set_field" | "map" | "filter" | "missing_ids";
+    args: LogicExpression[];
+    field: string;
+} | {
+    id: string;
+    op: "group_sum";
+    args: LogicExpression[];
+    field: string;
+    value_field: string;
+} | {
+    id: string;
+    op: "lookup";
+    args: LogicExpression[];
+    table: string;
+} | {
+    id: string;
+    op: "add" | "sub" | "mul" | "eq" | "ne" | "lt" | "le" | "gt" | "ge" | "and" | "or" | "not" | "if" | "missing" | "is_null" | "coalesce" | "in" | "concat" | "length" | "to_decimal" | "to_integer" | "sum";
+    args: LogicExpression[];
+};
+export type LogicExpected = {
+    kind: "output";
+    outputs: Record<string, JsonValue>;
+} | {
+    kind: "input_error" | "evaluation_error";
+    code: string;
+    field?: string;
+    clause_id?: string;
+};
+export type LogicCase = {
+    id: string;
+    inputs: Record<string, JsonValue>;
+    expect: LogicExpected;
+};
+export type LogicDefinition = {
+    id: string;
+    label: string;
+    description: string;
+    language: "eva.logic/1";
+    evaluator: string;
+    profile: "bounded/1";
+    inputs: FieldSpec[];
+    output_fields: FieldSpec[];
+    constraints: Record<string, {
+        minimum: number;
+    }>;
+    derived: {
+        id: string;
+        name: string;
+        expr: LogicExpression;
+    }[];
+    table: {
+        rows: {
+            id: string;
+            when: LogicExpression;
+            outputs: Record<string, LogicExpression>;
+        }[];
+        otherwise: Record<string, LogicExpression>;
+    } | null;
+    outputs: Record<string, LogicExpression>;
+    cases: LogicCase[];
+    references?: Record<string, {
+        version: number;
+        fields: FieldSpec[];
+        rows: Record<string, JsonValue>[];
+        key: string;
+    }>;
+    provenance?: {
+        source: string;
+        source_digest: string;
+    };
+};
+export type LogicPin = {
+    id: string;
+    version: number;
+    digest: string;
+};
+export type ChildPin = {
+    release_id: string;
+    release_digest: string;
+};
+export type WorkflowExtension = {
+    id: string;
+    version: number;
+    label: string;
+    inputs: FieldSpec[];
+    outputs: FieldSpec[];
+    dependencies: [];
+    limits: {
+        max_steps: number;
+        max_bytes: number;
+        timeout_ms: number;
+    };
+} & ({
+    kind: "wasm_i32";
+    effect: "pure";
+    permissions: [];
+    implementation: {
+        module_base64: string;
+        export_name: "run";
+    };
+} | {
+    kind: "synthetic_service";
+    effect: "write";
+    permissions: ["synthetic_ledger_write"];
+    implementation: {
+        adapter: "synthetic-ledger/1";
+    };
+});
+export type LogicFrozen = LogicPin & {
+    definition: LogicDefinition;
+};
+export type LogicSaveRequest = {
+    revision: number;
+    visibility: "private" | "shared";
+    workflow_id: string | null;
+    definition: LogicDefinition;
+    case_reasons: Record<string, string>;
+};
+export type LogicDraft = LogicSaveRequest & {
+    id: string;
+    digest: string;
+};
+export type LogicSummary = LogicDraft | {
+    id: string;
+    visibility: "shared";
+    workflow_id: null;
+    digest: string;
+    version: number;
+    label: string;
+};
+export type LogicUsage = {
+    workflow_id: string;
+    node_id: string;
+    version: number;
+    digest: string;
+} & ({
+    revision: number;
+    release_id?: never;
+} | {
+    release_id: string;
+    revision?: never;
+});
+export type LogicExplanation = {
+    entries: Record<string, JsonValue>[];
+    selected_row: string | null;
+    truncated: boolean;
+};
+export type LogicAcknowledgement = {
+    digest: string;
+    analyzer: "unique/1";
+};
+export type LogicCaseIssue = {
+    code: string;
+    message: string;
+    field?: string;
+    clause_id?: string;
+};
+export type LogicTestRequest = {
+    revision: number;
+    digest: string;
+    cases?: LogicCase[];
+};
+export type LogicTestResult = {
+    revision: number;
+    digest: string;
+    evaluator: string;
+    passed: boolean;
+    cases: {
+        id: string;
+        passed: boolean;
+        expect: LogicExpected;
+        actual: LogicExpected & {
+            explanation: LogicExplanation;
+            budget: Record<string, number>;
+        };
+    }[];
+    coverage: {
+        rows: string[];
+        otherwise: boolean;
+    };
+    analysis: {
+        status: "proven" | "defect" | "inconclusive";
+        analyzer: "unique/1";
+        issues: LogicCaseIssue[];
+        otherwise_reachable: boolean | null;
+    };
+};
+export type LogicPublishRequest = {
+    revision: number;
+    digest: string;
+    acknowledgement?: LogicAcknowledgement;
 };
 export type Draft = {
     spec: Workflow;
@@ -91,6 +306,13 @@ export type Release = {
     version: number;
     digest: string;
     created_at: string;
+};
+export type FrozenRelease = Release & {
+    material: {
+        spec: Workflow;
+        operations: Record<string, Operation>;
+        team: string;
+    };
 };
 export type RunStep = {
     sequence: number;
@@ -143,6 +365,31 @@ export type Run = {
         }[];
     };
 };
+export type ChildRun = ChildPin & {
+    node_id: string;
+    run_id: string;
+    status: Run["status"];
+};
+export type ChildEvidence = ChildPin & {
+    run_id: string;
+    receipt_id: string;
+    result_digest: string;
+};
+export type ExtensionEvidence = {
+    pin: LogicPin;
+} & ({
+    kind: "wasm_i32";
+} | {
+    kind: "synthetic_service";
+    intent_key: string;
+    reconciled?: boolean;
+});
+export type ServiceIntent = {
+    run_id: string;
+    node_id: string;
+    status: "confirmed" | "unconfirmed";
+    intent_key: string;
+};
 export type Receipt = {
     id: string;
     node_id: string;
@@ -155,6 +402,16 @@ export type Receipt = {
     release_digest: string;
     captured_at: string;
     integrity: "verified";
+    child?: ChildEvidence;
+    extension?: ExtensionEvidence;
+    logic?: {
+        pin: LogicPin;
+        evaluator: string;
+        explanation: LogicExplanation;
+        error?: Extract<LogicExpected, {
+            code: string;
+        }>;
+    };
     payload: Record<string, JsonValue>;
     lineage: Record<string, {
         receipt_id: string | null;
@@ -174,7 +431,7 @@ export type Scenario = {
 };
 export type WorkflowBundle = {
     format: "eva.workflow.bundle";
-    version: 1;
+    version: 1 | 2;
     content: {
         workflow: Workflow;
         operations: Operation[];

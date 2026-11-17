@@ -1,0 +1,11 @@
+export type JsonRecord = Record<string, unknown>;
+export type Validator = (value: unknown, parent?: object, key?: string) => boolean;
+export declare const acrIdPattern: RegExp;
+export declare const cursorPattern: RegExp;
+export declare function isRecord(value: unknown): value is JsonRecord;
+export declare const downstreamSnapshot: Validator;
+export declare const downstreamPage: Validator;
+export declare const caseList: Validator;
+export declare const caseSnapshot: Validator;
+export declare const policyView: Validator;
+export declare const claim: Validator;

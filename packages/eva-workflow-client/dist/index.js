@@ -1,12 +1,41 @@
 export { StudioObservationAborted, StudioRequestError } from "./errors.js";
 export { StudioWaitTimeout } from "./observation.js";
 export { createLoopbackTransport } from "./transport.js";
-import { canonicalJson, parseWireJson, sha256, wireFloat, } from "./canonical.js";
-import { invalidRequest, responseError, StudioObservationAborted, StudioRequestError, } from "./errors.js";
-import { observe, pause, StudioWaitTimeout } from "./observation.js";
+import { canonicalJson, compactWireJson, parseWireJson, sha256, wireFloat, } from "./canonical.js";
+import { invalidRequest, responseError, StudioRequestError } from "./errors.js";
+import { observe, settled, StudioWaitTimeout, watchSnapshots, } from "./observation.js";
 import { walkEvidence } from "./trace.js";
+import { jsonData, reviewTime, runStatus } from "./wire.js";
+import { checkReleaseContract, matches, parseReleaseJson, parseReleaseDocument, releaseIdPattern, maxExtendedReleaseBytes, validateExtendedBundle, validateWorkflowPins, } from "./release-contract.js";
+import { acknowledgement, childReceipt, childRuns, extensionReceipt, logicDraft, logicReceipt, logicRevisionRequest, logicSummaries, logicTestResult, logicUsage, logicVersion, logicVersions, serviceIntent, validateSaveRequest, } from "./logic-client-wire.js";
+import { checkEventPage, iterateEventPages, runEventsPath } from "./events.js";
+import { instrument } from "./instrumentation.js";
+export { createOpenTelemetryInstrumentation } from "./instrumentation.js";
+export { createSimulationTransport, simulationResponse, simulateEventDelivery, } from "./simulation.js";
+export { compareReleases, validateReleaseLock, } from "./release-compatibility.js";
+export { parseReleaseContract, parseWorkflowBundle, } from "./release-contract.js";
+export { validateLogicDefinition, validateFrozenLogic, } from "./logic-contract.js";
+export { bindWorkflow } from "./bound-workflow.js";
+const mib = 1024 * 1024;
+function logicRequest(value, limit) {
+    try {
+        jsonData(value, 0, 64);
+        return parseReleaseJson(compactWireJson(value), limit, 64);
+    }
+    catch {
+        throw invalidRequest("Invalid or oversized Studio logic request.");
+    }
+}
+function parseLogicRead(source) {
+    return parseReleaseJson(source, maxExtendedReleaseBytes, 64);
+}
+function validateLogicWorkflow(spec) {
+    return validateWorkflowPins(spec).catch(() => {
+        throw invalidRequest("Invalid Studio workflow pins.");
+    });
+}
 function id(value, pattern = /^[a-z][a-z0-9_.-]{0,63}$/) {
-    if (typeof value !== "string" || !pattern.test(value))
+    if (!matches(value, pattern))
         throw new StudioRequestError("Invalid Studio identifier.");
     return value;
 }
@@ -66,52 +95,6 @@ function revision(value) {
     if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1)
         throw new StudioRequestError("Invalid Studio revision.");
 }
-function jsonData(value, depth = 0) {
-    if (depth > 24)
-        throw new StudioRequestError("Studio JSON is too deeply nested.");
-    if (value === null || typeof value === "boolean")
-        return;
-    if (typeof value === "number") {
-        if (!Number.isFinite(value) || Math.abs(value) > Number.MAX_SAFE_INTEGER)
-            throw new StudioRequestError("Invalid Studio JSON number.");
-        return;
-    }
-    if (typeof value === "string") {
-        for (const char of value) {
-            const code = char.codePointAt(0);
-            if (code >= 0xd800 && code <= 0xdfff)
-                throw new StudioRequestError("Invalid Studio JSON string.");
-        }
-        return;
-    }
-    if (Array.isArray(value)) {
-        if (Object.getPrototypeOf(value) !== Array.prototype ||
-            Object.hasOwn(value, "toJSON"))
-            throw new StudioRequestError("Studio accepts plain JSON arrays only.");
-        for (let index = 0; index < value.length; index++) {
-            const item = Object.getOwnPropertyDescriptor(value, index);
-            if (!item || !("value" in item))
-                throw new StudioRequestError("Studio accepts plain JSON values only.");
-            jsonData(item.value, depth + 1);
-        }
-        return;
-    }
-    if (value &&
-        typeof value === "object" &&
-        [Object.prototype, null].includes(Object.getPrototypeOf(value))) {
-        for (const [key, item] of Object.entries(Object.getOwnPropertyDescriptors(value))) {
-            if (!item.enumerable && key !== "toJSON")
-                continue;
-            if (["__proto__", "constructor", "prototype"].includes(key))
-                throw new StudioRequestError("Reserved Studio JSON field.");
-            if (!("value" in item))
-                throw new StudioRequestError("Studio accepts plain JSON values only.");
-            jsonData(item.value, depth + 1);
-        }
-        return;
-    }
-    throw new StudioRequestError("Studio accepts plain JSON data only.");
-}
 function comparable(value) {
     return canonicalJson(value, false);
 }
@@ -127,15 +110,6 @@ function digest(value) {
     text(value);
     if (!/^[a-f0-9]{64}$/.test(value))
         throw new StudioRequestError("Invalid Studio digest.");
-}
-function runStatus(status) {
-    return (status === "queued" ||
-        status === "recovering" ||
-        status === "running" ||
-        status === "completed" ||
-        status === "blocked" ||
-        status === "awaiting_review" ||
-        status === "rejected");
 }
 function operationRecord(value) {
     const item = record(value);
@@ -170,12 +144,6 @@ function validationReport(value) {
     }
     return report;
 }
-function settled(run) {
-    return (run.status === "completed" ||
-        run.status === "blocked" ||
-        run.status === "rejected" ||
-        run.status === "awaiting_review");
-}
 async function readResponse(read) {
     try {
         return await read();
@@ -183,6 +151,16 @@ async function readResponse(read) {
     catch (error) {
         if (error instanceof StudioRequestError && error.outcome === "unknown")
             error.outcome = "read_only";
+        throw error;
+    }
+}
+async function writeResponse(write) {
+    try {
+        return await write();
+    }
+    catch (error) {
+        if (error instanceof StudioRequestError && error.outcome === "read_only")
+            error.outcome = "unknown";
         throw error;
     }
 }
@@ -358,25 +336,6 @@ function runRecord(value) {
         throw new StudioRequestError("Invalid approval binding.");
     return value;
 }
-function reviewTime(value) {
-    const parsed = /^(\d{4}-\d{2}-\d{2})[T ](\d{2}:\d{2}:\d{2})(?:[.,](\d+))?(Z|([+-])(\d{2}):(\d{2}))$/.exec(value);
-    if (!parsed)
-        return undefined;
-    const [, day, time, fraction = "", zone, sign, hours, minutes] = parsed;
-    if (day.startsWith("0000") || time.startsWith("24"))
-        return undefined;
-    const utcMilliseconds = Date.parse(`${day}T${time}Z`);
-    if (!Number.isFinite(utcMilliseconds) ||
-        new Date(utcMilliseconds).toISOString().slice(0, 10) !== day)
-        return undefined;
-    const hoursOffset = zone === "Z" ? 0 : Number(hours);
-    const minutesOffset = zone === "Z" ? 0 : Number(minutes);
-    if (hoursOffset > 23 || minutesOffset > 59)
-        return undefined;
-    const offset = (hoursOffset * 60 + minutesOffset) * (sign === "-" ? -1 : 1);
-    return (BigInt(utcMilliseconds - offset * 60000) * 1000n +
-        BigInt(fraction.slice(0, 6).padEnd(6, "0")));
-}
 async function reviewRecord(value) {
     const r = record(value, ["packet", "packet_digest", "status", "decision"]);
     const p = record(r.packet, [
@@ -485,8 +444,10 @@ export class Client {
     csrf = "";
     closed = false;
     updatingSession = false;
-    constructor(transport) {
+    instrumentation;
+    constructor(transport, { instrumentation } = {}) {
         this.transport = transport;
+        this.instrumentation = instrumentation;
     }
     close() {
         if (this.closed)
@@ -500,20 +461,54 @@ export class Client {
             throw new StudioRequestError("Studio transport could not close.", undefined, undefined, "transport_error", "not_sent");
         }
     }
-    async call(path, method = "GET", body, signal) {
+    /** Internal namespace transport used by FinanceClient; no automatic retry. */
+    async financeRequest(method, path, body) {
+        if (!/^(GET|POST|PUT)$/.test(method) ||
+            !/^\/(policy|cases|runs)(?:[/?]|$)/.test(path) ||
+            path.includes(".."))
+            throw invalidRequest("Invalid Finance request.");
+        return this.call("/finance" + path, method, body);
+    }
+    async call(path, method = "GET", body, signal, parse = parseWireJson) {
         if (this.closed)
             throw invalidRequest("The Studio client is closed.");
         if (this.updatingSession &&
             path !== "/session" &&
             path !== "/session/identity")
             throw invalidRequest("Wait for the Studio session update to finish.");
-        const readOnly = method === "GET" || path === "/validate" || path === "/imports/preview";
+        const logic = path.startsWith("/logic/");
+        const logicTest = logic && method === "POST" && path.endsWith("/test");
+        const logicSave = logic && method === "PUT" && path.startsWith("/logic/definitions/");
+        const logicArtifact = path.startsWith("/logic/workflows/") ||
+            path.startsWith("/logic/import") ||
+            path === "/logic/validate";
+        const extendedResponse = logic ||
+            (path.startsWith("/releases/") && path.endsWith("/contract")) ||
+            path === "/workflows" ||
+            (path.startsWith("/workflows/") && path.endsWith("/bundle"));
+        const requestLimit = logicTest
+            ? 2 * mib
+            : logicSave
+                ? 512 * 1024
+                : logicArtifact
+                    ? 16 * mib
+                    : 65536;
+        const readOnly = method === "GET" ||
+            path === "/validate" ||
+            path === "/imports/preview" ||
+            path === "/logic/validate" ||
+            path === "/logic/import/preview" ||
+            logicTest;
         let encoded;
         try {
             if (body !== undefined) {
-                jsonData(body);
-                encoded = JSON.stringify(body);
-                if (new TextEncoder().encode(encoded).length > 65536)
+                jsonData(body, 0, logic ? 64 : 24);
+                encoded =
+                    logic ||
+                        (method === "POST" && (path === "/submissions" || path === "/runs"))
+                        ? compactWireJson(body)
+                        : JSON.stringify(body);
+                if (new TextEncoder().encode(encoded).length > requestLimit)
                     throw invalidRequest("Studio request is too large.");
             }
         }
@@ -545,10 +540,22 @@ export class Client {
             throw new StudioRequestError("Invalid Studio response status.", undefined, undefined, "invalid_response", outcome);
         let value;
         try {
-            value = response.text
-                ? parseWireJson(await response.text())
-                : await response.json();
-            jsonData(value);
+            if (response.text) {
+                const source = await response.text();
+                const parseResponse = parse === parseWireJson && extendedResponse
+                    ? logicTest
+                        ? (raw) => parseReleaseJson(raw, 2 * mib, 64)
+                        : parseLogicRead
+                    : parse;
+                value = parseResponse(source);
+            }
+            else
+                value = await response.json();
+            jsonData(value, 0, extendedResponse ? 64 : 24);
+            if (logic &&
+                canonicalJson(value).length >
+                    (logicTest ? 2 * mib : maxExtendedReleaseBytes))
+                throw new Error();
         }
         catch {
             value = undefined;
@@ -591,10 +598,10 @@ export class Client {
             return Promise.all(value.map(reviewRecord));
         });
     }
-    async getReview(reviewId) {
+    async getReview(reviewId, signal) {
         requestId(reviewId, /^rev_[a-f0-9]{24}$/);
         return readResponse(async () => {
-            const value = await reviewRecord(await this.call(`/reviews/${reviewId}`));
+            const value = await reviewRecord(await this.call(`/reviews/${reviewId}`, "GET", undefined, signal));
             identity(value.packet, "id", reviewId);
             return value;
         });
@@ -682,13 +689,88 @@ export class Client {
             throw new StudioRequestError("Invalid Studio connector response.");
         return result;
     }
+    async logicDefinitions() {
+        return readResponse(async () => logicSummaries(await this.call("/logic/definitions")));
+    }
+    async getLogicDefinition(logicId) {
+        requestId(logicId);
+        return readResponse(async () => logicDraft(await this.call(`/logic/definitions/${logicId}`), logicId));
+    }
+    async saveLogicDefinition(logicId, request) {
+        requestId(logicId);
+        request = logicRequest(request, 512 * 1024);
+        try {
+            validateSaveRequest(request);
+            if (request.definition.id !== logicId)
+                throw new Error();
+        }
+        catch {
+            throw invalidRequest("Invalid Studio logic draft.");
+        }
+        const expectedDigest = await sha256(request.definition);
+        return writeResponse(async () => {
+            const draft = await logicDraft(await this.call(`/logic/definitions/${logicId}`, "PUT", request), logicId);
+            if (draft.revision !== request.revision + 1 ||
+                draft.digest !== expectedDigest ||
+                draft.workflow_id !== request.workflow_id ||
+                draft.visibility !== request.visibility ||
+                canonicalJson(draft.case_reasons) !==
+                    canonicalJson(request.case_reasons))
+                throw new StudioRequestError("The saved logic draft did not match the request.");
+            return draft;
+        });
+    }
+    async testLogicDefinition(logicId, request) {
+        requestId(logicId);
+        request = logicRequest(request, 2 * mib);
+        try {
+            logicRevisionRequest(request, "test");
+        }
+        catch {
+            throw invalidRequest("Invalid Studio logic test.");
+        }
+        return readResponse(async () => logicTestResult(await this.call(`/logic/definitions/${logicId}/test`, "POST", request), request));
+    }
+    async publishLogicDefinition(logicId, request) {
+        requestId(logicId);
+        request = logicRequest(request, 65536);
+        try {
+            logicRevisionRequest(request, "publish");
+        }
+        catch {
+            throw invalidRequest("Invalid Studio logic publication.");
+        }
+        return writeResponse(async () => logicVersion(await this.call(`/logic/definitions/${logicId}/publish`, "POST", request), logicId, undefined, request.digest));
+    }
+    async logicVersions(logicId) {
+        requestId(logicId);
+        return readResponse(async () => logicVersions(await this.call(`/logic/definitions/${logicId}/versions`), logicId));
+    }
+    async getLogicVersion(logicId, version) {
+        requestId(logicId);
+        if (!Number.isSafeInteger(version) || version < 1)
+            throw invalidRequest("Invalid Studio logic version.");
+        return readResponse(async () => logicVersion(await this.call(`/logic/definitions/${logicId}/versions/${version}`), logicId, version));
+    }
+    async logicUsage(logicId) {
+        requestId(logicId);
+        return readResponse(async () => logicUsage(await this.call(`/logic/definitions/${logicId}/usage`)));
+    }
     async validate(spec) {
-        return readResponse(async () => validationReport(await this.call("/validate", "POST", spec)));
+        let path = "/validate";
+        if (spec?.schema_version === 4) {
+            spec = logicRequest(spec, 16 * mib);
+            await validateLogicWorkflow(spec);
+            path = "/logic/validate";
+        }
+        return readResponse(async () => validationReport(await this.call(path, "POST", spec)));
     }
     async exportBundle(workflowId) {
         requestId(workflowId);
         return readResponse(async () => {
             const result = record(await this.call(`/workflows/${workflowId}/bundle`), ["format", "version", "content", "digest"]);
+            if (result.version === 2)
+                return validateExtendedBundle(result, workflowId);
             const content = record(result.content, [
                 "workflow",
                 "operations",
@@ -698,6 +780,7 @@ export class Client {
             digest(result.digest);
             if (result.format !== "eva.workflow.bundle" ||
                 result.version !== 1 ||
+                record(content.workflow).schema_version === 4 ||
                 wireFloat(result, "version") ||
                 !Array.isArray(content.operations) ||
                 content.operations.length > 20 ||
@@ -739,7 +822,12 @@ export class Client {
         const workflowId = requestId(spec?.id);
         if (!Number.isSafeInteger(expectedRevision) || expectedRevision < 0)
             throw invalidRequest("Invalid Studio revision.", "revision");
-        const result = record(await this.call(`/workflows/${workflowId}`, "PUT", {
+        const newFormat = spec.schema_version === 4;
+        if (newFormat) {
+            spec = logicRequest(spec, 16 * mib);
+            await validateLogicWorkflow(spec);
+        }
+        const result = record(await this.call(`${newFormat ? "/logic" : ""}/workflows/${workflowId}`, "PUT", {
             spec,
             revision: expectedRevision,
         }));
@@ -747,17 +835,45 @@ export class Client {
         if (result.revision !== expectedRevision + 1)
             throw new StudioRequestError("Invalid Studio draft revision.");
         text(result.saved_at);
+        if (newFormat) {
+            if (record(result.spec).schema_version !== 4)
+                throw new StudioRequestError("Invalid Studio workflow version.");
+            await validateWorkflowPins(result.spec);
+        }
         return result;
     }
     async previewImport(document) {
+        // Preserve the legacy preview request and its server-side diagnostics.
+        let candidate;
+        try {
+            candidate = parseLogicRead(document);
+        }
+        catch {
+            candidate = undefined;
+        }
+        const v2 = candidate &&
+            typeof candidate === "object" &&
+            candidate.version === 2;
+        if (v2) {
+            try {
+                await validateExtendedBundle(candidate);
+            }
+            catch {
+                throw invalidRequest("Invalid Studio workflow bundle.");
+            }
+        }
         return readResponse(async () => {
-            const result = record(await this.call("/imports/preview", "POST", { document }));
+            const result = record(await this.call(v2 ? "/logic/import/preview" : "/imports/preview", "POST", {
+                document: v2 ? candidate : document,
+            }));
             if (typeof result.valid !== "boolean" ||
                 !Array.isArray(result.issues) ||
                 !Array.isArray(result.operations) ||
                 !Array.isArray(result.tests))
                 throw new StudioRequestError("Invalid Studio preview response.");
             record(result.workflow);
+            if (v2)
+                await validateWorkflowPins(result.workflow);
             return result;
         });
     }
@@ -773,6 +889,8 @@ export class Client {
                 id(spec.id);
                 revision(item.revision);
                 text(item.saved_at);
+                if (spec.schema_version === 4)
+                    await validateWorkflowPins(item.spec);
             }
             return value;
         });
@@ -787,19 +905,72 @@ export class Client {
     }
     async importBundle(bundle) {
         let workflowId;
+        const v2 = bundle?.version === 2;
         try {
-            jsonData(bundle);
+            if (v2) {
+                bundle = logicRequest(bundle, maxExtendedReleaseBytes);
+                await validateExtendedBundle(bundle);
+            }
+            else {
+                jsonData(bundle);
+                if (bundle.content.workflow.schema_version === 4)
+                    throw new Error();
+            }
             workflowId = requestId(bundle.content.workflow.id);
         }
         catch {
             throw invalidRequest("Invalid Studio workflow bundle.");
         }
-        const result = record(await this.call("/imports", "POST", { document: canonicalJson(bundle) }));
+        const result = record(v2
+            ? await this.call("/logic/import", "POST", { document: bundle })
+            : await this.call("/imports", "POST", {
+                document: canonicalJson(bundle),
+            }));
         identity(record(result.spec), "id", workflowId);
         if (result.revision !== 1)
             throw new StudioRequestError("Invalid Studio draft revision.");
         text(result.saved_at);
+        if (v2)
+            await validateWorkflowPins(result.spec);
         return result;
+    }
+    async qualifyLogicImport(draft, acknowledgements = {}) {
+        draft = logicRequest(draft, maxExtendedReleaseBytes);
+        const workflowId = requestId(draft?.spec?.id);
+        if (!Number.isSafeInteger(draft.revision) || draft.revision < 1)
+            throw invalidRequest("Invalid Studio revision.", "revision");
+        await validateLogicWorkflow(draft.spec);
+        acknowledgements = logicRequest(acknowledgements, 65536);
+        const pins = draft.spec.logic_definitions ?? {};
+        try {
+            for (const [pin, entry] of Object.entries(record(acknowledgements))) {
+                if (!Object.hasOwn(pins, pin))
+                    throw new Error();
+                acknowledgement(entry, pin);
+            }
+        }
+        catch {
+            throw invalidRequest("Invalid Studio logic import acknowledgement.");
+        }
+        return writeResponse(async () => {
+            const value = await this.call(`/logic/workflows/${workflowId}/qualify`, "POST", {
+                revision: draft.revision,
+                acknowledgements,
+            });
+            if (!Array.isArray(value) || value.length !== Object.keys(pins).length)
+                throw new StudioRequestError("Invalid Studio logic qualification response.");
+            const seen = new Set();
+            return Promise.all(value.map((item) => {
+                const digest = record(item).digest;
+                if (typeof digest !== "string" ||
+                    !Object.hasOwn(pins, digest) ||
+                    seen.has(digest))
+                    throw new StudioRequestError("Invalid Studio logic qualification pin.");
+                seen.add(digest);
+                const pin = pins[digest];
+                return logicVersion(item, pin.id, pin.version, digest);
+            }));
+        });
     }
     async publish(workflowId, expectedRevision) {
         requestId(workflowId);
@@ -819,6 +990,27 @@ export class Client {
     async run(releaseId, inputs, requestKey) {
         return this.startRun(releaseId, inputs, requestKey, false);
     }
+    async getRunChildren(runId, signal) {
+        requestId(runId, /^run_[a-f0-9]{24}$/);
+        return readResponse(async () => childRuns(await this.call(`/runs/${runId}/children`, "GET", undefined, signal), runId));
+    }
+    async inspectServiceIntent(runId, nodeId, signal) {
+        requestId(runId, /^run_[a-f0-9]{24}$/);
+        requestId(nodeId);
+        return readResponse(async () => serviceIntent(await this.call(`/logic/runs/${runId}/reconcile?node_id=${nodeId}`, "GET", undefined, signal), runId, nodeId));
+    }
+    async reconcileServiceIntent(runId, nodeId) {
+        requestId(runId, /^run_[a-f0-9]{24}$/);
+        requestId(nodeId);
+        return writeResponse(async () => serviceIntent(await this.call(`/logic/runs/${runId}/reconcile`, "POST", {
+            node_id: nodeId,
+        }), runId, nodeId));
+    }
+    async getReleaseContract(releaseId) {
+        if (!matches(releaseId, releaseIdPattern))
+            throw invalidRequest("Invalid Studio release identifier.");
+        return readResponse(async () => checkReleaseContract(await this.call(`/releases/${releaseId}/contract`, "GET", undefined, undefined, parseReleaseDocument), releaseId));
+    }
     async submitRun(releaseId, inputs, requestKey) {
         return this.startRun(releaseId, inputs, requestKey, true);
     }
@@ -832,54 +1024,9 @@ export class Client {
                 return run;
         throw new StudioWaitTimeout(runId);
     }
-    async *watchRun(runId, { timeoutMs = 30000, intervalMs = 200, maxPolls = 150, signal, } = {}) {
+    async *watchRun(runId, options) {
         requestId(runId, /^run_[a-f0-9]{24}$/);
-        if (!Number.isFinite(timeoutMs) ||
-            timeoutMs < 0 ||
-            timeoutMs > 300000 ||
-            !Number.isFinite(intervalMs) ||
-            intervalMs < 10 ||
-            intervalMs > 5000 ||
-            !Number.isInteger(maxPolls) ||
-            maxPolls < 1 ||
-            maxPolls > 30001)
-            throw invalidRequest("Use a bounded wait timeout, polling interval, and poll count.");
-        const deadline = performance.now() + timeoutMs;
-        const interruption = () => signal?.aborted
-            ? new StudioObservationAborted(runId)
-            : new StudioWaitTimeout(runId);
-        let previous;
-        for (let poll = 1; poll <= maxPolls; poll++) {
-            const budget = deadline - performance.now();
-            if (poll > 1 && budget <= 0)
-                throw interruption();
-            const controller = new AbortController();
-            const timer = setTimeout(() => controller.abort(), Math.max(0, budget));
-            const pollingSignal = signal
-                ? AbortSignal.any([signal, controller.signal])
-                : controller.signal;
-            let run;
-            try {
-                run = await observe(runId, pollingSignal, () => this.inspect(runId, pollingSignal), interruption);
-            }
-            finally {
-                clearTimeout(timer);
-            }
-            const finished = settled(run);
-            const current = comparable(run);
-            if (current !== previous) {
-                previous = current;
-                yield run;
-            }
-            if (finished)
-                return;
-            if (signal?.aborted)
-                throw interruption();
-            const remaining = deadline - performance.now();
-            if (poll === maxPolls || remaining <= 0)
-                throw new StudioWaitTimeout(runId);
-            await pause(runId, Math.min(intervalMs, remaining), signal, interruption);
-        }
+        yield* watchSnapshots(runId, (signal) => this.inspect(runId, signal), options);
     }
     async startRun(releaseId, inputs, requestKey, durable) {
         requestId(releaseId, /^rel_[a-f0-9]{24}$/);
@@ -891,37 +1038,49 @@ export class Client {
         catch {
             throw invalidRequest("Invalid Studio run inputs.", "inputs");
         }
-        try {
-            const expectedInputs = comparable(inputs);
-            const result = record(await this.call(durable ? "/submissions" : "/runs", "POST", {
-                release_id: releaseId,
-                inputs,
-                idempotency_key: requestKey,
-            }));
-            identity(result, "release_id", releaseId);
-            const run = runRecord(result);
-            if (comparable(run.inputs) !== expectedInputs)
-                throw new StudioRequestError("The Studio run response did not match the request inputs.");
-            return run;
-        }
-        catch (error) {
-            const safe = error instanceof StudioRequestError
-                ? error
-                : new StudioRequestError("Invalid Studio run response.");
-            safe.requestKey = requestKey;
-            throw safe;
-        }
+        return instrument(this.instrumentation, "submit_run", { releaseId }, async () => {
+            try {
+                const expectedInputs = comparable(inputs);
+                const result = record(await this.call(durable ? "/submissions" : "/runs", "POST", {
+                    release_id: releaseId,
+                    inputs,
+                    idempotency_key: requestKey,
+                }));
+                identity(result, "release_id", releaseId);
+                const run = runRecord(result);
+                if (comparable(run.inputs) !== expectedInputs)
+                    throw new StudioRequestError("The Studio run response did not match the request inputs.");
+                return run;
+            }
+            catch (error) {
+                const safe = error instanceof StudioRequestError
+                    ? error
+                    : new StudioRequestError("Invalid Studio run response.");
+                safe.requestKey = requestKey;
+                throw safe;
+            }
+        }, (run) => ({ runId: run.id, status: run.status }));
     }
     async inspect(runId, signal) {
         requestId(runId, /^run_[a-f0-9]{24}$/);
-        return readResponse(async () => {
+        return instrument(this.instrumentation, "get_run", { runId }, () => readResponse(async () => {
             const result = record(await this.call(`/runs/${runId}`, "GET", undefined, signal));
             identity(result, "id", runId);
             return runRecord(result);
-        });
+        }), (run) => ({ releaseId: run.release_id, status: run.status }));
     }
     async getRun(runId) {
         return this.inspect(runId);
+    }
+    async getRunEvents(runId, { cursor, limit = 100, signal } = {}) {
+        const path = runEventsPath(runId, cursor, limit);
+        return instrument(this.instrumentation, "get_run_events", { runId }, () => observe(runId, signal, () => readResponse(async () => checkEventPage(await this.call(path, "GET", undefined, signal, (body) => parseReleaseJson(body, 65536)), runId, limit, cursor))), (page) => ({
+            releaseId: page.release_id,
+            status: page.events.at(-1)?.status,
+        }));
+    }
+    eventPages(runId, options) {
+        return iterateEventPages((pageOptions) => this.getRunEvents(runId, pageOptions), options);
     }
     async getEvidence(runId, receiptId) {
         return this.evidence(runId, receiptId);
@@ -941,7 +1100,7 @@ export class Client {
     async evidence(runId, receiptId, signal) {
         requestId(runId, /^run_[a-f0-9]{24}$/);
         requestId(receiptId, /^rcp_[a-f0-9]{24}$/);
-        return readResponse(async () => {
+        return instrument(this.instrumentation, "get_evidence", { runId }, () => readResponse(async () => {
             const result = record(await this.call(`/runs/${runId}/evidence/${receiptId}`, "GET", undefined, signal), [
                 "id",
                 "run_id",
@@ -956,6 +1115,9 @@ export class Client {
                 "lineage",
                 "captured_at",
                 "integrity",
+                "logic",
+                "child",
+                "extension",
             ]);
             identity(result, "run_id", runId);
             identity(result, "id", receiptId);
@@ -986,6 +1148,21 @@ export class Client {
             digest(result.request_digest);
             digest(result.release_digest);
             text(result.operation_id);
+            if (Object.hasOwn(result, "logic")) {
+                if (result.operation_id !== "logic")
+                    throw new StudioRequestError("Invalid Studio logic receipt.");
+                logicReceipt(result.logic, result.payload);
+            }
+            if (Object.hasOwn(result, "child")) {
+                if (result.operation_id !== "subworkflow")
+                    throw new StudioRequestError("Invalid Studio child receipt.");
+                childReceipt(result.child, runId, result.content_digest);
+            }
+            if (Object.hasOwn(result, "extension")) {
+                if (result.operation_id !== "extension")
+                    throw new StudioRequestError("Invalid Studio extension receipt.");
+                extensionReceipt(result.extension);
+            }
             text(result.node_id);
             text(result.invocation_id);
             text(result.origin);
@@ -995,6 +1172,7 @@ export class Client {
             if ((await sha256(result.payload)) !== result.content_digest)
                 throw new StudioRequestError("Studio evidence digest mismatch.", undefined, undefined, "receipt_digest_mismatch", "read_only");
             return result;
-        });
+        }), (receipt) => ({ stepId: receipt.node_id }));
     }
 }
+export { FinanceClient } from "./finance.js";
