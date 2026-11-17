@@ -1,3 +1,8 @@
+import { parseWireJson } from "../../packages/eva-workflow-client/src/canonical";
+import {
+  compareFrozenExamples,
+  type FrozenLogicComparison,
+} from "./frozen-logic-comparison";
 import { useEffect, useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import {
@@ -17,6 +22,7 @@ import {
   LogicReferenceEditor,
 } from "./LogicProgram";
 import {
+  FrozenLogicComparisonResults,
   LogicBatchResults,
   LogicExamplesEditor,
   LogicTryInput,
@@ -107,6 +113,8 @@ export function CustomLogicDialog({
   const [tab, setTab] = useState("fields");
   const [batch, setBatch] = useState<LogicBatch | null>(null);
   const [comparison, setComparison] = useState<LogicBatch | null>(null);
+  const [versionComparison, setVersionComparison] =
+    useState<FrozenLogicComparison | null>(null);
   const [trial, setTrial] = useState<LogicBatch | null>(null);
   const [ack, setAck] = useState(false);
   const [retainedPublication, setRetainedPublication] =
@@ -135,7 +143,17 @@ export function CustomLogicDialog({
   const pinnedVersion = versions.find(
     (candidate) => candidate.digest === pin?.digest,
   );
-  const reference = pin?.id === itemId ? (pinnedVersion ?? newest) : newest;
+  const predecessor = versions.reduce<LogicFrozen | undefined>(
+    (previous, item) =>
+      version &&
+      item.version < version.version &&
+      (!previous || item.version > previous.version)
+        ? item
+        : previous,
+    undefined,
+  );
+  const reference =
+    pin?.id === itemId ? (pinnedVersion ?? predecessor) : predecessor;
   const dirty =
     editor &&
     (record
@@ -167,6 +185,7 @@ export function CustomLogicDialog({
     setBatch(null);
     setTrial(null);
     setComparison(null);
+    setVersionComparison(null);
     setAck(false);
     setRetainedPublication(null);
   };
@@ -222,7 +241,12 @@ export function CustomLogicDialog({
     setUsage(null);
     setConfirm(false);
     const resource = logicPath(itemId);
-    void api<LogicFrozen[]>(`${resource}/versions`).then(
+    void api<LogicFrozen[]>(
+      `${resource}/versions`,
+      "GET",
+      undefined,
+      async (source) => parseWireJson(source) as LogicFrozen[],
+    ).then(
       (rows) => {
         if (!current || denied.current) return;
         setVersions(rows);
@@ -859,6 +883,8 @@ export function CustomLogicDialog({
                     ]),
                   ]}
                   onChange={(id) => {
+                    if (busy) return;
+                    setVersionComparison(null);
                     setItemId(id);
                     setError("");
                     setNotice("");
@@ -892,7 +918,11 @@ export function CustomLogicDialog({
                       String(item.version),
                       `Version ${item.version}${item.digest === pin?.digest ? " · In use in this workflow" : ""}`,
                     ])}
-                    onChange={(value) => setChosenVersion(Number(value))}
+                    onChange={(value) => {
+                      if (busy) return;
+                      setVersionComparison(null);
+                      setChosenVersion(Number(value));
+                    }}
                   />
                 )}
                 {version && (
@@ -930,10 +960,46 @@ export function CustomLogicDialog({
                       </div>
                     </dl>
                     {reference && reference.digest !== version.digest && (
-                      <LogicVersionComparison
-                        baseline={reference}
-                        candidate={version.definition}
-                      />
+                      <>
+                        <LogicVersionComparison
+                          baseline={reference}
+                          candidate={version.definition}
+                        />
+                        {canAuthor && reference.definition.cases.length > 0 && (
+                          <Button
+                            variant="outline"
+                            size="sm"
+                            disabled={!!busy}
+                            onClick={() =>
+                              void execute(
+                                "Comparing retained examples",
+                                async () => {
+                                  setVersionComparison(null);
+                                  const result = await compareFrozenExamples(
+                                    api,
+                                    reference,
+                                    version,
+                                  );
+                                  if (!denied.current)
+                                    setVersionComparison(result);
+                                },
+                              )
+                            }
+                          >
+                            Run version {reference.version} examples on both
+                            versions
+                          </Button>
+                        )}
+                        {canAuthor &&
+                          versionComparison?.baseline.digest ===
+                            reference.digest &&
+                          versionComparison.candidate.digest ===
+                            version.digest && (
+                            <FrozenLogicComparisonResults
+                              comparison={versionComparison}
+                            />
+                          )}
+                      </>
                     )}
                     {usage && (
                       <details className="logic-card">

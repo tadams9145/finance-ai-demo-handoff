@@ -19,6 +19,7 @@ export type LogicApi = <T>(
   path: string,
   method?: string,
   body?: unknown,
+  decode?: (source: string) => Promise<T>,
 ) => Promise<T>;
 
 export type LogicRecord = LogicDraft;

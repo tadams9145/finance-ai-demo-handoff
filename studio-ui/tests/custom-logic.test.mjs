@@ -21,6 +21,7 @@ const {
       export { supportLogic, divisionLogic } from "./src/support-logic";
       export * from "./src/custom-logic";
       export * from "./src/integration-project";
+      export * from "./src/frozen-logic-comparison";
       export { canonicalJson, sha256 } from "../packages/eva-workflow-client/src/canonical";
       export { validateLogicDefinition } from "../packages/eva-workflow-client/src/logic-contract";
       const noop = () => {};
@@ -392,4 +393,74 @@ test("Workbench admits verified v1 and v2 generated files and rejects substitute
       logic.verifyIntegrationProject(corrupted, release),
     );
   }
+});
+
+test("frozen adoption compares removed older cases and retains original digests and expectations", async () => {
+  const v1 = logic.supportLogic();
+  const v2 = structuredClone(v1);
+  v2.derived[0].expr.args[0].value = 45;
+  v2.cases = v2.cases.filter((item) => item.id !== "age-fifty");
+  const freeze = async (definition, version) => ({
+    id: definition.id,
+    version,
+    digest: await logic.sha256(definition),
+    definition,
+  });
+  const baseline = await freeze(v1, 1);
+  const candidate = await freeze(v2, 2);
+  const requests = [];
+  const mock = async (path, method, body) => {
+    assert.equal(path, "/logic/assistance/test");
+    assert.equal(method, "POST");
+    const { definition } = JSON.parse(body);
+    requests.push(definition);
+    const target = definition.derived[0].expr.args[0].value;
+    return {
+      cases: definition.cases.map((sample) => {
+        const remaining = target - sample.inputs.age_minutes;
+        return {
+          id: sample.id,
+          actual: {
+            kind: "output",
+            outputs: {
+              remaining_minutes: remaining,
+              queue: remaining > 0 ? "standard" : "urgent",
+            },
+          },
+        };
+      }),
+    };
+  };
+  const result = await logic.compareFrozenExamples(mock, baseline, candidate);
+  assert.equal(result.baseline.digest, baseline.digest);
+  assert.equal(result.candidate.digest, candidate.digest);
+  assert.equal(result.casesDigest, await logic.sha256(v1.cases));
+  assert.equal(requests.length, 2);
+  assert.deepEqual(
+    requests.map((program) => program.cases.map((case_) => case_.id)),
+    [v1.cases.map((case_) => case_.id), v1.cases.map((case_) => case_.id)],
+  );
+  const retained = result.results.find(
+    ({ sample }) => sample.id === "age-fifty",
+  );
+  assert.equal(retained.sample.expect.outputs.remaining_minutes, 10);
+  assert.deepEqual(retained.before.outputs, {
+    remaining_minutes: 10,
+    queue: "standard",
+  });
+  assert.deepEqual(retained.after.outputs, {
+    remaining_minutes: -5,
+    queue: "urgent",
+  });
+  assert.equal(
+    candidate.definition.cases.some((item) => item.id === "age-fifty"),
+    false,
+  );
+  await assert.rejects(() =>
+    logic.compareFrozenExamples(mock, baseline, {
+      ...candidate,
+      digest: "0".repeat(64),
+    }),
+  );
+  assert.equal(requests.length, 2);
 });

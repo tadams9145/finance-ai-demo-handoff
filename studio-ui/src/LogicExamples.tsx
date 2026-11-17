@@ -1,3 +1,4 @@
+import type { FrozenLogicComparison } from "./frozen-logic-comparison";
 import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { LogicSelect, LogicText, LogicValues } from "./LogicFields";
@@ -523,5 +524,82 @@ export function LogicVersionComparison({
         </table>
       </div>
     </div>
+  );
+}
+
+export function FrozenLogicComparisonResults({
+  comparison,
+}: {
+  comparison: FrozenLogicComparison;
+}) {
+  const { baseline, candidate, casesDigest, results } = comparison;
+  return (
+    <section className="logic-subgroup" aria-label="Retained example results">
+      <h3>Actual results on retained examples</h3>
+      <p role="status">
+        Compared {results.length}{" "}
+        {results.length === 1 ? "example" : "examples"} from version{" "}
+        {baseline.version}.
+      </p>
+      <dl className="logic-value-list">
+        <div>
+          <dt>Version {baseline.version} program digest</dt>
+          <dd>
+            <code>{baseline.digest}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>Version {candidate.version} program digest</dt>
+          <dd>
+            <code>{candidate.digest}</code>
+          </dd>
+        </div>
+        <div>
+          <dt>Retained cases digest</dt>
+          <dd>
+            <code>{casesDigest}</code>
+          </dd>
+        </div>
+      </dl>
+      <div
+        className="logic-table-scroll"
+        tabIndex={0}
+        role="region"
+        aria-label="Actual results comparison"
+      >
+        <table className="logic-comparison">
+          <thead>
+            <tr>
+              <th scope="col">Retained example</th>
+              <th scope="col">Version {baseline.version} expectation</th>
+              <th scope="col">Version {baseline.version} actual</th>
+              <th scope="col">Version {candidate.version} actual</th>
+            </tr>
+          </thead>
+          <tbody>
+            {results.map(({ sample, before, after }) => (
+              <tr key={sample.id}>
+                <th scope="row">
+                  {sample.id}
+                  <details>
+                    <summary>Inputs</summary>
+                    <LogicValueDisplay value={sample.inputs} />
+                  </details>
+                </th>
+                <td>
+                  <Outcome result={sample.expect} />
+                </td>
+                <td>
+                  <Outcome result={before} />
+                </td>
+                <td>
+                  <Outcome result={after} />
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </section>
   );
 }

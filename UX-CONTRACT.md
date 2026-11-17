@@ -335,7 +335,9 @@ Publish a workflow-private version, or explicitly save visibility as shared and
 test and publish again. Choose an exact version in Builder and map the node's
 inputs. The selected rule is pinned when the workflow draft is saved, and the
 workflow has its own publication action. The version chooser compares expected
-examples and displays authorized usage. To demonstrate adoption, use v1 in two
+examples and displays authorized usage. An author can also run both frozen
+versions on every retained baseline input, including removed examples. The
+results show both program digests and the retained cases digest. To demonstrate adoption, use v1 in two
 workflows and change Ticket intake alone to v2. Changing a pin requires
 behavioral review even when the declared fields match.
 
