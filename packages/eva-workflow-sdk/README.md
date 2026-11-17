@@ -348,3 +348,16 @@ Version-2 bundles and release contracts are limited to 8 MiB of canonical JSON,
 with at most 20 pinned definitions, each up to 256 KiB. Logic invocation inputs
 and outputs are limited to 16,000 encoded bytes. The bounded profile permits
 up to 12 inputs, outputs, or derived fields, 50 decision rows, and 100 cases.
+
+A schema-4 workflow can also pin a child release or a local extension. Child
+calls bind to the embedded child's input schema and its common publish schema.
+The generated lock records every nested child release, logic definition, and
+extension. Submit child graphs through the durable run API. Use
+`RunHandle.get_children()` to find the isolated child runs that are waiting for
+review or have settled. Child graphs allow three levels of calls and 60
+expanded nodes.
+
+Local extensions declare their exact input, output, effect, permission, and
+resource limits. The SDK checks declaration shapes and pins. The local runtime
+enforces the bounded Wasm arithmetic profile and records intent and
+reconciliation for the synthetic ledger adapter.

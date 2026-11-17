@@ -8,7 +8,10 @@ from .codegen import generate_client, generate_types
 from .consumer_lock import check_consumer_lock, load_consumer_lock
 from .contracts import (
     Binding,
+    ChildPin,
     Edge,
+    Extension,
+    ExtensionLimits,
     FieldSpec,
     FixtureCase,
     Node,
@@ -34,6 +37,7 @@ from .logic_contract import (
     validate_definition_shape,
 )
 from .logic_records import LogicAcknowledgement, LogicDraft, LogicTestReport, LogicUsage
+from .models import ChildRun
 from .observation import EvidenceTrace
 from .release_comparison import ReleaseChange, ReleaseComparison, compare_releases
 from .release_contract import ReleaseContract, ReleaseManifest
@@ -113,6 +117,10 @@ __all__ = [
     "ReviewRecord",
     "ReviewPolicy",
     "Binding",
+    "ChildPin",
+    "ChildRun",
+    "Extension",
+    "ExtensionLimits",
     "Client",
     "ConnectorPack",
     "Edge",

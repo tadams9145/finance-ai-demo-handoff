@@ -25,7 +25,7 @@ from .logic_records import (
     LogicUsage,
     Visibility,
 )
-from .models import Evidence, RunView
+from .models import ChildRun, Evidence, RunView
 from .observation import EvidenceTrace, _EvidenceWalk, _Observation
 from .release_contract import ReleaseContract
 from .response_models import (
@@ -318,6 +318,9 @@ class AsyncClient:
             yield page
             if not has_more:
                 return
+
+    async def get_run_children(self, run_id: str) -> list[ChildRun]:
+        return await self._execute(partial(self._client.get_run_children, run_id))
 
     async def evidence(self, run_id: str, receipt_id: str) -> dict[str, Any]:
         return await self._execute(partial(self._client.evidence, run_id, receipt_id))

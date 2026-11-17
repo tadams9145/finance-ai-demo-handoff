@@ -27,7 +27,7 @@ from .logic_records import (
     LogicUsage,
     Visibility,
 )
-from .models import Evidence, RunView
+from .models import ChildRun, Evidence, RunView
 from .observation import EvidenceTrace, _EvidenceWalk, _Observation
 from .release_contract import ReleaseContract
 from .response_models import (
@@ -605,6 +605,20 @@ class Client:
         except StudioRequestError as error:
             error.request_key = request_key
             raise
+
+    def get_run_children(self, run_id: str) -> list[ChildRun]:
+        run_id = _identifier(run_id, r"run_[a-f0-9]{24}")
+        value = self._call("GET", f"/api/runs/{run_id}/children")
+        if type(value) is not list or len(value) > 20:
+            raise StudioRequestError("Invalid Studio child run response.")
+        records = [_read_model(ChildRun, item) for item in value]
+        if (
+            len({item.node_id for item in records}) != len(records)
+            or len({item.run_id for item in records}) != len(records)
+            or any(item.run_id == run_id for item in records)
+        ):
+            raise StudioRequestError("Invalid Studio child run identity.")
+        return records
 
     def evidence(self, run_id: str, receipt_id: str) -> dict[str, Any]:
         return self._evidence(run_id, receipt_id)[0]

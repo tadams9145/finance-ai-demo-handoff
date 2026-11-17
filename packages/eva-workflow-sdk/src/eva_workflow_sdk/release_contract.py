@@ -1,13 +1,38 @@
 """Data-only contracts for immutable published workflow releases."""
 
-from datetime import datetime
-from typing import Annotated, Any, Literal
+from typing import Literal, NotRequired
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import model_validator
 from typing_extensions import TypedDict
 
 from .bundles import BundleContent, WorkflowBundle
-from .contracts import Name, Operation, Wire, Workflow, digest, encoded, loads_document
+from .contracts import (
+    ExtensionEffect,
+    ExtensionKind,
+    Name,
+    Wire,
+    digest,
+    encoded,
+    loads_document,
+)
+from .contracts import (
+    ReleaseDigest as ReleaseDigest,
+)
+from .contracts import (
+    ReleaseId as ReleaseId,
+)
+from .contracts import (
+    ReleaseMaterial as ReleaseMaterial,
+)
+from .contracts import (
+    ReleaseRecord as ReleaseRecord,
+)
+from .contracts import (
+    ReleaseVersion as ReleaseVersion,
+)
+from .contracts import (
+    WireTimestamp as WireTimestamp,
+)
 from .logic_contract import (
     LOGIC_ARTIFACT_MAX_BYTES,
     LOGIC_MANIFEST_MAX_BYTES,
@@ -15,23 +40,10 @@ from .logic_contract import (
     LanguageVersion,
     ProfileVersion,
 )
-from .validation import validate
 
 # A release can contain operations registered in separate 64 KiB requests.
 # Canonical JSON can triple the UTF-8 representation of non-ASCII characters.
 RELEASE_CONTRACT_MAX_BYTES = 5 * 1024 * 1024
-ReleaseId = Annotated[str, Field(pattern=r"^rel_[a-f0-9]{24}$")]
-ReleaseDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
-ReleaseVersion = Annotated[int, Field(ge=1)]
-WireTimestamp = Annotated[
-    str,
-    Field(
-        pattern=(
-            r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
-            r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])$"
-        )
-    ),
-]
 
 
 class _ManifestBase(TypedDict):
@@ -55,60 +67,21 @@ class LogicManifestEntry(TypedDict):
     profile: ProfileVersion
 
 
+class ExtensionManifestEntry(TypedDict):
+    id: Name
+    version: ReleaseVersion
+    kind: ExtensionKind
+    effect: ExtensionEffect
+
+
 class ReleaseManifestV2(_ManifestBase):
     schema_version: Literal[2]
     logic_digests: dict[ReleaseDigest, LogicManifestEntry]
+    child_digests: NotRequired[dict[ReleaseId, ReleaseDigest]]
+    extension_digests: NotRequired[dict[ReleaseDigest, ExtensionManifestEntry]]
 
 
 ReleaseManifest = ReleaseManifestV1 | ReleaseManifestV2
-
-
-class ReleaseMaterial(Wire):
-    spec: Workflow
-    operations: Annotated[dict[Name, Operation], Field(max_length=20)]
-    team: Annotated[str, Field(min_length=1, max_length=128)]
-
-    @model_validator(mode="after")
-    def pinned_workflow(self) -> "ReleaseMaterial":
-        used = {node.operation for node in self.spec.nodes if node.operation}
-        if used != set(self.operations) or any(
-            key != operation.id for key, operation in self.operations.items()
-        ):
-            raise ValueError("Include exactly the operations pinned by the workflow.")
-        if validate(self.spec, self.operations):
-            raise ValueError("The published workflow is invalid for its pinned operations.")
-        return self
-
-
-class ReleaseRecord(Wire):
-    id: ReleaseId
-    workflow_id: Name
-    version: ReleaseVersion
-    digest: ReleaseDigest
-    material: ReleaseMaterial
-    created_at: WireTimestamp
-
-    @field_validator("created_at")
-    @classmethod
-    def valid_timestamp(cls, value: str) -> str:
-        datetime.fromisoformat(value)
-        return value
-
-    @model_validator(mode="before")
-    @classmethod
-    def verify_wire_material(cls, value: Any) -> Any:
-        if isinstance(value, dict) and isinstance(value.get("material"), dict):
-            if digest(value["material"]) != value.get("digest"):
-                raise ValueError("The release digest does not match the wire material.")
-        return value
-
-    @model_validator(mode="after")
-    def verified_release(self) -> "ReleaseRecord":
-        if self.material.spec.id != self.workflow_id:
-            raise ValueError("The release workflow ID does not match its pinned workflow.")
-        if digest(self.material) != self.digest:
-            raise ValueError("The release digest does not match the validated material.")
-        return self
 
 
 class ReleaseContract(Wire):
@@ -164,9 +137,20 @@ class ReleaseContract(Wire):
         if self.schema_version == 1:
             # Preserve the generated Python literal order for legacy releases.
             return {"schema_version": 1, **common}
+        workflows = release.material.spec.transitive_workflows()
+        logic = {key: pin for spec in workflows for key, pin in spec.logic_definitions.items()}
+        children = {
+            child.id: child.digest for spec in workflows for child in spec.child_releases.values()
+        }
+        extensions = {key: item for spec in workflows for key, item in spec.extensions.items()}
         manifest: ReleaseManifestV2 = {
             "schema_version": 2,
-            **common,
+            "workflow_id": common["workflow_id"],
+            "release_id": common["release_id"],
+            "release_digest": common["release_digest"],
+            "release_version": common["release_version"],
+            "operation_digests": common["operation_digests"],
+            "generator_version": common["generator_version"],
             "logic_digests": {
                 key: {
                     "id": frozen.id,
@@ -175,9 +159,21 @@ class ReleaseContract(Wire):
                     "evaluator": frozen.definition["evaluator"],
                     "profile": frozen.definition["profile"],
                 }
-                for key, frozen in sorted(release.material.spec.logic_definitions.items())
+                for key, frozen in sorted(logic.items())
             },
         }
+        if children:
+            manifest["child_digests"] = dict(sorted(children.items()))
+        if extensions:
+            manifest["extension_digests"] = {
+                key: {
+                    "id": item.id,
+                    "version": item.version,
+                    "kind": item.kind,
+                    "effect": item.effect,
+                }
+                for key, item in sorted(extensions.items())
+            }
         if len(encoded(manifest).encode()) > LOGIC_MANIFEST_MAX_BYTES:
             raise ValueError("Release manifest is too large.")
         return manifest

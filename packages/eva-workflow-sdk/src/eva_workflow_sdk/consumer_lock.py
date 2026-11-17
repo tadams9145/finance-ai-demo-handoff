@@ -7,6 +7,7 @@ from pydantic import TypeAdapter
 from .contracts import encoded, loads_document
 from .logic_contract import LOGIC_MANIFEST_MAX_BYTES
 from .release_contract import (
+    ExtensionManifestEntry,
     LogicManifestEntry,
     ReleaseContract,
     ReleaseManifest,
@@ -27,7 +28,11 @@ def _validated_manifest(value: object) -> ReleaseManifest:
     required = (
         ReleaseManifestV2.__required_keys__ if version == 2 else ReleaseManifestV1.__required_keys__
     )
-    if value.keys() != required or type(value["release_version"]) is not int:
+    optional = ReleaseManifestV2.__optional_keys__ if version == 2 else frozenset()
+    if (
+        not required <= value.keys() <= required | optional
+        or type(value["release_version"]) is not int
+    ):
         raise ValueError("Invalid consumer lock manifest version.")
     manifest: ReleaseManifest = (
         _MANIFEST_V2.validate_python(value, strict=True)
@@ -37,7 +42,7 @@ def _validated_manifest(value: object) -> ReleaseManifest:
     if manifest["schema_version"] == 2:
         entries = manifest["logic_digests"]
         if (
-            len(entries) > 20
+            len(entries) > 60
             or len(encoded(manifest).encode()) > LOGIC_MANIFEST_MAX_BYTES
             or any(
                 set(value["logic_digests"][key]) != LogicManifestEntry.__required_keys__
@@ -46,6 +51,16 @@ def _validated_manifest(value: object) -> ReleaseManifest:
             )
         ):
             raise ValueError("Invalid consumer lock logic definitions.")
+        for key in optional & value.keys():
+            if not 1 <= len(value[key]) <= 60:
+                raise ValueError("Invalid consumer lock dependency map.")
+        if any(
+            set(item) != ExtensionManifestEntry.__required_keys__
+            or type(item["version"]) is not int
+            or (item["kind"] == "wasm_i32") != (item["effect"] == "pure")
+            for item in value.get("extension_digests", {}).values()
+        ):
+            raise ValueError("Invalid consumer lock extension definitions.")
     if (
         re.fullmatch(_VERSION, manifest["generator_version"]) is None
         or len(manifest["operation_digests"]) > 20

@@ -11,9 +11,10 @@ from .contracts import FieldSpec, check_payload, check_value, digest
 from .errors import StudioRequestError
 from .event_models import EventPage
 from .logic_contract import logic_fields
-from .models import Evidence, RunView
+from .models import ChildRun, Evidence, RunView
 from .observation import EvidenceTrace
 from .release_contract import ReleaseContract
+from .validation import child_output_fields
 
 SettledState = Literal["completed", "awaiting_review", "blocked", "rejected"]
 
@@ -102,9 +103,38 @@ class BoundWorkflow[Input, Output]:
         """Create a handle for an existing run without dispatching a request."""
         return RunHandle(self, _identifier(run_id, r"run_[a-f0-9]{24}"))
 
-    def _validate_logic_receipt(self, receipt: Evidence) -> None:
+    def _validate_pinned_receipt(self, receipt: Evidence) -> None:
         spec = self._contract.release.material.spec
         node = next((item for item in spec.nodes if item.id == receipt.node_id), None)
+        if receipt.child is not None or node is not None and node.child is not None:
+            child = node.child if node else None
+            if (
+                child is None
+                or receipt.child is None
+                or receipt.child.release_id != child.release_id
+                or receipt.child.release_digest != child.release_digest
+            ):
+                raise StudioRequestError("The receipt did not match the pinned child release.")
+            try:
+                child_release = spec.child_releases[child.release_digest]
+                check_payload(child_output_fields(child_release), receipt.payload)
+            except (ValueError, TypeError, RecursionError):
+                raise StudioRequestError(
+                    "The receipt did not match the pinned child outputs."
+                ) from None
+        if receipt.extension is not None or node is not None and node.extension is not None:
+            extension = node.extension if node else None
+            if extension is None or receipt.extension is None or receipt.extension.pin != extension:
+                raise StudioRequestError("The receipt did not match the pinned extension.")
+            declaration = spec.extensions[extension.digest]
+            if declaration.kind != receipt.extension.kind:
+                raise StudioRequestError("The receipt did not match the pinned extension kind.")
+            try:
+                check_payload(declaration.outputs, receipt.payload)
+            except (ValueError, TypeError, RecursionError):
+                raise StudioRequestError(
+                    "The receipt did not match the pinned extension outputs."
+                ) from None
         pin = node.logic if node else None
         if pin is None and receipt.logic is None:
             return
@@ -215,6 +245,22 @@ class RunHandle[Output]:
                 return RunOutcome(run.status, run, fields, approved)
         raise StudioRequestError("Studio observation ended without a settled run.")
 
+    def get_children(self) -> list[ChildRun]:
+        """Read durable isolated calls and check their parent release pins."""
+        self.inspect()
+        children = self._workflow._client.get_run_children(self.id)
+        workflow = self._workflow._contract.release.material.spec
+        pins = {node.id: node.child for node in workflow.nodes if node.child is not None}
+        if any(
+            child.node_id not in pins
+            or child.release_id != pins[child.node_id].release_id
+            or child.release_digest != pins[child.node_id].release_digest
+            or child.run_id == self.id
+            for child in children
+        ):
+            raise StudioRequestError("The child run did not match the pinned parent release.")
+        return children
+
     def _check_event_release(self, page: EventPage) -> EventPage:
         release = self._workflow._contract.release
         if page.release_id != release.id or page.release_digest != release.digest:
@@ -261,7 +307,7 @@ class RunHandle[Output]:
         ):
             raise StudioRequestError("The trace did not match the pinned run and release.")
         for receipt in trace.receipts:
-            self._workflow._validate_logic_receipt(receipt)
+            self._workflow._validate_pinned_receipt(receipt)
         if run.result is not None and run.result.receipt_id == receipt_id:
             root = trace.receipts[0]
             if root.operation_id != "publish" or digest(root.payload) != digest(run.result.fields):

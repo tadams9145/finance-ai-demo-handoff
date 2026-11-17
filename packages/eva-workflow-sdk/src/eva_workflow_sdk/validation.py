@@ -6,6 +6,7 @@ from .contracts import (
     Issue,
     Node,
     Operation,
+    ReleaseRecord,
     Workflow,
     assignable,
     bound_schema,
@@ -17,25 +18,63 @@ from .contracts import (
 from .logic_contract import logic_fields
 
 
+def node_outputs(spec: Workflow, catalog: dict[str, Operation], node: Node) -> list[FieldSpec]:
+    """Read a step's output schema from the same pinned dependencies as execution."""
+    if node.logic:
+        definition = spec.logic_definitions[node.logic.digest].definition
+        return logic_fields(definition, "outputs")
+    if node.child:
+        return child_output_fields(spec.child_releases[node.child.release_digest])
+    if node.extension:
+        return spec.extensions[node.extension.digest].outputs
+    if node.operation is not None:
+        return catalog[node.operation].outputs
+    return [FieldSpec(name="outcome")]
+
+
 def projection_fields(spec: Workflow, catalog: dict[str, Operation], node: Node) -> list[FieldSpec]:
     """Resolve projected field contracts from a validated workflow's pinned sources."""
     nodes = {source.id: source for source in spec.nodes}
     fields: list[FieldSpec] = []
     for name, binding in sorted(node.bindings.items()):
-        if binding.source == "input":
-            source = fields_map(spec.inputs)
-        else:
-            source_node = nodes[binding.source]
-            if source_node.logic:
-                definition = spec.logic_definitions[source_node.logic.digest].definition
-                source = fields_map(logic_fields(definition, "outputs"))
-            elif source_node.operation is not None:
-                source = fields_map(catalog[source_node.operation].outputs)
-            else:
-                source = {"outcome": FieldSpec(name="outcome")}
-        field, required = bound_schema(source, binding)
+        source = (
+            spec.inputs
+            if binding.source == "input"
+            else node_outputs(spec, catalog, nodes[binding.source])
+        )
+        field, required = bound_schema(fields_map(source), binding)
         fields.append(field.model_copy(update={"name": name, "required": required}))
     return fields
+
+
+def child_output_fields(release: ReleaseRecord) -> list[FieldSpec]:
+    """Require a single named wire shape across every child publish branch."""
+    spec, operations = release.material.spec, release.material.operations
+    projections = [
+        projection_fields(spec, operations, node) for node in spec.nodes if node.kind == "publish"
+    ]
+    if not projections or any(fields != projections[0] for fields in projections[1:]):
+        raise ValueError("Child publish branches must have identical output schemas.")
+    return projections[0]
+
+
+def _child_has_draft_output(release: ReleaseRecord) -> bool:
+    spec, operations = release.material.spec, release.material.operations
+    nodes = {node.id: node for node in spec.nodes}
+    visited: set[str] = set()
+    pending = [node.id for node in spec.nodes if node.kind == "publish"]
+    while pending:
+        next_node = pending.pop()
+        if next_node in visited or next_node == "input":
+            continue
+        visited.add(next_node)
+        node = nodes[next_node]
+        if node.operation and operations[node.operation].connection == "scripted-model":
+            return True
+        if node.child and _child_has_draft_output(spec.child_releases[node.child.release_digest]):
+            return True
+        pending.extend(binding.source for binding in node.bindings.values())
+    return False
 
 
 def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
@@ -109,18 +148,34 @@ def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
                 expected = dict(fields_map(op.inputs))
                 required_fields = {f.name for f in op.inputs if f.required}
                 outputs[key] = fields_map(op.outputs)
-        elif node.kind == "logic" and node.logic is not None:
-            frozen = spec.logic_definitions.get(node.logic.digest)
-            if frozen is None:
-                add("logic_unavailable", "Choose a pinned logic definition.", key)
-            else:
-                expected = dict(fields_map(logic_fields(frozen.definition, "inputs")))
-                required_fields = {
-                    f.name for f in logic_fields(frozen.definition, "inputs") if f.required
-                }
-                outputs[key] = fields_map(logic_fields(frozen.definition, "outputs"))
-            if any(b.source in draft_nodes | derived_drafts for b in node.bindings.values()):
-                derived_drafts.add(key)
+        elif node.kind in ("logic", "subworkflow", "extension"):
+            inputs = []
+            try:
+                if node.logic:
+                    frozen = spec.logic_definitions[node.logic.digest]
+                    inputs = logic_fields(frozen.definition, "inputs")
+                    if any(
+                        b.source in draft_nodes | derived_drafts for b in node.bindings.values()
+                    ):
+                        derived_drafts.add(key)
+                elif node.child:
+                    child = spec.child_releases[node.child.release_digest]
+                    inputs = child.material.spec.inputs
+                    if _child_has_draft_output(child):
+                        derived_drafts.add(key)
+                elif node.extension:
+                    inputs = spec.extensions[node.extension.digest].inputs
+                else:
+                    raise ValueError("Missing dependency pin.")
+                outputs[key] = fields_map(node_outputs(spec, catalog, node))
+            except (ValueError, KeyError):
+                add(
+                    "dependency_schema",
+                    "Choose pinned content with compatible input and output schemas.",
+                    key,
+                )
+            expected = dict(fields_map(inputs))
+            required_fields = {field.name for field in inputs if field.required}
         elif node.kind == "condition":
             expected = {"value": None}
             required_fields = {"value"}

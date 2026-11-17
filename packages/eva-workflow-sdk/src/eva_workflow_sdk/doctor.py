@@ -105,7 +105,8 @@ def live_readiness(
                 unavailable = sorted(
                     {
                         frozen.definition["evaluator"]
-                        for frozen in contract.release.material.spec.logic_definitions.values()
+                        for spec in contract.release.material.spec.transitive_workflows()
+                        for frozen in spec.logic_definitions.values()
                         if frozen.definition["evaluator"]
                         not in (capabilities.logic_evaluators or ())
                     }

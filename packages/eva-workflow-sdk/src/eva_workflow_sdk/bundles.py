@@ -81,6 +81,18 @@ class WorkflowBundle(Wire):
     content: BundleContent
     digest: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
+    @model_validator(mode="before")
+    @classmethod
+    def verify_wire_content(cls, value: Any) -> Any:
+        if (
+            type(value) is dict
+            and value.get("version") == 2
+            and type(value.get("content")) is dict
+            and digest(value["content"]) != value.get("digest")
+        ):
+            raise ValueError("The bundle digest does not match its exact wire content.")
+        return value
+
     @model_validator(mode="after")
     def verified(self) -> "WorkflowBundle":
         if (self.version == 2) != (self.content.workflow.schema_version == 4):

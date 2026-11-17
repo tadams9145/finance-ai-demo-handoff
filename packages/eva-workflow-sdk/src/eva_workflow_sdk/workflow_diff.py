@@ -99,8 +99,13 @@ def compare_workflows(before: WorkflowBundle, after: WorkflowBundle) -> Workflow
             comparison.add(
                 "node", path + "/kind", f"Step kind changed from {left.kind} to {right.kind}."
             )
-        if left.logic != right.logic:
-            comparison.add("node", path + "/logic", "Pinned custom logic changed.")
+        for key, label in (
+            ("logic", "custom logic"),
+            ("child", "child release"),
+            ("extension", "extension"),
+        ):
+            if getattr(left, key) != getattr(right, key):
+                comparison.add("node", f"{path}/{key}", f"Pinned {label} changed.")
         if left.operation != right.operation:
             comparison.add(
                 "operation",

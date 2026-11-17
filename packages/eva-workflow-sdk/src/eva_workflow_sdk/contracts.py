@@ -1,10 +1,11 @@
 """Closed, bounded workflow language shared by authoring, API and execution."""
 
+import base64
 import hashlib
 import json
 import math
 import re
-from datetime import date
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 
 from pydantic import (
@@ -17,10 +18,22 @@ from pydantic import (
     model_validator,
 )
 
-from .logic_contract import FrozenLogic, LogicDigest, LogicPin
+from .logic_contract import FrozenLogic, LogicDigest, LogicPin, ReleaseNumber
 
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")]
 Scalar = str | int | float | bool
+ReleaseId = Annotated[str, Field(pattern=r"^rel_[a-f0-9]{24}$")]
+ReleaseDigest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+ReleaseVersion = Annotated[int, Field(ge=1)]
+WireTimestamp = Annotated[
+    str,
+    Field(
+        pattern=(
+            r"^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}"
+            r"(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])$"
+        )
+    ),
+]
 _RESERVED = {"__proto__", "prototype", "constructor"}
 
 
@@ -237,9 +250,108 @@ class ReviewPolicy(Wire):
     evidence_max_age_seconds: Annotated[int, Field(ge=60, le=86400)] = 86400
 
 
+class ChildPin(Wire):
+    release_id: ReleaseId
+    release_digest: ReleaseDigest
+
+
+class ExtensionLimits(Wire):
+    max_steps: Annotated[int, Field(ge=1, le=256)]
+    max_bytes: Annotated[int, Field(ge=1, le=4096)]
+    timeout_ms: Annotated[int, Field(ge=1, le=1000)]
+
+
+ExtensionKind = Literal["wasm_i32", "synthetic_service"]
+ExtensionEffect = Literal["pure", "write"]
+
+
+class Extension(Wire):
+    id: Name
+    version: ReleaseNumber
+    label: Annotated[str, Field(min_length=1, max_length=60)]
+    kind: ExtensionKind
+    inputs: Annotated[list[FieldSpec], Field(max_length=12)]
+    outputs: Annotated[list[FieldSpec], Field(min_length=1, max_length=12)]
+    permissions: Annotated[list[str], Field(max_length=1)]
+    dependencies: Annotated[list[str], Field(max_length=0)]
+    limits: ExtensionLimits
+    effect: ExtensionEffect
+    implementation: dict[str, Any]
+
+    @model_serializer(mode="wrap")
+    def preserve_schema(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        result: dict[str, Any] = handler(self)
+        # The extension pin covers explicit as well as omitted field defaults.
+        result["inputs"] = [
+            field.model_dump(mode="json", exclude_unset=True) for field in self.inputs
+        ]
+        result["outputs"] = [
+            field.model_dump(mode="json", exclude_unset=True) for field in self.outputs
+        ]
+        return result
+
+    @model_validator(mode="after")
+    def contract(self) -> "Extension":
+        if any(
+            not safe_field(name) for name in (*fields_map(self.inputs), *fields_map(self.outputs))
+        ):
+            raise ValueError("Extension fields require safe names.")
+        if self.kind == "wasm_i32":
+            if (
+                self.effect != "pure"
+                or self.permissions
+                or len(self.outputs) != 1
+                or any(
+                    field.type != "integer"
+                    or field.nullable
+                    or not field.required
+                    or any(
+                        type(value) is not int or not -(2**31) <= value < 2**31
+                        for value in field.enum
+                    )
+                    for field in self.inputs + self.outputs
+                )
+                or self.implementation.keys() != {"module_base64", "export_name"}
+                or self.implementation["export_name"] != "run"
+            ):
+                raise ValueError("Invalid Wasm i32 extension declaration.")
+            source = self.implementation["module_base64"]
+            if type(source) is not str or len(source) > 4 * ((self.limits.max_bytes + 2) // 3):
+                raise ValueError("Wasm module exceeds the declared byte limit.")
+            try:
+                module = base64.b64decode(source, validate=True)
+            except (ValueError, TypeError):
+                raise ValueError("Use canonical base64 for the Wasm module.") from None
+            if (
+                not module
+                or len(module) > self.limits.max_bytes
+                or base64.b64encode(module).decode() != source
+            ):
+                raise ValueError("Invalid or oversized Wasm module.")
+        elif (
+            self.effect != "write"
+            or self.permissions != ["synthetic_ledger_write"]
+            or self.implementation != {"adapter": "synthetic-ledger/1"}
+            or [field.name for field in self.inputs] != ["value"]
+            or [field.name for field in self.outputs] != ["confirmation"]
+            or any(
+                field.type != "string"
+                or field.nullable
+                or not field.required
+                or field.format
+                or field.enum
+                for field in self.inputs + self.outputs
+            )
+        ):
+            raise ValueError("Invalid synthetic ledger extension declaration.")
+        return self
+
+
 class Node(Wire):
     id: Name
-    kind: Literal["operation", "condition", "publish", "review", "logic"]
+    kind: Literal[
+        "operation", "condition", "publish", "review", "logic", "subworkflow", "extension"
+    ]
     label: Annotated[str, Field(min_length=1, max_length=60)]
     operation: Name | None = None
     bindings: dict[str, Binding] = Field(default_factory=dict, max_length=12)
@@ -247,14 +359,17 @@ class Node(Wire):
     position: Position = Field(default_factory=Position)
     review: ReviewPolicy | None = None
     logic: LogicPin | None = None
+    child: ChildPin | None = None
+    extension: LogicPin | None = None
 
     @model_validator(mode="after")
-    def logic_pin(self) -> "Node":
-        if self.kind == "logic":
-            if self.logic is None:
-                raise ValueError("Logic nodes require an immutable pin.")
-        elif "logic" in self.model_fields_set:
-            raise ValueError("Only logic nodes may declare a logic pin.")
+    def immutable_pins(self) -> "Node":
+        for kind, key in (("logic", "logic"), ("subworkflow", "child"), ("extension", "extension")):
+            if self.kind == kind:
+                if getattr(self, key) is None:
+                    raise ValueError("This node requires an immutable dependency pin.")
+            elif key in self.model_fields_set:
+                raise ValueError("The dependency pin does not match the node kind.")
         return self
 
     @model_serializer(mode="wrap")
@@ -262,8 +377,9 @@ class Node(Wire):
         result: dict[str, Any] = handler(self)
         if self.review is None:
             result.pop("review", None)  # Preserve v1/v2 bundle and release digests.
-        if self.logic is None:
-            result.pop("logic", None)
+        for key in ("logic", "child", "extension"):
+            if getattr(self, key) is None:
+                result.pop(key, None)
         return result
 
 
@@ -286,22 +402,40 @@ class Workflow(Wire):
         default_factory=dict
     )
 
+    child_releases: Annotated[dict[ReleaseDigest, "ReleaseRecord"], Field(max_length=20)] = Field(
+        default_factory=dict
+    )
+    extensions: Annotated[dict[LogicDigest, Extension], Field(max_length=20)] = Field(
+        default_factory=dict
+    )
+
+    @model_validator(mode="before")
+    @classmethod
+    def bounded_wire_calls(cls, value: Any) -> Any:
+        _bound_wire_tree(value)
+        return value
+
     @model_serializer(mode="wrap")
     def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         result: dict[str, Any] = handler(self)
         if self.schema_version < 4:
             result.pop("logic_definitions", None)
+        for key in ("child_releases", "extensions"):
+            if key not in self.model_fields_set:
+                result.pop(key, None)
         return result
 
     @model_validator(mode="after")
     def version_rules(self) -> "Workflow":
         if self.schema_version < 4 and (
-            "logic_definitions" in self.model_fields_set or any(n.logic for n in self.nodes)
+            bool({"logic_definitions", "child_releases", "extensions"} & self.model_fields_set)
+            or any(n.logic or n.child or n.extension for n in self.nodes)
         ):
             raise ValueError("Logic requires workflow schema version 4.")
         if self.schema_version == 4:
             if "logic_definitions" not in self.model_fields_set:
                 raise ValueError("Workflow schema version 4 requires a definition map.")
+            self.verify_dependencies()
             pins = [node.logic for node in self.nodes if node.logic is not None]
             if {pin.digest for pin in pins} != self.logic_definitions.keys():
                 raise ValueError("Include exactly the logic definitions pinned by the workflow.")
@@ -326,6 +460,85 @@ class Workflow(Wire):
         ):
             raise ValueError("Review nodes require schema version 3.")
         return self
+
+    def verify_dependencies(self) -> None:
+        if (
+            "child_releases" in self.model_fields_set
+            and not self.child_releases
+            or "extensions" in self.model_fields_set
+            and not self.extensions
+        ):
+            raise ValueError("Omit empty child release and extension maps.")
+        used_children = [node.child for node in self.nodes if node.child]
+        if {pin.release_digest for pin in used_children} != self.child_releases.keys():
+            raise ValueError("Include exactly the pinned child releases.")
+        for pin in used_children:
+            child = self.child_releases[pin.release_digest]
+            if child.id != pin.release_id or child.digest != pin.release_digest:
+                raise ValueError("Child release pins must match embedded records.")
+            if (
+                child.workflow_id == "finance-acr-business-v1"
+                or child.material.operations.keys()
+                & {"finance.acr.business.assess.v1", "finance.acr.business.opa-in-flight.v1"}
+            ):
+                raise ValueError("A protected Finance release cannot be embedded.")
+        used_extensions = [node.extension for node in self.nodes if node.extension]
+        if {pin.digest for pin in used_extensions} != self.extensions.keys():
+            raise ValueError("Include exactly the pinned extensions.")
+        for extension_pin in used_extensions:
+            extension = self.extensions[extension_pin.digest]
+            if (extension_pin.id, extension_pin.version) != (
+                extension.id,
+                extension.version,
+            ) or digest(extension) != extension_pin.digest:
+                raise ValueError("Extension pins must match exact embedded content.")
+        if self.child_releases or self.extensions:
+            self.transitive_workflows()
+
+    def transitive_workflows(
+        self, *, team: str | None = None, release_id: str | None = None
+    ) -> list["Workflow"]:
+        workflows: list[Workflow] = []
+        child_ids: dict[str, str] = {}
+        logic_ids: dict[tuple[str, int], str] = {}
+        logic_versions: dict[str, tuple[str, int]] = {}
+        extension_ids: dict[tuple[str, int], str] = {}
+        workspace = team
+        total = 0
+
+        def walk(spec: Workflow, ancestors: frozenset[str], depth: int) -> None:
+            nonlocal workspace, total
+            total += len(spec.nodes)
+            if depth > 3 or total > 60:
+                raise ValueError("Child workflows exceed their depth or expanded node limit.")
+            workflows.append(spec)
+            for pin in spec.logic_definitions.values():
+                identity = (pin.id, pin.version)
+                if (
+                    logic_ids.setdefault(identity, pin.digest) != pin.digest
+                    or logic_versions.setdefault(pin.digest, identity) != identity
+                ):
+                    raise ValueError("Conflicting frozen logic identities across the workflow.")
+            for key, extension in spec.extensions.items():
+                if extension_ids.setdefault((extension.id, extension.version), key) != key:
+                    raise ValueError("Conflicting extension identities across the workflow.")
+            for node in spec.nodes:
+                if node.child is None:
+                    continue
+                child = spec.child_releases[node.child.release_digest]
+                if (
+                    child.id in ancestors
+                    or child_ids.setdefault(child.id, child.digest) != child.digest
+                ):
+                    raise ValueError("Repeated ancestry or conflicting child release identity.")
+                if workspace is None:
+                    workspace = child.material.team
+                if child.material.team != workspace:
+                    raise ValueError("Child releases must use the same workspace.")
+                walk(child.material.spec, ancestors | {child.id}, depth + 1)
+
+        walk(self, frozenset({release_id}) if release_id else frozenset(), 0)
+        return workflows
 
 
 class RunRequest(Wire):
@@ -510,3 +723,72 @@ def loads_document(
         return result
     except (ValueError, TypeError, RecursionError, UnicodeError):
         raise ValueError("Invalid workflow JSON. Check its size, fields and value types.") from None
+
+
+def _bound_wire_tree(value: Any, depth: int = 0) -> None:
+    if type(value) is not dict:
+        return
+    children = value.get("child_releases", {})
+    if type(children) is not dict:
+        return
+    if children and (depth >= 3 or len(children) > 20):
+        raise ValueError("Child workflow nesting exceeds its limit.")
+    for child in children.values():
+        if type(child) is dict and type(child.get("material")) is dict:
+            _bound_wire_tree(child["material"].get("spec"), depth + 1)
+
+
+class ReleaseMaterial(Wire):
+    spec: Workflow
+    operations: Annotated[dict[Name, Operation], Field(max_length=20)]
+    team: Annotated[str, Field(min_length=1, max_length=128)]
+
+    @model_validator(mode="after")
+    def pinned_workflow(self) -> "ReleaseMaterial":
+        from .validation import validate
+
+        self.spec.transitive_workflows(team=self.team)
+        used = {node.operation for node in self.spec.nodes if node.operation}
+        if used != set(self.operations) or any(
+            key != operation.id for key, operation in self.operations.items()
+        ):
+            raise ValueError("Include exactly the operations pinned by the workflow.")
+        if validate(self.spec, self.operations):
+            raise ValueError("The published workflow is invalid for its pinned operations.")
+        return self
+
+
+class ReleaseRecord(Wire):
+    id: ReleaseId
+    workflow_id: Name
+    version: ReleaseVersion
+    digest: ReleaseDigest
+    material: ReleaseMaterial
+    created_at: WireTimestamp
+
+    @field_validator("created_at")
+    @classmethod
+    def valid_timestamp(cls, value: str) -> str:
+        datetime.fromisoformat(value)
+        return value
+
+    @model_validator(mode="before")
+    @classmethod
+    def verify_wire_material(cls, value: Any) -> Any:
+        if isinstance(value, dict) and isinstance(value.get("material"), dict):
+            _bound_wire_tree(value["material"].get("spec"))
+            if digest(value["material"]) != value.get("digest"):
+                raise ValueError("The release digest does not match the wire material.")
+        return value
+
+    @model_validator(mode="after")
+    def verified_release(self) -> "ReleaseRecord":
+        self.material.spec.transitive_workflows(team=self.material.team, release_id=self.id)
+        if self.material.spec.id != self.workflow_id:
+            raise ValueError("The release workflow ID does not match its pinned workflow.")
+        if digest(self.material) != self.digest:
+            raise ValueError("The release digest does not match the validated material.")
+        return self
+
+
+Workflow.model_rebuild()

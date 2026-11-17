@@ -4,7 +4,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field, SerializerFunctionWrapHandler, model_serializer, model_validator
 
-from .contracts import Wire, digest, encoded
+from .contracts import ExtensionKind, Name, ReleaseId, Wire, digest, encoded
 from .logic_contract import EvaluatorVersion, LogicPin
 from .reviews import ReviewSummary
 
@@ -62,6 +62,19 @@ class Execution(Wire):
     step_attempts: dict[str, Annotated[int, Field(ge=1, le=3)]]
 
 
+RunStatus = Literal[
+    "queued", "running", "recovering", "awaiting_review", "completed", "blocked", "rejected"
+]
+
+
+class ChildRun(Wire):
+    node_id: Name
+    run_id: RunId
+    release_id: ReleaseId
+    release_digest: Digest
+    status: RunStatus
+
+
 class RunView(Wire):
     id: RunId
     workflow_name: str
@@ -69,9 +82,7 @@ class RunView(Wire):
     version: Annotated[int, Field(ge=1)]
     release_digest: Digest
     inputs: dict[str, Any]
-    status: Literal[
-        "queued", "running", "recovering", "awaiting_review", "completed", "blocked", "rejected"
-    ]
+    status: RunStatus
     steps: list[RunStep]
     receipts: dict[str, ReceiptId]
     result: Result | None
@@ -183,6 +194,37 @@ class LogicEvidence(Wire):
         return result
 
 
+class ChildEvidence(Wire):
+    run_id: RunId
+    release_id: ReleaseId
+    release_digest: Digest
+    receipt_id: ReceiptId
+    result_digest: Digest
+
+
+IntentKey = Annotated[str, Field(pattern=r"^[A-Za-z0-9_-]{8,80}$")]
+
+
+class ExtensionEvidence(Wire):
+    pin: LogicPin
+    kind: ExtensionKind
+    intent_key: IntentKey | None = None
+    reconciled: bool | None = None
+
+    @model_validator(mode="after")
+    def effect_detail(self) -> "ExtensionEvidence":
+        if self.kind == "synthetic_service":
+            if self.intent_key is None:
+                raise ValueError("Service evidence requires its durable intent key.")
+        elif {"intent_key", "reconciled"} & self.model_fields_set:
+            raise ValueError("Pure extension evidence has no service intent fields.")
+        return self
+
+    @model_serializer(mode="wrap")
+    def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        return {key: value for key, value in handler(self).items() if value is not None}
+
+
 class Evidence(Wire):
     id: ReceiptId
     run_id: RunId
@@ -198,16 +240,28 @@ class Evidence(Wire):
     captured_at: str
     integrity: Literal["verified"]
     logic: LogicEvidence | None = None
+    child: ChildEvidence | None = None
+    extension: ExtensionEvidence | None = None
 
     @model_serializer(mode="wrap")
     def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         result: dict[str, Any] = handler(self)
         if self.logic is None:
             result.pop("logic", None)
+        if self.child is None:
+            result.pop("child", None)
+        if self.extension is None:
+            result.pop("extension", None)
         return result
 
     @model_validator(mode="after")
     def payload_digest(self) -> "Evidence":
         if digest(self.payload) != self.content_digest:
             raise ValueError("Evidence content does not match its digest.")
+        if self.extension and self.operation_id != "extension":
+            raise ValueError("Extension evidence does not match the step kind.")
+        if self.child and (
+            self.operation_id != "subworkflow" or self.child.result_digest != self.content_digest
+        ):
+            raise ValueError("Child evidence does not match its published output.")
         return self
