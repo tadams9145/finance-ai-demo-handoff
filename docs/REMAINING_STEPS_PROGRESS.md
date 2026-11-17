@@ -6,7 +6,7 @@
 | --- | --- |
 | Browser qualification | Tool discovery repeated; no permitted browser-control connection. Actual viewport/keyboard/axe gates remain open. Protocol: BUILDER_QUALIFICATION_REHEARSAL.md. |
 | Unfamiliar-author usability | Protocol prepared; participant unavailable, unmeasured. |
-| Shared baseline | Local develop fast-forwarded from 1a256c1 to reviewed d9e1814 in a separate develop-integration worktree. Other checkouts preserved. No remote configured; approved destination is required for push. |
+| Shared baseline | Local develop fast-forwarded from 1a256c1 to reviewed d9e1814 in a separate develop-integration worktree. Other checkouts preserved. User explicitly selected **Keep local for now** when asked about the remote; pushing is deferred by preference. |
 | Offline ACR custom logic | In progress under the existing fictional policy. Preserve the authoritative protected Finance path; compare separately executed generic logic with its evidence. Actual policy replacement requires owner decisions. |
 | Production architecture | Local design evaluation complete in PRODUCTION_ARCHITECTURE_EVALUATION.md. Identity, storage, hosting and connector decisions remain proposals subject to organizational requirements. No resources created. |
 
