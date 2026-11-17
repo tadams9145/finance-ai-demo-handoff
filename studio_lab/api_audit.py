@@ -2,9 +2,11 @@
 
 from typing import Any
 
+from eva_workflow_sdk.bundles import WorkflowBundle
 from fastapi import FastAPI
 
 from .api_models import runtime_capabilities
+from .contracts import Workflow, digest
 from .fixtures import operations, template
 
 _METHODS = {"get", "post", "put", "delete", "patch"}
@@ -14,7 +16,7 @@ _ERRORS = {
     404: "The requested record is unavailable in the current workspace.",
     409: "The requested state or retained evidence conflicts with the operation.",
     410: "The cursor position is before the earliest retained event boundary.",
-    413: "The request exceeds the 64 KiB limit.",
+    413: "The request or canonical JSON exceeds the endpoint limit.",
     422: "The request could not be accepted under its declared contract.",
     500: "The local service could not complete the request.",
 }
@@ -31,6 +33,19 @@ _STRICT_JSON_SCHEMA = {
     "additionalProperties": False,
 }
 _DYNAMIC = {
+    "/api/logic/definitions": "Returns the current author's drafts and published shared rule pointers.",
+    "/api/logic/definitions/{logic_id}": "The definition is bounded JSON and may embed synthetic independent test cases.",
+    "/api/logic/definitions/{logic_id}/test": "Runs retained or independently supplied cases against the exact revision and digest.",
+    "/api/logic/definitions/{logic_id}/publish": "Publishes an immutable version after server evaluation, coverage and analysis.",
+    "/api/logic/definitions/{logic_id}/versions": "Lists immutable versions accessible under current grants.",
+    "/api/logic/definitions/{logic_id}/versions/{version}": "Returns the verified frozen definition on authorized reads.",
+    "/api/logic/definitions/{logic_id}/usage": "Lists authorized workflow pointers for this rule identity.",
+    "/api/logic/workflows/{workflow_id}": "Only schema version 4 uses this 16 MiB raw save envelope.",
+    "/api/logic/validate": "Validates schema version 4 bindings using exact pinned definitions and the approved operation catalog.",
+    "/api/logic/import": "Bundle version 2 creates a new draft within the 16 MiB raw envelope.",
+    "/api/logic/workflows/{workflow_id}/qualify": "Qualifies staged imported definitions for the exact workflow revision.",
+    "/api/logic/import/preview": "Validates a bundle version 2 without writing records.",
+    "/api/logic/parse": "Parses supported expression text into a bounded AST for editing.",
     "/api/catalog": "Each operation includes its own request and response JSON Schema. The advertised synthetic operation endpoints are metadata and are not HTTP routes.",
     "/api/operations": "Example and fixture values follow the operation's input and output field declarations.",
     "/api/connectors": "Nested operation fixtures follow their individual field declarations.",
@@ -40,7 +55,7 @@ _DYNAMIC = {
     "/api/workflows/{workflow_id}": "Workflow example values follow the draft's input declarations.",
     "/api/workflows/{workflow_id}/bundle": "Examples, fixtures, and scenarios follow the bundled declarations; the bundle digest covers canonical content.",
     "/api/workflows/{workflow_id}/publish": "Pinned operation fixtures and workflow examples follow the embedded declarations; the release digest covers canonical material.",
-    "/api/releases/{release_id}/contract": "Pinned operation fixtures and workflow examples follow the embedded declarations; the release digest covers canonical material. The compact canonical envelope is limited to 5 MiB.",
+    "/api/releases/{release_id}/contract": "Pinned operation fixtures and workflow examples follow the embedded declarations; the release digest covers canonical material. The compact canonical envelope is limited to 5 MiB for version 1 and 8 MiB for version 2.",
     "/api/releases/{release_id}/integration": "File names and text depend on the release and chosen language. The manifest matches consumer-lock.json.",
     "/api/validate": "Workflow validation resolves node and operation references against the current workspace catalog.",
     "/api/runs": "Submission inputs and result fields follow the selected release. Run history contains summaries only.",
@@ -79,7 +94,74 @@ def _request_examples() -> dict[str, Any]:
         "inputs": workflow["example_input"],
         "idempotency_key": "example-request-key",
     }
+    definition = {
+        "id": "present",
+        "label": "Flag present count",
+        "description": "",
+        "language": "eva.logic/1",
+        "evaluator": "eva.eval/1",
+        "profile": "bounded/1",
+        "inputs": [{"name": "count", "type": "integer"}],
+        "output_fields": [{"name": "present", "type": "boolean"}],
+        "constraints": {},
+        "derived": [],
+        "table": None,
+        "outputs": {"present": {"id": "yes", "op": "literal", "type": "boolean", "value": True}},
+        "cases": [
+            {
+                "id": "count-case",
+                "inputs": {"count": 2},
+                "expect": {"kind": "output", "outputs": {"present": True}},
+            }
+        ],
+    }
+    pin = {"id": "present", "version": 1, "digest": digest(definition)}
+    logic_workflow = Workflow.model_validate(
+        {
+            "id": "count-check",
+            "name": "Count check",
+            "schema_version": 4,
+            "inputs": definition["inputs"],
+            "example_input": {"count": 2},
+            "nodes": [
+                {
+                    "id": "check",
+                    "kind": "logic",
+                    "label": "Check count",
+                    "logic": pin,
+                    "bindings": {"count": {"source": "input", "field": "count"}},
+                },
+                {
+                    "id": "output",
+                    "kind": "publish",
+                    "label": "Publish flag",
+                    "bindings": {"present": {"source": "check", "field": "present"}},
+                },
+            ],
+            "edges": [{"source": "check", "target": "output"}],
+            "logic_definitions": {pin["digest"]: {**pin, "definition": definition}},
+        }
+    )
+    import_example = {"document": WorkflowBundle.build(logic_workflow, []).model_dump(mode="json")}
     return {
+        "/api/logic/parse": {"source": "1 + 2", "id_prefix": "sum"},
+        "/api/logic/definitions/{logic_id}": {
+            "revision": 0,
+            "visibility": "private",
+            "workflow_id": "count-check",
+            "definition": definition,
+            "case_reasons": {},
+        },
+        "/api/logic/definitions/{logic_id}/test": {"revision": 1, "digest": pin["digest"]},
+        "/api/logic/definitions/{logic_id}/publish": {"revision": 1, "digest": pin["digest"]},
+        "/api/logic/workflows/{workflow_id}": {
+            "revision": 0,
+            "spec": logic_workflow.model_dump(mode="json"),
+        },
+        "/api/logic/validate": logic_workflow.model_dump(mode="json"),
+        "/api/logic/workflows/{workflow_id}/qualify": {"revision": 1},
+        "/api/logic/import": import_example,
+        "/api/logic/import/preview": import_example,
         "/api/session/identity": {"access_code": "replace-with-local-fixture-code"},
         "/api/reviews/{review_id}/decisions": {
             "packet_digest": "a" * 64,
@@ -176,7 +258,11 @@ def _audit_operation(
         if status == 422 and request is not None:
             schema = {"oneOf": [_ERROR_SCHEMA, _STRICT_JSON_SCHEMA]}
         responses[str(status)] = {
-            "description": _ERRORS[status],
+            "description": (
+                "The request exceeds the 64 KiB limit."
+                if status == 413 and not path.startswith("/api/logic/")
+                else _ERRORS[status]
+            ),
             "content": {"application/json": {"schema": schema}},
         }
     if run_events or finance_events:
@@ -199,7 +285,7 @@ def _audit_operation(
         )
     if request is not None:
         notes.append(
-            "Legacy strict JSON failures use a detail field; other validation errors use code and message."
+            "Strict JSON failures use a detail field; other validation errors use code and message."
         )
     dynamic_response = path in _DYNAMIC and path not in {"/api/validate", "/api/connectors"}
     if method == "get" and path == "/api/runs":

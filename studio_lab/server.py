@@ -198,7 +198,7 @@ def run_server(
             }
         if bundle is not None:
             try:
-                service.import_workflow("lab", bundle.dumps())
+                service.import_workflow("lab", bundle.dumps(), logic=bundle.version == 2)
             except Denied:
                 raise DevServerError(
                     "bundle_import_failed",
