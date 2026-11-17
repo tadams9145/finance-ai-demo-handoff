@@ -15,9 +15,10 @@ its ignored `build/` directory. A new worktree does not receive these artifacts 
 installed dependencies. Original Finance artifacts and demo databases remain at
 their prior paths. All owned demo/test listeners were closed at this checkpoint.
 
-No remote is configured. Local integration is complete for the reviewed custom-logic
-baseline, but it is not a remote backup. An approved repository URL is still needed
-before pushing. The original setup record below is historical; its old preview and
+No remote is configured. The user selected **Keep local for now**, so no push is
+pending in this assignment. Local integration includes the reviewed custom-logic
+baseline and isolated ACR comparison, but it is not a remote backup. A future push
+requires an approved destination. The original setup record below is historical; its old preview and
 pre-implementation branch descriptions are not current service or delivery claims.
 
 ## Original setup record
