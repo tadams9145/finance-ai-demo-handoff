@@ -1,4 +1,4 @@
-# EVA workflow developer runtime 0.9.0
+# EVA workflow developer runtime 0.10.0
 
 Optional synthetic runtime for `eva-workflow test` and `eva-workflow dev`.
 The wheel includes Studio and its locally built UI. The lightweight
