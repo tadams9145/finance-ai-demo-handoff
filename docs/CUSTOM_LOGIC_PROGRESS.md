@@ -88,3 +88,31 @@ The qualification levels below distinguish executable source, actual HTTP, insta
 | R7 | Replacement of a saved draft, including with a legacy graph, requires source access to the existing graph's private transitive child dependencies. Second-author regression passed. |
 | R8 | Immutable-version picker evaluates earlier retained cases, including deleted cases, on both original frozen programs. The compare route accepts original definition bytes and a separately bounded historical case batch, with both digests checked before display. |
 | Additional review | Fixed draft text loss when switching formula modes, cleared cached private evidence on authorization loss, preserved known overlaps despite an unrelated unsupported predicate, fixed the real listener's pre-ASGI request limit, and supported safe retry of an unchanged private-to-shared publication intent. |
+
+## Final qualification and preview
+
+The final packageable source is **83d44c316314dfa2ee7fbaffa3ed0dc75d998322**. The build and rehearsal stayed offline on the new branch. The machine-readable record is [final-qualification.json](../provenance/custom-logic/final-qualification.json); [consumer-final-installed.json](../provenance/custom-logic/consumer-final-installed.json) records the actual installed runs. Later commits to this index/evidence do not change those package bytes.
+
+| Final verification | Result |
+| --- | --- |
+| Python source regressions | 1,118 passed across original tests, Studio and Finance Desk backend. 22 existing LangSmith deprecation warnings. Separate full Studio suite 504 passed. |
+| Node and Studio | 80 passed: 65 SDK and 15 Studio SSR/helper/source checks. Strict TS compile, final UI production build, 5 offline OpenAPI files with zero drift. |
+| Static checks | Ruff check and format clean on all 58 changed Python files, strict mypy passed on 32 SDK modules, 12 custom runtime helpers, and 49 original project/qualification modules. Git diff whitespace check passed. |
+| Restricted Wasm | Six actual Node helper checks passed, including signed wrapping, unseen inputs, traps and deadline kill/reap. Separate malformed-module/resource/permissions/ledger cases in unit suite. |
+| Collection child | Purchase intake and purchase recheck called the same immutable procurement release and received independent review packets on unseen currency-grouped inputs. Original caller and child identities survived read/replay. Document completeness used structured IDs. |
+| Installed consumers | 16 exact Python/TypeScript generated projects across eight workflows, including original intent recovery and explicit service reconciliation. 16 ZIPs and project folders retained at build/custom-logic-final-r3/verified-consumer-projects. Both generated comparison projects classified the pin change as review_required. |
+| Independent final review | GPT-6.2 Astra High reran 113 tests using isolated final wheels, checked all five archives, 186 source/build inputs, 87 UI entries, 32 SDK and 34 runtime modules, and all 40 npm files. It regenerated 216 downloaded files byte-for-byte, verified all 16 ZIPs and inspected the separate consumer's real-HTTP receipts. R1–R8 closed, no outstanding confirmed defect in the reviewed scope. |
+| Legacy Finance | Accepted original contract and a canonical dump through the isolated final 0.10 Python wheel both produced SHA-256 131c41512a15e8751925b4f749efef672c6dac226a1bb0dc9bf0aa3865f24c20. |
+| Browser and human | No permitted Browserapp/CUA connection after final discovery. Desktop 1440×900, laptop 1280×800, narrow 390×844, rendered focus/keyboard/axe and unfamiliar-human CL-T25 remain open. No screenshot or human completion time is asserted. |
+
+Use the current checkout's prepared environment and final UI for a fresh preview. The seed command creates a new SQLite workspace with nine synthetic releases and serves only on loopback. It refuses an existing database. Keep the terminal open and stop it with Ctrl-C. The preview recipe was exercised with a disposable database and its listener closed. Detailed instructions cover an independent second fixture identity and reopening the original database.
+
+```sh
+cd /Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-worktrees/custom-logic-complete
+preview_dir=$(mktemp -d /tmp/eva-logic-preview.XXXXXX)
+PYTHONPATH="$PWD" .venv/bin/python examples/custom_logic/preview.py \
+  --ui-directory "$PWD/build/custom-logic-final-r3/ui" --port 18877 \
+  --database "$preview_dir/studio.sqlite" --upgrade-intake
+```
+
+Open http://127.0.0.1:18877. Omit --upgrade-intake to author the first upgrade yourself. The standalone archives and build fingerprints are in build/custom-logic-final-r3/packages. The branch is local and ready for integration review; rendered and participant qualification are outstanding. No task-owned listener remains on 18876, 18877 or 18917. The earlier demonstration database was preserved. No push, merge or deployment was performed.
