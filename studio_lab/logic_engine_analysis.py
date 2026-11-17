@@ -1,17 +1,44 @@
 """Explainable finite partition proof for the supported unique-table subset."""
 
+import operator
+from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import Decimal
+from enum import Enum
 from itertools import product
 from math import prod
+from typing import TYPE_CHECKING
 
+from eva_workflow_sdk.contracts import ValueSchema
+
+from .logic_engine_json import TableAnalysis, WireObject, WireScalar
 from .logic_engine_numeric import MAX_INTEGER, Failure
+
+if TYPE_CHECKING:
+    from .logic_engine import Program
 
 ANALYZER = "unique/1"
 MAX_WITNESSES = 20_000
 MAX_PROOF_CHECKS = 200_000
-ABSENT = object()
-PRESENT = object()
+
+
+class Presence(Enum):
+    ABSENT = "absent"
+    PRESENT = "present"
+
+
+ABSENT = Presence.ABSENT
+PRESENT = Presence.PRESENT
+type ProofValue = WireScalar | Decimal | Presence
+type Witness = dict[str, ProofValue]
+type Predicate = Callable[[Witness], bool]
+
+ORDERED_COMPARISONS = {
+    "lt": operator.lt,
+    "le": operator.le,
+    "gt": operator.gt,
+    "ge": operator.ge,
+}
 
 
 class Unproved(Exception):
@@ -22,26 +49,27 @@ class Unproved(Exception):
 class Term:
     kind: str
     name: str | None
-    value: object = None
+    value: ProofValue = None
     sign: int = 1
 
-    def evaluate(self, env: dict):
+    def evaluate(self, env: Witness) -> ProofValue:
         if self.name is None:
             return self.value
         value = env[self.name]
         if self.kind == "integer" and value is not None and value is not ABSENT:
+            assert isinstance(value, int) and isinstance(self.value, int)
             return self.sign * value + self.value
         return value
 
 
 class Proof:
-    def __init__(self, program) -> None:
+    def __init__(self, program: "Program") -> None:
         self.definition = program.definition
         self.inputs = {field.name: field for field in program.inputs}
         self.terms = {
             name: Term(field.format or field.type, name, 0) for name, field in self.inputs.items()
         }
-        self.constants: dict[str, set] = {}
+        self.constants: dict[str, set[int | str]] = {}
         self.total = True
         for entry in self.definition["derived"]:
             try:
@@ -51,15 +79,15 @@ class Proof:
 
     def interval(self, name: str) -> tuple[int, int]:
         field = self.inputs[name]
-        minimum = self.definition["constraints"].get(name, {}).get("minimum", -MAX_INTEGER)
+        minimum: int = self.definition["constraints"].get(name, {}).get("minimum", -MAX_INTEGER)
         if field.enum:
-            values = [value for value in field.enum if value >= minimum]
+            values = [value for value in field.enum if isinstance(value, int) and value >= minimum]
             if not values:
                 raise Unproved
             return min(values), max(values)
         return minimum, MAX_INTEGER
 
-    def term(self, expr: dict, *, derived: bool = False) -> Term:
+    def term(self, expr: WireObject, *, derived: bool = False) -> Term:
         op = expr["op"]
         if op == "ref":
             term = self.terms.get(expr["name"])
@@ -78,6 +106,7 @@ class Proof:
         if left.name is not None and right.name is not None:
             raise Unproved
         sign = 1 if op == "add" else -1
+        assert isinstance(left.value, int) and isinstance(right.value, int)
         offset = left.value + sign * right.value
         name = left.name if left.name is not None else right.name
         if name is None:
@@ -92,7 +121,7 @@ class Proof:
             raise Unproved
         return Term("integer", name, offset, relative_sign)
 
-    def observe(self, term: Term, value=ABSENT, *, ordered=False) -> None:
+    def observe(self, term: Term, value: ProofValue = ABSENT, *, ordered: bool = False) -> None:
         name = term.name
         if name is None:
             return
@@ -103,13 +132,15 @@ class Proof:
         if field.enum or field.type == "boolean":
             return
         if term.kind == "integer":
+            assert isinstance(value, int) and isinstance(term.value, int)
             values.add(term.sign * (value - term.value))
         elif term.kind == "string" and not ordered:
+            assert isinstance(value, str)
             values.add(value)
         else:
             raise Unproved
 
-    def comparison(self, op: str, left: Term, right: Term):
+    def comparison(self, op: str, left: Term, right: Term) -> Predicate:
         ordered = op in {"lt", "le", "gt", "ge"}
         if left.name is not None and right.name is not None:
             if all(
@@ -126,16 +157,16 @@ class Proof:
             self.observe(right, left.value, ordered=ordered)
         return lambda env: _compare(op, left.evaluate(env), right.evaluate(env))
 
-    def predicate(self, expr: dict):
+    def predicate(self, expr: WireObject) -> Predicate:
         op, args = expr["op"], expr.get("args", [])
         if op == "literal" and expr["type"] == "boolean":
-            return lambda env: expr["value"]
+            return lambda env: bool(expr["value"])
         if op == "ref":
             term = self.term(expr)
             if term.kind != "boolean":
                 raise Unproved
             self.observe(term)
-            return term.evaluate
+            return lambda env: bool(term.evaluate(env))
         if op in {"missing", "is_null"}:
             term = self.term(args[0])
             self.observe(term)
@@ -159,31 +190,32 @@ class Proof:
             raise Unproved
         return self.comparison(op, *(self.term(arg) for arg in args))
 
-    def domain(self, name: str) -> list:
+    def domain(self, name: str) -> list[ProofValue]:
         field = self.inputs[name]
         kind = field.format or field.type
-        values = []
+        values: list[ProofValue] = []
         if not field.required:
             values.append(ABSENT)
         if field.nullable:
             values.append(None)
         if field.enum:
-            minimum = self.definition["constraints"].get(name, {}).get("minimum")
+            minimum: int | None = self.definition["constraints"].get(name, {}).get("minimum")
             return values + [
                 Decimal(value) if kind == "decimal" else value
                 for value in field.enum
-                if minimum is None or value >= minimum
+                if minimum is None or (isinstance(value, int) and value >= minimum)
             ]
         if kind == "integer":
             lower, upper = self.interval(name)
             cuts = {lower}
             for point in self.constants[name]:
+                assert isinstance(point, int)
                 cuts.update(value for value in (point, point + 1) if lower <= value <= upper)
             return values + sorted(cuts)
         if kind == "boolean":
             return values + [False, True]
         if kind == "string":
-            observed = sorted(self.constants[name])
+            observed = sorted(value for value in self.constants[name] if isinstance(value, str))
             other = ""
             while other in self.constants[name]:
                 other += "a"
@@ -191,15 +223,16 @@ class Proof:
         # Other types can participate only in presence predicates unless finite.
         return values + [PRESENT]
 
-    def valid_witness(self, env: dict, program) -> bool:
-        raw = {}
+    def valid_witness(self, env: Witness, program: "Program") -> bool:
+        raw: WireObject = {}
         for name, field in self.inputs.items():
             value = env.get(name, PRESENT if field.required else ABSENT)
             if value is ABSENT:
                 continue
             if value is PRESENT:
-                minimum = self.definition["constraints"].get(name, {}).get("minimum")
-                value = _example_value(field, minimum, nonnull=name in env)
+                minimum: int | None = self.definition["constraints"].get(name, {}).get("minimum")
+                raw[name] = _example_value(field, minimum, nonnull=name in env)
+                continue
             elif isinstance(value, Decimal):
                 value = format(value, "f")
             raw[name] = value
@@ -210,11 +243,15 @@ class Proof:
         return True
 
 
-def _example_value(field, minimum=None, *, nonnull=False):
+def _example_value(
+    field: ValueSchema, minimum: int | None = None, *, nonnull: bool = False
+) -> WireScalar | WireObject | list[WireScalar]:
     if field.nullable and not nonnull:
         return None
     if field.enum:
-        candidates = [v for v in field.enum if minimum is None or v >= minimum]
+        candidates = [
+            v for v in field.enum if minimum is None or (isinstance(v, int) and v >= minimum)
+        ]
         return min(candidates, key=lambda item: len(str(item)), default=None)
     if field.type == "object":
         return {child.name: _example_value(child) for child in field.properties if child.required}
@@ -226,25 +263,23 @@ def _example_value(field, minimum=None, *, nonnull=False):
         return 0
     if field.type == "boolean":
         return False
-    return {"date": "2000-01-01", "decimal": "0.0"}.get(field.format, "")
+    return {"date": "2000-01-01", "decimal": "0.0"}.get(field.format or "", "")
 
 
-def _compare(op: str, left, right) -> bool:
+def _compare(op: str, left: ProofValue, right: ProofValue) -> bool:
     if op == "eq":
         return left == right
     if op == "ne":
         return left != right
-    if op == "lt":
-        return left < right
-    if op == "le":
-        return left <= right
-    if op == "gt":
-        return left > right
-    return left >= right
+    compare = ORDERED_COMPARISONS[op]
+    if isinstance(left, str) and isinstance(right, str):
+        return bool(compare(left, right))
+    assert isinstance(left, (int, float, Decimal)) and isinstance(right, (int, float, Decimal))
+    return bool(compare(left, right))
 
 
-def analyze(program) -> dict:
-    result = {
+def analyze(program: "Program") -> TableAnalysis:
+    result: TableAnalysis = {
         "status": "proven",
         "analyzer": ANALYZER,
         "issues": [],
@@ -253,7 +288,7 @@ def analyze(program) -> dict:
     if program.definition["table"] is None:
         return result
     proof = Proof(program)
-    predicates = {}
+    predicates: dict[str, Predicate] = {}
     for row in program.rows:
         try:
             predicates[row["id"]] = proof.predicate(row["when"])
@@ -271,9 +306,9 @@ def analyze(program) -> dict:
         result["status"] = "inconclusive"
         return result
     all_supported = proof.total and len(predicates) == len(program.rows)
-    reached = set()
-    witnessed = set()
-    overlapping = set()
+    reached: set[str] = set()
+    witnessed: set[str] = set()
+    overlapping: set[str] = set()
     otherwise_abstract = False
     otherwise_witness = False
     for values in product(*domains):

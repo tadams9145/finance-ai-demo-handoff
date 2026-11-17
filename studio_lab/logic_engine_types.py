@@ -4,6 +4,7 @@ from dataclasses import dataclass, replace
 
 from eva_workflow_sdk.contracts import FieldSpec, ValueSchema
 
+from .logic_engine_json import WireObject
 from .logic_engine_numeric import Failure
 
 NUMERIC = {"integer", "decimal"}
@@ -45,6 +46,7 @@ def assignable(source: Type, target: Type) -> bool:
     ):
         return False
     if source.kind == "array":
+        assert source.item is not None and target.item is not None
         return assignable(source.item, target.item)
     if source.kind == "object":
         target_fields = dict(target.fields)
@@ -68,7 +70,7 @@ def join(left: Type, right: Type, clause_id: str) -> Type:
     raise Failure("type_mismatch", clause_id)
 
 
-def guard(expr: dict, truth: bool) -> Facts:
+def guard(expr: WireObject, truth: bool) -> Facts:
     op = expr["op"]
     args = expr.get("args", [])
     if op == "not":
@@ -87,7 +89,7 @@ def guard(expr: dict, truth: bool) -> Facts:
 
 
 class Types:
-    def __init__(self, inputs: list[FieldSpec], references: dict) -> None:
+    def __init__(self, inputs: list[FieldSpec], references: dict[str, WireObject]) -> None:
         self.env = {field.name: schema_type(field) for field in inputs}
         self.types: dict[str, Type] = {}
         self.references = {
@@ -108,12 +110,12 @@ class Types:
             for name, table in references.items()
         }
 
-    def infer(self, expr: dict, facts: Facts = frozenset()) -> Type:
+    def infer(self, expr: WireObject, facts: Facts = frozenset()) -> Type:
         inferred = self._infer(expr, facts)
         self.types[expr["id"]] = inferred
         return inferred
 
-    def _infer(self, expr: dict, facts: Facts) -> Type:
+    def _infer(self, expr: WireObject, facts: Facts) -> Type:
         op, cid = expr["op"], expr["id"]
         args = expr.get("args", [])
 
@@ -160,6 +162,7 @@ class Types:
             name = expr["field"]
             require(source.present() and source.kind == "array")
             require(name not in self.env)
+            assert source.item is not None
             self.env[name] = source.item
             try:
                 body = self.infer(args[1], facts)
@@ -200,19 +203,22 @@ class Types:
         if op in {"field", "set_field"}:
             require(first.kind == "object")
             field = dict(first.fields).get(expr["field"])
-            require(field is not None and not field.optional)
+            if field is None or field.optional:
+                raise Failure("type_mismatch", cid)
             if op == "set_field":
                 require(assignable(types[1], field))
                 return first
             return field
         if op == "lookup":
             table = self.references.get(expr["table"])
-            require(table is not None)
+            if table is None:
+                raise Failure("type_mismatch", cid)
             key, row = table
             require(first == dict(row.fields)[key])
             return row
         require(first.kind == "array")
         item = first.item
+        assert item is not None
         if op == "sum":
             require(item.present() and item.kind in NUMERIC)
             return item
@@ -232,6 +238,7 @@ class Types:
         if op == "missing_ids":
             attachments = types[1].item
             require(item == Type("string") and types[1].kind == "array")
+            assert attachments is not None
             require(attachments.kind == "object" and attachments.present())
             require(dict(attachments.fields).get(expr["field"]) == Type("string"))
             return first

@@ -13,6 +13,7 @@ from eva_workflow_sdk.logic_contract import (
     validate_definition_shape,
 )
 
+from .logic_engine_json import TableAnalysis, WireObject
 from .logic_engine_numeric import (
     Exact,
     Failure,
@@ -22,7 +23,7 @@ from .logic_engine_numeric import (
     rounded,
 )
 from .logic_engine_parser import parse_expression as parse_expression
-from .logic_engine_types import Type, Types, assignable, guard, schema_type
+from .logic_engine_types import Facts, Type, Types, assignable, guard, schema_type
 
 EVALUATOR = "eva.eval/1"
 ANALYZER = "unique/1"
@@ -46,7 +47,7 @@ MESSAGES = {
 }
 
 
-def issue(failure: Failure) -> dict:
+def issue(failure: Failure) -> dict[str, str]:
     return {
         **failure.details,
         "message": MESSAGES.get(
@@ -61,6 +62,7 @@ def typed_value(value: Any, kind: Type) -> Any:
     if kind.kind == "decimal":
         return Exact(Decimal(value), value)
     if kind.kind == "array":
+        assert kind.item is not None
         return [typed_value(item, kind.item) for item in value]
     if kind.kind == "object":
         return {
@@ -109,7 +111,7 @@ def comparable(value: Any) -> Any:
 
 
 class Program:
-    def __init__(self, definition: dict) -> None:
+    def __init__(self, definition: WireObject) -> None:
         self.definition = definition
         try:
             validate_definition_shape(definition)
@@ -143,7 +145,7 @@ class Program:
             self.checker.env[entry["name"]] = result
         self.rows = sorted((definition["table"] or {}).get("rows", []), key=lambda row: row["id"])
         if definition["table"] is not None:
-            otherwise_facts = frozenset()
+            otherwise_facts: Facts = frozenset()
             for row in self.rows:
                 condition = row["when"]
                 if self.checker.infer(condition) != Type("boolean"):
@@ -153,13 +155,13 @@ class Program:
             self.check_outputs(definition["table"]["otherwise"], otherwise_facts)
         self.check_outputs(definition["outputs"], frozenset())
 
-    def check_outputs(self, expressions: dict, facts: frozenset) -> None:
+    def check_outputs(self, expressions: dict[str, WireObject], facts: Facts) -> None:
         for name, expr in sorted(expressions.items()):
             source = self.checker.infer(expr, facts)
             if source.optional or not assignable(source, self.targets[name]):
                 raise Failure("type_mismatch", expr["id"], name)
 
-    def input_environment(self, inputs: dict) -> dict:
+    def input_environment(self, inputs: WireObject) -> WireObject:
         if type(inputs) is not dict:
             raise Failure("invalid_input")
         fields = {field.name: field for field in self.inputs}
@@ -195,7 +197,7 @@ class Evaluation:
     def __init__(self, program: Program) -> None:
         self.program = program
         self.operations = 0
-        self.entries: list[dict] = []
+        self.entries: list[WireObject] = []
         self.explanation_bytes = 256
         self.selected: str | None = None
         self.truncated = False
@@ -211,7 +213,7 @@ class Evaluation:
         if len(self.entries) >= EXPLANATION_ENTRIES:
             self.truncated = True
             return
-        entry = {"clause_id": clause_id, **data}
+        entry: WireObject = {"clause_id": clause_id, **data}
         try:
             entry["value"] = WireBudget(EXPLANATION_BYTES - self.explanation_bytes).value(value)
         except Failure as error:
@@ -227,7 +229,7 @@ class Evaluation:
         self.explanation_bytes += cost
         self.entries.append(entry)
 
-    def execute(self, expr: dict, env: dict, *, record: bool = True) -> Any:
+    def execute(self, expr: WireObject, env: dict[str, Any], *, record: bool = True) -> Any:
         try:
             self.charge()
             value = self._execute(expr, env)
@@ -242,7 +244,7 @@ class Evaluation:
             error.details.setdefault("clause_id", expr["id"])
             raise
 
-    def _execute(self, expr: dict, env: dict) -> Any:
+    def _execute(self, expr: WireObject, env: dict[str, Any]) -> Any:
         op, args = expr["op"], expr.get("args", [])
         if op == "ref":
             return env.get(expr["name"], MISSING)
@@ -316,7 +318,7 @@ class Evaluation:
             return total
         if op == "group_sum":
             group, amount = expr["field"], expr["value_field"]
-            totals = {}
+            totals: dict[str, int | Exact] = {}
             for row in first:
                 self.charge()
                 currency = row[group]
@@ -336,13 +338,13 @@ class Evaluation:
             return result
         raise Failure("invalid_definition")
 
-    def derived(self, env: dict) -> None:
+    def derived(self, env: dict[str, Any]) -> None:
         for entry in self.program.definition["derived"]:
             value = self.execute(entry["expr"], env, record=False)
             env[entry["name"]] = value
             self.explain(entry["expr"]["id"], value, field=entry["name"])
 
-    def evaluate(self, inputs: dict) -> dict:
+    def evaluate(self, inputs: WireObject) -> WireObject:
         kind = "input_error"
         try:
             env = self.program.input_environment(inputs)
@@ -396,7 +398,7 @@ class Evaluation:
         }
 
 
-def validate_definition(definition: dict) -> list[dict]:
+def validate_definition(definition: WireObject) -> list[dict[str, str]]:
     try:
         Program(definition)
     except Failure as failure:
@@ -405,7 +407,7 @@ def validate_definition(definition: dict) -> list[dict]:
     return []
 
 
-def _invalid_evaluation(code: str, **details: str) -> dict:
+def _invalid_evaluation(code: str, **details: str) -> WireObject:
     return {
         "kind": "evaluation_error",
         "code": code,
@@ -415,7 +417,7 @@ def _invalid_evaluation(code: str, **details: str) -> dict:
     }
 
 
-def evaluate_definition(definition: dict, inputs: dict) -> dict:
+def evaluate_definition(definition: WireObject, inputs: WireObject) -> WireObject:
     try:
         program = Program(definition)
     except Failure as failure:
@@ -423,7 +425,7 @@ def evaluate_definition(definition: dict, inputs: dict) -> dict:
     return Evaluation(program).evaluate(inputs)
 
 
-def _unavailable_analysis(failure: Failure) -> dict:
+def _unavailable_analysis(failure: Failure) -> TableAnalysis:
     return {
         "status": "inconclusive"
         if failure.details["code"] == "unsupported_evaluator"
@@ -434,7 +436,7 @@ def _unavailable_analysis(failure: Failure) -> dict:
     }
 
 
-def analyze_table(definition: dict) -> dict:
+def analyze_table(definition: WireObject) -> TableAnalysis:
     from .logic_engine_analysis import analyze
 
     try:
@@ -444,7 +446,7 @@ def analyze_table(definition: dict) -> dict:
     return analyze(program)
 
 
-def test_definition(definition: dict, cases: list | None = None) -> dict:
+def test_definition(definition: WireObject, cases: list[WireObject] | None = None) -> WireObject:
     batch = definition.get("cases", []) if cases is None and type(definition) is dict else cases
     if batch is None:
         batch = []
@@ -467,11 +469,11 @@ def test_definition(definition: dict, cases: list | None = None) -> dict:
         batch = []
     for case in batch:
         expect = case["expect"]
-        actual = (
-            _invalid_evaluation(**failure.details)
-            if failure
-            else Evaluation(program).evaluate(case["inputs"])
-        )
+        if failure is not None:
+            actual = _invalid_evaluation(**failure.details)
+        else:
+            assert program is not None
+            actual = Evaluation(program).evaluate(case["inputs"])
         passed = not failure and _matches(expect, actual)
         if passed and actual["kind"] == "output":
             selected = actual["explanation"]["selected_row"]
@@ -489,7 +491,7 @@ def test_definition(definition: dict, cases: list | None = None) -> dict:
     }
 
 
-def _matches(expect: dict, actual: dict) -> bool:
+def _matches(expect: WireObject, actual: WireObject) -> bool:
     if expect.get("kind") != actual["kind"]:
         return False
     if actual["kind"] == "output":

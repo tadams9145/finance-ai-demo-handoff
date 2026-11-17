@@ -1,5 +1,6 @@
 """Portable exact scalar arithmetic for eva.eval/1."""
 
+import operator
 from dataclasses import dataclass
 from decimal import (
     ROUND_HALF_EVEN,
@@ -14,6 +15,7 @@ from decimal import (
 )
 
 MAX_INTEGER = 2**53 - 1
+EXACT_OPERATORS = {"add": operator.add, "sub": operator.sub, "mul": operator.mul}
 EXACT_CONTEXT = Context(
     prec=64,
     rounding=ROUND_HALF_EVEN,
@@ -50,7 +52,8 @@ def checked_integer(value: int) -> int:
 def checked_decimal(value: Decimal) -> Decimal:
     parts = value.as_tuple()
     if (
-        len(parts.digits) > 64
+        not isinstance(parts.exponent, int)
+        or len(parts.digits) > 64
         or parts.exponent < -24
         or (value and not -24 <= value.adjusted() <= 38)
     ):
@@ -59,19 +62,16 @@ def checked_decimal(value: Decimal) -> Decimal:
 
 
 def arithmetic(op: str, left: int | Exact, right: int | Exact) -> int | Exact:
-    decimal = isinstance(left, Exact)
-    first, second = (left.value, right.value) if decimal else (left, right)
-    try:
-        with localcontext(EXACT_CONTEXT):
-            if op == "add":
-                value = first + second
-            elif op == "sub":
-                value = first - second
-            else:
-                value = first * second
-    except DecimalException:
-        raise Failure("numeric_overflow") from None
-    return Exact(checked_decimal(value)) if decimal else checked_integer(value)
+    calculate = EXACT_OPERATORS[op]
+    if isinstance(left, int) and isinstance(right, int):
+        return checked_integer(calculate(left, right))
+    if isinstance(left, Exact) and isinstance(right, Exact):
+        try:
+            with localcontext(EXACT_CONTEXT):
+                return Exact(checked_decimal(calculate(left.value, right.value)))
+        except DecimalException:
+            raise Failure("numeric_overflow") from None
+    raise Failure("type_mismatch")
 
 
 def rounded(left: Exact, right: Exact | None, scale: int, mode: str) -> Exact:

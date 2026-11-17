@@ -5,6 +5,8 @@ import re
 
 from eva_workflow_sdk.contracts import ValueSchema, check_value, safe_field
 
+from .logic_engine_json import WireObject, WireScalar
+
 MAX_SOURCE_BYTES = 8192
 MAX_DEPTH = 16
 MAX_NODES = 512
@@ -65,14 +67,15 @@ ARITIES = {
     "ref": (1, 1),
 }
 LITERAL_SCHEMAS = {
-    kind: ValueSchema(type="string", format=kind)
-    if kind in {"decimal", "date"}
-    else ValueSchema(type=kind)
-    for kind in ("string", "date", "decimal", "integer", "boolean")
+    "date": ValueSchema(type="string", format="date"),
+    "decimal": ValueSchema(type="string", format="decimal"),
+    "integer": ValueSchema(type="integer"),
+    "boolean": ValueSchema(type="boolean"),
+    "string": ValueSchema(type="string"),
 }
 
 
-def _literal(kind: str, value) -> dict:
+def _literal(kind: str, value: WireScalar) -> WireObject:
     if kind != "null":
         try:
             check_value(LITERAL_SCHEMAS[kind], value)
@@ -87,13 +90,15 @@ def _field(name: str) -> str:
     return name
 
 
-def _quoted_arg(arg: dict) -> str:
+def _quoted_arg(arg: WireObject) -> str:
     if arg["op"] != "literal" or arg.get("type") != "string":
         raise ValueError("Expression option requires a quoted string.")
-    return arg["value"]
+    value = arg["value"]
+    assert isinstance(value, str)
+    return value
 
 
-def _call(name: str, args: list[dict]) -> dict:
+def _call(name: str, args: list[WireObject]) -> WireObject:
     arity = ARITIES.get(name)
     if arity is None or not arity[0] <= len(args) <= arity[1]:
         raise ValueError("Expression operator or operand count is invalid.")
@@ -103,7 +108,7 @@ def _call(name: str, args: list[dict]) -> dict:
             return {"op": "ref", "name": _field(value)}
         return _literal(name, value)
 
-    attrs = {}
+    attrs: WireObject = {}
     if name in {"round", "div"}:
         scale = args[-2]
         if (
@@ -144,7 +149,9 @@ class Parser:
             match = TOKENS.match(source, position)
             if match is None:
                 raise ValueError("Expression contains an invalid token.")
-            self.tokens.append((match.lastgroup, match.group(match.lastgroup)))
+            group = match.lastgroup
+            assert group is not None
+            self.tokens.append((group, match.group(group)))
             position = match.end()
         self.tokens.append(("end", ""))
         self.position = 0
@@ -168,7 +175,7 @@ class Parser:
         if not self.accept(text):
             raise ValueError("Expression operands or delimiters are invalid.")
 
-    def expression(self, depth: int, minimum: int = 0) -> dict:
+    def expression(self, depth: int, minimum: int = 0) -> WireObject:
         if depth > MAX_DEPTH:
             raise ValueError("Expression nesting exceeds the bounded contract.")
         node = self.primary(depth)
@@ -181,7 +188,7 @@ class Parser:
             node = {"op": name, "args": [node, right]}
         return node
 
-    def primary(self, depth: int) -> dict:
+    def primary(self, depth: int) -> WireObject:
         kind, token = self.take()
         if token == "(":
             node = self.expression(depth + 1)
@@ -223,7 +230,7 @@ class Parser:
         return {"op": "ref", "name": _field(token)}
 
 
-def parse_expression(source: str, *, id_prefix: str = "expr") -> dict:
+def parse_expression(source: str, *, id_prefix: str = "expr") -> WireObject:
     """Parse a readable formula into the bounded, typed-literal wire AST."""
     if type(source) is not str or type(id_prefix) is not str:
         raise ValueError("Expression source and identifier prefix must be strings.")
