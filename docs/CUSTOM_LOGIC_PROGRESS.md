@@ -2,11 +2,17 @@
 
 Branch codex/custom-logic-complete in the new custom-logic-complete worktree from develop 1a256c1. Scope includes C0–C3 and offline P1–P5. Existing accepted Desk 0.3.1 and SDK/runtime 0.9.0 artifacts, workflows, drafts and services remain owned by their existing checkouts.
 
-| Stage | Implementation | Qualification |
+| Stage | Delivered in the implementation branch | Qualification |
 | --- | --- | --- |
-| C0 | First data/ABI/route freeze in CUSTOM_LOGIC_CONTRACT.md | Baseline only |
-| C1–C3 | In progress | Pending |
-| P1–P5 | Pending core integration | Pending |
+| C0 | Coordinated 0.10.0 SDK/runtime, workflow 4, bundle/release/manifest 2, bounded wire and permissions | Frozen contract and original Finance digests verified |
+| C1 | In-context formulas, table, examples, explanations, private rule and independent review | Engine, authoring APIs and installed HTTP passed. Actual browser authoring remains open |
+| C2 | Immutable private/shared pins, two workflows, version adoption, fenced recovery and read-only evidence | Installed 60 → 45 target upgrade; authored examples, historical reads and recovery tested |
+| C3 | Generated Python and TypeScript projects, Workbench, packages and offline docs | See archive/consumer evidence and final snapshot below |
+| P1 | Bounded collections, exact grouped line totals, structured document completeness and pinned lookup data | Engine and reviewed child scenarios exercised |
+| P2 | Typed child calls, transitive releases, isolated review/evidence, durable wait and reconciliation | Two independent parents exercised the same collection+review child |
+| P3 | Mapped CSV/JSON decision tables and single supported spreadsheet formulas | Source conversion, provenance, unsupported constructs and expectations tested |
+| P4 | Provider-neutral deterministic proposal fixture; explicit diff/test/adoption | Offline fixtures and source/SSR checks. Genuine model quality and browser interactions unmeasured |
+| P5 | Restricted signed-i32 Wasm, typed local ledger adapter and original-intent recovery | Actual helper/installed service tested. Scope is the narrow verified module profile |
 
 The lead owns this log, shared contract, package metadata and packaging. Engine owns flat studio_lab/logic_engine*.py and its new tests. Python owns SDK src and README including templates. TypeScript owns npm client src/README and new tests. Runtime owns remaining studio_lab modules except __init__. Studio owns studio-ui/src, DESIGN and UX-CONTRACT. Consumer owns examples/custom_logic, scripts/custom_logic_* and consumer evidence. Lead commits integrated checkpoints. Human CL-T25 requires an unfamiliar participant. CUA/Browserapp availability must be verified separately for browser qualification.
 
@@ -16,7 +22,7 @@ The lead owns this log, shared contract, package metadata and packaging. Engine 
 
 Source verification environment: worktree-local .venv created without ensurepip; copied original installed dependency site-packages and redirected the two copied editable path files to this worktree's src and packages/eva-workflow-sdk/src. Verified interpreter prefix and all three imported project module paths are local. Worktree UI dependencies copied independently; TypeScript 7.0.2. Root independently recorded accepted Finance contract bytes SHA-256 131c41512a15e8751925b4f749efef672c6dac226a1bb0dc9bf0aa3865f24c20 and release material 42ee3f2af2d104284510806059e4cd4a747595c9d9da73c607f138c033ce1037. No owned service has run.
 
-## Executable source checkpoint
+## Historical executable source checkpoint
 
 | Stage | Implemented at this checkpoint | Verification obtained | Open |
 | --- | --- | --- | --- |
@@ -67,3 +73,18 @@ The qualification levels below distinguish executable source, actual HTTP, insta
 | CL-T23 optional tracing | Failing observer hook leaves exact result, receipts and run counts intact. Rich evidence stays out of telemetry. Offline suites forbid outbound operations. | Source |
 | CL-T24 artifacts | Fresh isolated package/SDK manifest, UI assets and checksum files; reviewer checks retained generated files and ZIP sources. | Candidate inspected; final identity below |
 | CL-T25 usability | No unfamiliar participant. | Unmeasured |
+
+
+## Independent review disposition
+
+| Finding | Remediation and focused evidence |
+| --- | --- |
+| R1 | Show before/after for derived clauses, final outputs, every ordinary row and Otherwise; review removed rows and changed literals before adoption. Source/SSR checked. |
+| R2 | Common/table conversion with ordinary rows is restricted to provably equivalent valid constants; fallible expressions retain their observable error clause identity. Source tests cover both directions. |
+| R3 | Ancestors wait on a verified reconcilable downstream intent and resume after explicit child confirmation. Independent review exercised the original failure, nested chains, and terminal branches. |
+| R4 | Multi-version import requires local reasons for inherited changes, persists the audit atomically, and prevents single-publish bypass. Both SDKs check the exact 256 KiB canonical case-reason map limit. |
+| R5 | Deleting rows/examples chooses a surviving next/previous item or Add control. Focus helper and markup checked; rendered keyboard behavior remains open. |
+| R6 | Spreadsheet comparisons require compatible numeric operands, including inferred nested IF operands. Text comparisons with different application/spreadsheet collation are disclosed as unsupported. |
+| R7 | Replacement of a saved draft, including with a legacy graph, requires source access to the existing graph's private transitive child dependencies. Second-author regression passed. |
+| R8 | Immutable-version picker evaluates earlier retained cases, including deleted cases, on both original frozen programs. The compare route accepts original definition bytes and a separately bounded historical case batch, with both digests checked before display. |
+| Additional review | Fixed draft text loss when switching formula modes, cleared cached private evidence on authorization loss, preserved known overlaps despite an unrelated unsupported predicate, fixed the real listener's pre-ASGI request limit, and supported safe retry of an unchanged private-to-shared publication intent. |
