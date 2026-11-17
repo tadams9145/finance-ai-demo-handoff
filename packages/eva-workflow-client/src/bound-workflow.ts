@@ -18,7 +18,7 @@ import {
   getVerifiedShape,
   invalidRelease,
   matches,
-  parseReleaseJson,
+  parseReleaseDocument,
   PayloadError,
   prepareReleaseContract,
   verifyReleaseContract,
@@ -27,11 +27,13 @@ import type { ReleaseContract, WorkflowShape } from "./release-contract.js";
 import type {
   EvidenceTrace,
   JsonValue,
+  Receipt,
   Run,
   TraceEvidenceOptions,
   WatchRunOptions,
 } from "./types.js";
 import { jsonData } from "./wire.js";
+import { logicFieldList } from "./schema-wire.js";
 
 type Fields = Record<string, JsonValue>;
 export type WorkflowTraceOptions = TraceEvidenceOptions & {
@@ -92,7 +94,9 @@ export function bindWorkflow<
   let verification: Promise<ReleaseContract> | undefined;
   if (typeof source === "string") {
     try {
-      ({ contract, shape } = prepareReleaseContract(parseReleaseJson(source)));
+      ({ contract, shape } = prepareReleaseContract(
+        parseReleaseDocument(source),
+      ));
     } catch {
       throw invalidRelease();
     }
@@ -207,6 +211,31 @@ export function bindWorkflow<
     return run;
   }
 
+  function verifyLogicReceipt(receipt: Receipt): void {
+    const spec = release.material.spec;
+    const node = spec.nodes.find(({ id }) => id === receipt.node_id);
+    const pin = node?.logic;
+    const evidence = receipt.logic;
+    if (!pin && !evidence) return;
+    try {
+      if (
+        !pin ||
+        !evidence ||
+        canonicalJson(evidence.pin) !== canonicalJson(pin)
+      )
+        throw new PayloadError();
+      const definition = spec.logic_definitions?.[pin.digest]?.definition;
+      if (definition?.evaluator !== evidence.evaluator)
+        throw new PayloadError();
+      if (!evidence.error)
+        checkPayload(logicFieldList(definition.output_fields), receipt.payload);
+    } catch {
+      throw invalidRelease(
+        "The Studio logic evidence did not match the pinned definition.",
+      );
+    }
+  }
+
   function reopen(runId: string): WorkflowRunHandle<Outputs> {
     if (!matches(runId, runIdPattern))
       throw invalidRequest("Invalid Studio run identifier.");
@@ -290,6 +319,7 @@ export function bindWorkflow<
           throw invalidRelease(
             "The Studio evidence did not match the pinned run and release.",
           );
+        trace.receipts.forEach(verifyLogicReceipt);
         return trace;
       },
     });

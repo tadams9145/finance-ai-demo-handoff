@@ -164,6 +164,8 @@ function compareBehavior(
       if (!oldNode || !newNode || oldNode.kind !== newNode.kind)
         review("step_changed", path);
       if (!oldNode || !newNode) return;
+      if (changed(oldNode.logic, newNode.logic))
+        review("logic_changed", `${path}/logic`);
       if (oldNode.operation !== newNode.operation)
         review("operation_changed", `${path}/operation`);
       if (changed(oldNode.equals, newNode.equals))
@@ -276,14 +278,15 @@ export async function validateReleaseLock(
 ): Promise<ReleaseManifest> {
   const invalid = () =>
     invalidRelease("The consumer lock did not match the pinned release.");
+  const contract = await verifiedContract(source);
+  const v2 = contract.schema_version === 2;
+  const maximum = v2 ? 256 * 1024 : 4096;
+  const keys = v2 ? [...manifestKeys, "logic_digests"] : manifestKeys;
   let value: unknown;
   try {
-    const bytes = new TextEncoder();
-    if (typeof lock === "string" && bytes.encode(lock).length > 4096)
-      throw invalid();
-    value = typeof lock === "string" ? parseReleaseJson(lock) : lock;
+    value = typeof lock === "string" ? parseReleaseJson(lock, maximum) : lock;
     jsonData(value);
-    if (bytes.encode(canonicalJson(value)).length > 4096) throw invalid();
+    if (canonicalJson(value).length > maximum) throw invalid();
   } catch {
     throw invalid();
   }
@@ -291,9 +294,9 @@ export async function validateReleaseLock(
     throw invalid();
   const manifest = value as ReleaseManifest;
   if (
-    Object.keys(manifest).length !== manifestKeys.length ||
-    !manifestKeys.every((key) => Object.hasOwn(manifest, key)) ||
-    manifest.schema_version !== 1 ||
+    Object.keys(manifest).length !== keys.length ||
+    !keys.every((key) => Object.hasOwn(manifest, key)) ||
+    manifest.schema_version !== contract.schema_version ||
     wireFloat(manifest, "schema_version") ||
     wireFloat(manifest, "release_version") ||
     !matches(manifest.generator_version, stableVersion) ||
@@ -313,7 +316,7 @@ export async function validateReleaseLock(
     release_version,
   } = manifest;
   const operationDigests = new Map(Object.entries(manifest.operation_digests));
-  const release = (await verifiedContract(source)).release;
+  const { release } = contract;
   if (
     workflow_id !== release.workflow_id ||
     release_id !== release.id ||
@@ -330,8 +333,22 @@ export async function validateReleaseLock(
   );
   if (expected.some(([id, digest]) => operationDigests.get(id) !== digest))
     throw invalid();
+  const logicDigests = Object.fromEntries(
+    Object.entries(release.material.spec.logic_definitions ?? {})
+      .sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+      .map(([digest, { id, version, definition }]) => {
+        const { evaluator, language, profile } = definition;
+        return [digest, { id, version, evaluator, language, profile }];
+      }),
+  );
+  if (
+    v2 &&
+    canonicalJson(manifest.logic_digests) !== canonicalJson(logicDigests)
+  )
+    throw invalid();
   return {
-    schema_version: 1,
+    schema_version: contract.schema_version,
+    ...(v2 ? { logic_digests: logicDigests } : {}),
     workflow_id,
     release_id,
     release_digest,

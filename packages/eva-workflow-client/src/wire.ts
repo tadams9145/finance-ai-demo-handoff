@@ -1,8 +1,8 @@
 import { StudioRequestError } from "./errors.js";
 import type { Run } from "./types.js";
 
-export function jsonData(value: unknown, depth = 0): void {
-  if (depth > 24)
+export function jsonData(value: unknown, depth = 0, maxDepth = 24): void {
+  if (depth > maxDepth)
     throw new StudioRequestError("Studio JSON is too deeply nested.");
   if (value === null || typeof value === "boolean") return;
   if (typeof value === "number") {
@@ -24,11 +24,13 @@ export function jsonData(value: unknown, depth = 0): void {
       Object.hasOwn(value, "toJSON")
     )
       throw new StudioRequestError("Studio accepts plain JSON arrays only.");
+    if (maxDepth > 24 && Reflect.ownKeys(value).length !== value.length + 1)
+      throw new StudioRequestError("Studio accepts plain JSON arrays only.");
     for (let index = 0; index < value.length; index++) {
       const item = Object.getOwnPropertyDescriptor(value, index);
       if (!item || !("value" in item))
         throw new StudioRequestError("Studio accepts plain JSON values only.");
-      jsonData(item.value, depth + 1);
+      jsonData(item.value, depth + 1, maxDepth);
     }
     return;
   }
@@ -37,15 +39,24 @@ export function jsonData(value: unknown, depth = 0): void {
     typeof value === "object" &&
     [Object.prototype, null].includes(Object.getPrototypeOf(value))
   ) {
+    if (maxDepth > 24 && Object.getOwnPropertySymbols(value).length)
+      throw new StudioRequestError("Studio accepts plain JSON fields only.");
     for (const [key, item] of Object.entries(
       Object.getOwnPropertyDescriptors(value),
     )) {
-      if (!item.enumerable && key !== "toJSON") continue;
+      if (!item.enumerable && key !== "toJSON") {
+        if (maxDepth > 24)
+          throw new StudioRequestError(
+            "Studio accepts plain JSON fields only.",
+          );
+        continue;
+      }
+      if (maxDepth > 24) jsonData(key, 0, maxDepth);
       if (["__proto__", "constructor", "prototype"].includes(key))
         throw new StudioRequestError("Reserved Studio JSON field.");
       if (!("value" in item))
         throw new StudioRequestError("Studio accepts plain JSON values only.");
-      jsonData(item.value, depth + 1);
+      jsonData(item.value, depth + 1, maxDepth);
     }
     return;
   }

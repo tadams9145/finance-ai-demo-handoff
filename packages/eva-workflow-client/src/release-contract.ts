@@ -4,12 +4,36 @@ import {
   sha256,
   wireFloat,
 } from "./canonical.js";
+import {
+  array,
+  boundedText,
+  checkPayload,
+  checkValue,
+  fieldList,
+  integer,
+  invalidRelease,
+  matches,
+  namePattern,
+  object,
+  outputPattern,
+  requireValid,
+  scalar,
+} from "./schema-wire.js";
 import { StudioRequestError } from "./errors.js";
+import {
+  digestPattern,
+  logicPin,
+  prepareFrozenLogic,
+  verifyFrozenLogicDigest,
+} from "./logic-contract.js";
+import { logicFieldList } from "./schema-wire.js";
 import { isWireTimestamp, jsonData } from "./wire.js";
 import type {
   Binding,
   FieldSpec,
   Operation,
+  LogicFrozen,
+  WorkflowBundle,
   Release,
   Step,
   ValueSchema,
@@ -17,7 +41,7 @@ import type {
 } from "./types.js";
 
 export type ReleaseContract = {
-  schema_version: 1;
+  schema_version: 1 | 2;
   release: Release & {
     material: {
       spec: Workflow;
@@ -27,8 +51,12 @@ export type ReleaseContract = {
   };
 };
 
+export type LogicManifestDigest = Pick<LogicFrozen, "id" | "version"> &
+  Pick<LogicFrozen["definition"], "evaluator" | "language" | "profile">;
+
 export type ReleaseManifest = {
-  schema_version: 1;
+  schema_version: 1 | 2;
+  logic_digests?: Record<string, LogicManifestDigest>;
   workflow_id: string;
   release_id: string;
   release_digest: string;
@@ -37,88 +65,22 @@ export type ReleaseManifest = {
   generator_version: string;
 };
 
+export {
+  matches,
+  invalidRelease,
+  checkPayload,
+  PayloadError,
+} from "./schema-wire.js";
 export const releaseIdPattern = /^rel_[a-f0-9]{24}$/;
-const namePattern = /^[a-z][a-z0-9_.-]{0,63}$/;
-const outputPattern = /^[a-z][a-z0-9_]{0,63}$/;
-/^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(?:\.[0-9]{1,6})?(?:Z|[+-][0-9]{2}:[0-5][0-9])$/;
 const maxReleaseBytes = 5 * 1024 * 1024;
+export const maxExtendedReleaseBytes = 8 * 1024 * 1024;
 const encoder = new TextEncoder();
-type Data = Record<string, unknown>;
-
-export function matches(value: unknown, pattern: RegExp): value is string {
-  return typeof value === "string" && pattern.exec(value)?.[0] === value;
-}
-
-export function invalidRelease(
-  message = "Invalid Studio release contract.",
-): StudioRequestError {
-  return new StudioRequestError(
-    message,
-    undefined,
-    undefined,
-    "invalid_response",
-    "read_only",
-  );
-}
-
-function requireValid(condition: unknown): asserts condition {
-  if (!condition) throw invalidRelease();
-}
-
-function object(value: unknown, keys?: string, optional = ""): Data {
-  requireValid(value && typeof value === "object" && !Array.isArray(value));
-  const data = value as Data;
-  if (keys !== undefined) {
-    const required = keys.split(" ");
-    const allowed = new Set([
-      ...required,
-      ...optional.split(" ").filter(Boolean),
-    ]);
-    requireValid(required.every((key) => Object.hasOwn(data, key)));
-    requireValid(Object.keys(data).every((key) => allowed.has(key)));
-  }
-  return data;
-}
-
-function array(value: unknown, max: number, min = 0): unknown[] {
-  requireValid(
-    Array.isArray(value) && value.length >= min && value.length <= max,
-  );
-  return value;
-}
-
-function integer(
-  data: object,
-  key: string,
-  value: unknown,
-  min: number,
-  max: number,
-): boolean {
-  return (
-    typeof value === "number" &&
-    Number.isSafeInteger(value) &&
-    value >= min &&
-    value <= max &&
-    !wireFloat(data, key)
-  );
-}
-
-function boundedText(value: unknown, max: number, min = 0): boolean {
-  return (
-    typeof value === "string" &&
-    [...value].length >= min &&
-    [...value].length <= max
-  );
-}
-
-function scalar(value: unknown): boolean {
-  return ["string", "number", "boolean"].includes(typeof value);
-}
 
 // JSON.parse preserves number tokens through its reviver but cannot detect duplicate keys.
 export function parseReleaseJson(
   source: string,
   maxBytes = maxReleaseBytes,
+  maxDepth = 24,
 ): unknown {
   requireValid(
     typeof source === "string" && encoder.encode(source).length <= maxBytes,
@@ -142,7 +104,7 @@ export function parseReleaseJson(
     advance();
   }
   function scan(depth: number): void {
-    requireValid(depth <= 24 && next);
+    requireValid(depth <= maxDepth && next);
     if (next === "{") {
       const names = new Set<string>();
       advance();
@@ -181,178 +143,13 @@ export function parseReleaseJson(
   return parseWireJson(source);
 }
 
-function validDate(value: string): boolean {
-  if (
-    !matches(value, /^[0-9]{4}-[0-9]{2}-[0-9]{2}$/) ||
-    value.startsWith("0000")
-  )
-    return false;
-  const parsed = Date.parse(value);
-  return (
-    Number.isFinite(parsed) &&
-    new Date(parsed).toISOString().slice(0, 10) === value
-  );
-}
-
-export class PayloadError extends Error {
-  constructor(readonly field?: string) {
-    super("Payload does not match its declared schema.");
-  }
-}
-
-function checkValue(
-  schema: ValueSchema,
-  value: unknown,
-  floating: boolean,
-  field?: string,
-): void {
-  if (value === null && schema.nullable) return;
-  let valid = false;
-  switch (schema.type) {
-    case "string":
-      valid =
-        typeof value === "string" &&
-        boundedText(value, 2000) &&
-        (schema.format !== "date" || validDate(value)) &&
-        (schema.format !== "decimal" ||
-          matches(value, /^-?(0|[1-9][0-9]{0,17})\.[0-9]{1,6}$/));
-      break;
-    case "integer":
-      valid = !floating && Number.isSafeInteger(value);
-      break;
-    case "number":
-      valid =
-        typeof value === "number" && Math.abs(value) <= Number.MAX_SAFE_INTEGER;
-      break;
-    case "boolean":
-      valid = typeof value === "boolean";
-      break;
-    case "object":
-      checkPayload(schema.properties ?? [], value, field);
-      valid = true;
-      break;
-    case "array":
-      valid = Array.isArray(value) && value.length <= (schema.max_items ?? 50);
-      if (valid && Array.isArray(value))
-        value.forEach((item, index) =>
-          checkValue(
-            schema.items!,
-            item,
-            wireFloat(value, String(index)),
-            field,
-          ),
-        );
-      break;
-  }
-  if (!valid || (schema.enum?.length && !schema.enum.includes(value as never)))
-    throw new PayloadError(field);
-}
-
-function schemaSize(schema: ValueSchema): number {
-  return (
-    1 +
-    (schema.properties ?? []).reduce(
-      (count, field) => count + schemaSize(field),
-      0,
-    ) +
-    (schema.items ? schemaSize(schema.items) : 0)
-  );
-}
-
-export function checkPayload(
-  fields: readonly FieldSpec[],
-  value: unknown,
-  parent?: string,
-): void {
-  if (!value || typeof value !== "object" || Array.isArray(value))
-    throw new PayloadError(parent);
-  const data = value as Data;
-  const declared = new Map(fields.map((field) => [field.name, field]));
-  if (Object.keys(data).some((key) => !declared.has(key)))
-    throw new PayloadError(parent);
-  for (const field of fields) {
-    if (Object.hasOwn(data, field.name))
-      checkValue(
-        field,
-        data[field.name],
-        wireFloat(data, field.name),
-        parent ?? field.name,
-      );
-    else if (field.required !== false)
-      throw new PayloadError(parent ?? field.name);
-  }
-  if (
-    fields.reduce((count, field) => count + schemaSize(field), 0) > 64 ||
-    encoder.encode(canonicalJson(data)).length > 16000
-  )
-    throw new PayloadError(parent);
-}
-
-function fieldList(value: unknown, depth = 0, min = 0): number {
-  const names = new Set<unknown>();
-  let count = 0;
-  for (const field of array(value, 12, min)) {
-    const data = object(field);
-    requireValid(!names.has(data.name));
-    names.add(data.name);
-    count += schema(field, depth, true);
-  }
-  requireValid(count <= 64);
-  return count;
-}
-
-function schema(value: unknown, depth: number, field: boolean): number {
-  requireValid(depth <= 4);
-  const data = object(
-    value,
-    "type nullable enum format properties items max_items" +
-      (field ? " name required" : ""),
-  );
-  if (field)
-    requireValid(
-      matches(data.name, namePattern) &&
-        !["constructor", "prototype"].includes(data.name) &&
-        typeof data.required === "boolean",
-    );
-  const type = data.type;
+export function parseReleaseDocument(source: string): unknown {
+  const data = parseReleaseJson(source, maxExtendedReleaseBytes, 64);
   requireValid(
-    ["string", "number", "integer", "boolean", "object", "array"].includes(
-      String(type),
-    ) &&
-      typeof type === "string" &&
-      typeof data.nullable === "boolean",
+    object(data).schema_version === 2 ||
+      encoder.encode(source).length <= maxReleaseBytes,
   );
-  requireValid(
-    integer(data, "max_items", data.max_items, 1, 50) &&
-      (type === "array" || data.max_items === 50),
-  );
-  requireValid((type === "array") === (data.items !== null));
-  requireValid(
-    data.format === null ||
-      (type === "string" &&
-        ["date", "decimal"].includes(data.format as string)),
-  );
-  const properties = fieldList(data.properties, depth + 1);
-  requireValid(type === "object" || properties === 0);
-  const choices = array(data.enum, 24);
-  requireValid(new Set(choices).size === choices.length);
-  if (choices.length) {
-    requireValid(type !== "object" && type !== "array");
-    choices.forEach((choice, index) => {
-      requireValid(scalar(choice));
-      checkValue(
-        { type, format: data.format } as ValueSchema,
-        choice,
-        wireFloat(choices, String(index)),
-      );
-    });
-  }
-  const count =
-    1 +
-    properties +
-    (data.items === null ? 0 : schema(data.items, depth + 1, false));
-  requireValid(count <= 64);
-  return count;
+  return data;
 }
 
 function legacy(fields: FieldSpec[]): boolean {
@@ -420,32 +217,39 @@ function operation(value: unknown, key: string): Operation {
 }
 
 function workflow(value: unknown, workflowId: string): Workflow {
+  const v4 = object(value).schema_version === 4;
   const data = object(
     value,
-    "schema_version id name description inputs example_input nodes edges",
+    "schema_version id name description inputs example_input nodes edges" +
+      (v4 ? " logic_definitions" : ""),
   );
   requireValid(
     data.id === workflowId &&
       boundedText(data.name, 80, 1) &&
       boundedText(data.description, 400) &&
-      integer(data, "schema_version", data.schema_version, 1, 3),
+      integer(data, "schema_version", data.schema_version, 1, 4),
   );
   fieldList(data.inputs);
   const spec = data as unknown as Workflow;
   checkPayload(spec.inputs, spec.example_input);
   if (spec.schema_version === 1) requireValid(legacy(spec.inputs));
+  const usedLogic = new Set<string>();
   for (const item of array(spec.nodes, 20, 1)) {
     const node = object(
       item,
       "id kind label operation bindings equals position",
-      "review",
+      v4 ? "review logic" : "review",
     );
     requireValid(
       matches(node.id, namePattern) &&
         boundedText(node.label, 60, 1) &&
-        ["operation", "condition", "publish", "review"].includes(
-          node.kind as string,
-        ),
+        [
+          "operation",
+          "condition",
+          "publish",
+          "review",
+          ...(v4 ? ["logic"] : []),
+        ].includes(node.kind as string),
     );
     requireValid(
       node.kind === "operation"
@@ -463,7 +267,7 @@ function workflow(value: unknown, workflowId: string): Workflow {
           (!Number.isInteger(coordinate) || wireFloat(position, key)),
       );
     if (node.kind === "review") {
-      requireValid(spec.schema_version === 3);
+      requireValid(spec.schema_version >= 3);
       const review = object(
         node.review,
         "expires_after_seconds evidence_max_age_seconds",
@@ -471,6 +275,17 @@ function workflow(value: unknown, workflowId: string): Workflow {
       for (const key of Object.keys(review))
         requireValid(integer(review, key, review[key], 60, 86400));
     } else requireValid(node.review === undefined);
+    if (node.kind === "logic") {
+      const pin = logicPin(node.logic);
+      const frozen = spec.logic_definitions?.[pin.digest];
+      requireValid(
+        frozen &&
+          frozen.digest === pin.digest &&
+          frozen.id === pin.id &&
+          frozen.version === pin.version,
+      );
+      usedLogic.add(pin.digest);
+    } else requireValid(!Object.hasOwn(node, "logic"));
     const bindings = Object.entries(object(node.bindings));
     requireValid(bindings.length <= 12);
     if (node.kind === "publish" || node.kind === "review")
@@ -497,6 +312,21 @@ function workflow(value: unknown, workflowId: string): Workflow {
         matches(edge.target, namePattern) &&
         ["next", "yes", "no", "approved"].includes(edge.port as string),
     );
+  }
+  if (v4) {
+    const pins = Object.entries(object(spec.logic_definitions));
+    requireValid(pins.length === usedLogic.size && pins.length <= 20);
+    const identities = new Set<string>();
+    for (const [key, item] of pins) {
+      const frozen = prepareFrozenLogic(item);
+      const identity = `${frozen.id}/${frozen.version}`;
+      requireValid(
+        usedLogic.has(key) &&
+          key === frozen.digest &&
+          !identities.has(identity),
+      );
+      identities.add(identity);
+    }
   }
   return spec;
 }
@@ -590,6 +420,8 @@ function graph(
   requireValid(reviews.length <= 1);
   const review = reviews[0];
   const used = new Set<string>();
+  const drafts = new Set<string>();
+  const derivedDrafts = new Set<string>();
   while (dominators.size < nodes.size) {
     const node = spec.nodes.find(
       ({ id }) =>
@@ -615,22 +447,29 @@ function graph(
       .join(" ");
     const requiredPorts = {
       operation: "next",
+      logic: "next",
       condition: "no yes",
       publish: "",
       review: "approved",
     };
     requireValid(ports === requiredPorts[node.kind]);
     const op = node.operation ? operations.get(node.operation) : undefined;
+    const logic = node.logic
+      ? spec.logic_definitions?.[node.logic.digest]?.definition
+      : undefined;
     if (node.kind === "operation") {
       requireValid(op);
       used.add(op.id);
+      if (op.connection === "scripted-model") drafts.add(node.id);
+    }
+    const inputs = logic ? logicFieldList(logic.inputs) : op?.inputs;
+    if (inputs)
       requireValid(
-        op.inputs.every(
+        inputs.every(
           (field) =>
             !field.required || Object.hasOwn(node.bindings, field.name),
         ),
       );
-    }
     if (node.kind === "condition")
       requireValid(Object.keys(node.bindings).join() === "value");
     if (node.kind === "review")
@@ -640,15 +479,19 @@ function graph(
       requireValid(
         requiredSources.has(binding.source) && outputs.has(binding.source),
       );
-      const sourceOperation = nodes.get(binding.source)?.operation;
-      if (
-        sourceOperation &&
-        operations.get(sourceOperation)?.connection === "scripted-model"
-      )
-        requireValid(node.kind === "review" || node.kind === "publish");
+      const draft = drafts.has(binding.source);
+      const derivedDraft = derivedDrafts.has(binding.source);
+      if (draft || derivedDraft) {
+        requireValid(
+          node.kind === "publish" ||
+            node.kind === "logic" ||
+            (draft && node.kind === "review"),
+        );
+        if (node.kind === "logic") derivedDrafts.add(node.id);
+      }
       const field = resolve(outputs.get(binding.source)!, binding);
-      if (op) {
-        const target = op.inputs.find((field) => field.name === name);
+      if (inputs) {
+        const target = inputs.find((field) => field.name === name);
         requireValid(
           target &&
             (!target.required || field.required) &&
@@ -675,6 +518,8 @@ function graph(
       publishes.set(node.id, result);
     }
     if (op) outputs.set(node.id, fieldMap(op.outputs));
+    if (logic)
+      outputs.set(node.id, fieldMap(logicFieldList(logic.output_fields)));
     if (node.kind === "condition")
       outputs.set(node.id, fieldMap([{ name: "outcome", type: "string" }]));
   }
@@ -685,9 +530,9 @@ function graph(
 const verified = new WeakMap<ReleaseContract, WorkflowShape>();
 
 function freeze(value: unknown): void {
-  if (value && typeof value === "object" && !Object.isFrozen(value)) {
+  if (value && typeof value === "object") {
     for (const item of Object.values(value)) freeze(item);
-    Object.freeze(value);
+    if (!Object.isFrozen(value)) Object.freeze(value);
   }
 }
 
@@ -696,10 +541,13 @@ export function prepareReleaseContract(value: unknown): {
   shape: WorkflowShape;
 } {
   try {
-    jsonData(value);
+    const v2 =
+      Object.getOwnPropertyDescriptor(value ?? {}, "schema_version")?.value ===
+      2;
+    jsonData(value, 0, v2 ? 64 : 24);
     const envelope = object(value, "schema_version release");
     requireValid(
-      integer(envelope, "schema_version", envelope.schema_version, 1, 1),
+      integer(envelope, "schema_version", envelope.schema_version, 1, 2),
     );
     const release = object(
       envelope.release,
@@ -721,9 +569,11 @@ export function prepareReleaseContract(value: unknown): {
     const material = object(release.material, "spec operations team");
     requireValid(boundedText(material.team, 128, 1));
     requireValid(
-      encoder.encode(canonicalJson(value)).length <= maxReleaseBytes,
+      canonicalJson(value).length <=
+        (v2 ? maxExtendedReleaseBytes : maxReleaseBytes),
     );
     const spec = workflow(material.spec, release.workflow_id);
+    requireValid(v2 === (spec.schema_version === 4));
     const entries = Object.entries(object(material.operations));
     requireValid(entries.length <= 20);
     const operations = new Map(
@@ -743,6 +593,7 @@ export async function verifyReleaseContract(
   freeze(contract);
   if ((await sha256(contract.release.material)) !== contract.release.digest)
     throw invalidRelease("Studio release material digest mismatch.");
+  await verifyWorkflowPins(contract.release.material.spec);
   verified.set(contract, shape);
   return contract;
 }
@@ -769,9 +620,132 @@ export async function parseReleaseContract(
   source: string,
 ): Promise<ReleaseContract> {
   try {
-    return await checkReleaseContract(parseReleaseJson(source));
+    return await checkReleaseContract(parseReleaseDocument(source));
   } catch (error) {
     if (error instanceof StudioRequestError) throw error;
     throw invalidRelease();
+  }
+}
+
+async function verifyWorkflowPins(spec: Workflow): Promise<void> {
+  await Promise.all(
+    Object.values(spec.logic_definitions ?? {}).map(verifyFrozenLogicDigest),
+  );
+}
+
+// V4 authoring accepts omitted workflow defaults. Frozen artifacts are checked
+// separately against the complete canonical workflow shape.
+export async function validateWorkflowPins(spec: Workflow): Promise<void> {
+  requireValid(spec.schema_version === 4);
+  const used = new Set<string>();
+  const pins = object(spec.logic_definitions);
+  for (const node of array(spec.nodes, 20, 1)) {
+    const entry = object(node);
+    if (entry.kind !== "logic") {
+      requireValid(!Object.hasOwn(entry, "logic"));
+      continue;
+    }
+    const pin = logicPin(entry.logic);
+    const frozen = prepareFrozenLogic(pins[pin.digest]);
+    requireValid(
+      frozen.id === pin.id &&
+        frozen.version === pin.version &&
+        frozen.digest === pin.digest,
+    );
+    used.add(pin.digest);
+  }
+  const identities = new Set<string>();
+  requireValid(used.size === Object.keys(pins).length);
+  for (const digest of used) {
+    const frozen = pins[digest] as LogicFrozen;
+    const identity = `${frozen.id}/${frozen.version}`;
+    requireValid(!identities.has(identity));
+    identities.add(identity);
+  }
+  await verifyWorkflowPins(spec);
+}
+
+async function validateBundle(
+  value: unknown,
+  workflowId?: string,
+): Promise<WorkflowBundle> {
+  const v2 =
+    Object.getOwnPropertyDescriptor(value ?? {}, "version")?.value === 2;
+  jsonData(value, 0, v2 ? 64 : 24);
+  requireValid(
+    canonicalJson(value).length <= (v2 ? maxExtendedReleaseBytes : 65536),
+  );
+  const envelope = object(value, "format version content digest");
+  requireValid(
+    envelope.format === "eva.workflow.bundle" &&
+      integer(envelope, "version", envelope.version, 1, 2) &&
+      matches(envelope.digest, digestPattern),
+  );
+  const content = object(envelope.content, "workflow operations tests");
+  const workflowData = object(content.workflow);
+  requireValid(
+    matches(workflowData.id, namePattern) &&
+      (workflowData.schema_version === 4) === v2 &&
+      (workflowId === undefined || workflowId === workflowData.id),
+  );
+  const spec = workflow(content.workflow, workflowData.id);
+  const operations = new Map<string, Operation>();
+  for (const item of array(content.operations, 20)) {
+    const data = object(item);
+    requireValid(matches(data.id, namePattern) && !operations.has(data.id));
+    operations.set(data.id, operation(data, data.id));
+  }
+  graph(spec, operations);
+  const scenarios = new Set<string>();
+  for (const item of array(content.tests, 12)) {
+    const scenario = object(item, "name inputs status expected_fields reason");
+    const expected = object(scenario.expected_fields);
+    requireValid(
+      matches(scenario.name, namePattern) &&
+        !scenarios.has(scenario.name) &&
+        canonicalJson(expected).length <= 16000,
+    );
+    scenarios.add(scenario.name);
+    const hasResult = Object.keys(expected).length > 0;
+    const validOutcome =
+      scenario.status === "blocked"
+        ? !hasResult &&
+          [
+            "fixture_unavailable",
+            "stale_source",
+            "case_unavailable",
+            "customer_unavailable",
+          ].includes(scenario.reason as string)
+        : scenario.reason === null &&
+          (scenario.status === "completed"
+            ? hasResult
+            : scenario.status === "awaiting_review" && !hasResult);
+    requireValid(validOutcome);
+    checkPayload(spec.inputs, scenario.inputs);
+  }
+  await verifyWorkflowPins(spec);
+  requireValid((await sha256(content)) === envelope.digest);
+  return value as WorkflowBundle;
+}
+
+export async function validateExtendedBundle(
+  value: unknown,
+  workflowId?: string,
+): Promise<WorkflowBundle> {
+  requireValid(object(value).version === 2);
+  return validateBundle(value, workflowId);
+}
+
+export async function parseWorkflowBundle(
+  source: string,
+): Promise<WorkflowBundle> {
+  try {
+    const value = parseReleaseJson(source, maxExtendedReleaseBytes, 64);
+    requireValid(
+      object(value).version === 2 || encoder.encode(source).length <= 65536,
+    );
+    return await validateBundle(value);
+  } catch {
+    throw invalidRelease("Invalid Studio workflow bundle.");
   }
 }
