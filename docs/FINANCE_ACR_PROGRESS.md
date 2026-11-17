@@ -1,5 +1,27 @@
 # ACR implementation progress
 
+## Remaining-scope dependency checkpoint — 17 November 2026
+
+The user requested completion of the remaining broader business/production work.
+Read-only inspection found no completed answers in the shared C01–C12 register;
+the ACR guardrail worksheet is unanswered, the DSR decision sheet is blank, and
+the DSR happy-path contract is explicitly proposed. The user confirmed that
+updated approved Finance rules and platform bindings are **not available yet**.
+
+Retain the completed synthetic offline application at implementation commit
+`c6e1de0`. Broader Finance rules/change families, SLA/risk/escalation, real-document
+and model requirements, connected data/status services, enterprise identity and
+production runtime bindings remain dependent on their applicable owner decisions.
+DSR remains a separately scoped workflow. No rule, approver, model deployment,
+source query, hosting target, retention period or Springboard write-back behavior
+was invented. Final SAP posting remains Springboard-owned.
+
+This checkpoint made no application changes, installed no dependencies, started
+no services and accessed no live data. Original backend, databases, drafts and
+accepted artifacts remain unchanged. Resume implementation when the completed
+owner documents and relevant service contracts are supplied; keep C01–C12 as the
+decision authority rather than creating a competing policy register.
+
 ## Current post-demo handoff
 
 Desk 0.3.1 is built in `build/finance-acr-business-20261116-r4/project` using the
