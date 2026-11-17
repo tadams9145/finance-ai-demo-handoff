@@ -8,6 +8,13 @@ documents. The corresponding planning commit can be located with
 
 ## Start here
 
+**Collaboration setup update:** Use the dedicated implementation worktree at
+`/Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-worktrees/custom-logic`
+on `codex/custom-logic-integration`. It starts from local `develop`, including the
+planning and collaboration-setup commits. Read [WORKTREE_SETUP.md](WORKTREE_SETUP.md).
+The original application/planning checkpoint below remains historical context.
+Remote setup is pending a destination; this is not a claim of a successful push.
+
 Workspace: `/Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab`.
 Branch at inspection: `codex/visual-workflow-experiment`.
 Application baseline: `16cec31` (clean working tree before these documents).

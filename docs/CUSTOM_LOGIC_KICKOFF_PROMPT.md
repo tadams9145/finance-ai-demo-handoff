@@ -12,8 +12,15 @@ implementation subagents, followed by an independent **GPT-6.2 Astra** reviewer
 at **high** reasoning effort. Do the work, integrate it, test it, document it and
 commit completed milestones locally. Do not stop after producing another plan.
 
-Workspace:
-`/Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab`
+Implementation workspace:
+`/Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-worktrees/custom-logic`
+
+Use its branch `codex/custom-logic-integration`, created from the shared local
+`develop` baseline. The primary repository remains at
+`/Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-lab`; preserve that
+checkout and its active preview. Read `docs/WORKTREE_SETUP.md` for setup status,
+dependency isolation and collaboration rules. Verify these paths and branches
+before work; do not assume a remote has been configured or pushed.
 
 Read these four documents first:
 
