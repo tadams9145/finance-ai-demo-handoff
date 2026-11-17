@@ -410,25 +410,29 @@ test("frozen adoption compares removed older cases and retains original digests 
   const candidate = await freeze(v2, 2);
   const requests = [];
   const mock = async (path, method, body) => {
-    assert.equal(path, "/logic/assistance/test");
+    assert.equal(path, "/logic/assistance/compare");
     assert.equal(method, "POST");
-    const { definition } = JSON.parse(body);
-    requests.push(definition);
+    const { definition, digest, cases } = JSON.parse(body);
+    requests.push({ definition, digest, cases });
     const target = definition.derived[0].expr.args[0].value;
     return {
-      cases: definition.cases.map((sample) => {
-        const remaining = target - sample.inputs.age_minutes;
-        return {
-          id: sample.id,
-          actual: {
-            kind: "output",
-            outputs: {
-              remaining_minutes: remaining,
-              queue: remaining > 0 ? "standard" : "urgent",
+      digest,
+      cases_digest: await logic.sha256(cases),
+      batch: {
+        cases: cases.map((sample) => {
+          const remaining = target - sample.inputs.age_minutes;
+          return {
+            id: sample.id,
+            actual: {
+              kind: "output",
+              outputs: {
+                remaining_minutes: remaining,
+                queue: remaining > 0 ? "standard" : "urgent",
+              },
             },
-          },
-        };
-      }),
+          };
+        }),
+      },
     };
   };
   const result = await logic.compareFrozenExamples(mock, baseline, candidate);
@@ -437,8 +441,12 @@ test("frozen adoption compares removed older cases and retains original digests 
   assert.equal(result.casesDigest, await logic.sha256(v1.cases));
   assert.equal(requests.length, 2);
   assert.deepEqual(
-    requests.map((program) => program.cases.map((case_) => case_.id)),
-    [v1.cases.map((case_) => case_.id), v1.cases.map((case_) => case_.id)],
+    requests.map(({ cases }) => cases),
+    [v1.cases, v1.cases],
+  );
+  assert.deepEqual(
+    requests.map(({ definition }) => definition),
+    [v1, v2],
   );
   const retained = result.results.find(
     ({ sample }) => sample.id === "age-fifty",
@@ -463,4 +471,77 @@ test("frozen adoption compares removed older cases and retains original digests 
     }),
   );
   assert.equal(requests.length, 2);
+});
+
+test("frozen comparison sends a near-limit frozen definition unchanged and rejects unmatched echoed digests", async () => {
+  const first = logic.divisionLogic();
+  const second = structuredClone(first);
+  const filler = (id, length) => ({
+    id,
+    inputs: { padding: "x".repeat(length) },
+    expect: { kind: "input_error", code: "invalid_input" },
+  });
+  first.cases.push(filler("older-long-input", 10000));
+  second.cases.push(
+    ...Array.from({ length: 16 }, (_, index) =>
+      filler(`large-${index}`, 15000),
+    ),
+  );
+  second.cases.push(filler("large-final", 15000));
+  second.cases.push(filler("max-tail", 0));
+  const limit = 256 * 1024;
+  second.cases.at(-1).inputs.padding = "x".repeat(
+    limit - logic.canonicalJson(second).length,
+  );
+  assert.equal(logic.canonicalJson(second).length, limit);
+  const freeze = async (definition, version) => ({
+    id: definition.id,
+    digest: await logic.sha256(definition),
+    version,
+    definition,
+  });
+  const baseline = await freeze(first, 1);
+  const candidate = await freeze(second, 2);
+  const respond = async (path, method, body) => {
+    assert.equal(path, "/logic/assistance/compare");
+    assert.equal(method, "POST");
+    const { definition, digest, cases } = JSON.parse(body);
+    assert.equal(await logic.sha256(definition), digest);
+    assert.deepEqual(cases, first.cases);
+    if (digest === candidate.digest) {
+      assert.equal(logic.canonicalJson(definition).length, limit);
+      assert.ok(body.length > limit);
+      assert.deepEqual(definition, second);
+    }
+    return {
+      digest,
+      cases_digest: await logic.sha256(cases),
+      batch: {
+        cases: cases.map((sample) => ({
+          id: sample.id,
+          actual: sample.expect,
+        })),
+      },
+    };
+  };
+  const comparison = await logic.compareFrozenExamples(
+    respond,
+    baseline,
+    candidate,
+  );
+  assert.equal(comparison.results.length, first.cases.length);
+  for (const field of ["digest", "cases_digest"]) {
+    await assert.rejects(
+      () =>
+        logic.compareFrozenExamples(
+          async (...args) => ({
+            ...(await respond(...args)),
+            [field]: "0".repeat(64),
+          }),
+          baseline,
+          candidate,
+        ),
+      /did not match/,
+    );
+  }
 });
