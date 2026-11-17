@@ -1,5 +1,27 @@
 # Shared baseline and agent worktrees
 
+## Current integration checkpoint
+
+The user authorized integration after custom-logic delivery. Local `develop` now
+includes reviewed `d9e1814` (SDK/runtime 0.10.0, C0–C3 and offline P1–P5).
+The integration checkout is
+`/Users/tyler.a.adams/Developer/ecolab/eva-workflow-studio-worktrees/develop-integration`.
+Use `git rev-parse develop` for its latest commit, which also includes follow-through
+documentation and subsequently reviewed additions. Independent agents should create
+their own new worktrees from `develop`; existing worktrees are not automatically updated.
+
+The feature checkout `custom-logic-complete` retains final-r3 packages and UI under
+its ignored `build/` directory. A new worktree does not receive these artifacts or
+installed dependencies. Original Finance artifacts and demo databases remain at
+their prior paths. All owned demo/test listeners were closed at this checkpoint.
+
+No remote is configured. Local integration is complete for the reviewed custom-logic
+baseline, but it is not a remote backup. An approved repository URL is still needed
+before pushing. The original setup record below is historical; its old preview and
+pre-implementation branch descriptions are not current service or delivery claims.
+
+## Original setup record
+
 17 November 2026. Local collaboration setup for EVA Workflow Studio.
 
 ## Repositories and branches
