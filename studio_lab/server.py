@@ -3,6 +3,7 @@
 import argparse
 import mimetypes
 import os
+import re
 import secrets
 import sqlite3
 import tempfile
@@ -10,6 +11,7 @@ import threading
 from contextlib import ExitStack
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from typing import BinaryIO
 from urllib.parse import unquote, urlsplit
 
 from eva_workflow_sdk import WorkflowBundle
@@ -18,6 +20,7 @@ from fastapi.testclient import TestClient
 from .api import create_app
 from .contracts import Denied
 from .runtime import DatabaseInUse, Studio
+from .strict_json import _body_limit
 
 
 class DevServerError(Exception):
@@ -25,6 +28,52 @@ class DevServerError(Exception):
         super().__init__(message)
         self.code = code
         self.message = message
+
+
+class _BodyError(Exception):
+    def __init__(self, status: int):
+        self.status = status
+
+
+def _read_exact(stream: BinaryIO, body: bytearray, size: int) -> None:
+    left = size
+    while left:
+        chunk = stream.read(min(left, 65536))
+        if not chunk:
+            raise _BodyError(400)
+        body.extend(chunk)
+        left -= len(chunk)
+
+
+def _request_body(stream: BinaryIO, lengths: list[str], transfer: list[str], limit: int) -> bytes:
+    body = bytearray()
+    if not transfer:
+        if not lengths:
+            return b""
+        if len(lengths) != 1 or not re.fullmatch(r"[0-9]+", lengths[0].strip(" \t")):
+            raise _BodyError(400)
+        digits = lengths[0].strip(" \t").lstrip("0") or "0"
+        if len(digits) > len(str(limit)) or int(digits) > limit:
+            raise _BodyError(413)
+        _read_exact(stream, body, int(digits))
+        return bytes(body)
+
+    if lengths or len(transfer) != 1 or transfer[0].strip(" \t").lower() != "chunked":
+        raise _BodyError(400)
+    while True:
+        # Each frame declares only a hexadecimal length. Loopback clients
+        # send JSON without chunk extensions or trailer fields.
+        frame = stream.readline(1025)
+        if len(frame) > 1024 or not re.fullmatch(rb"[0-9a-fA-F]+\r\n", frame):
+            raise _BodyError(400)
+        length = int(frame[:-2], 16)
+        if length + len(body) > limit:
+            raise _BodyError(413)
+        _read_exact(stream, body, length)
+        if stream.read(2) != b"\r\n":
+            raise _BodyError(400)
+        if not length:
+            return bytes(body)
 
 
 def main() -> None:
@@ -91,13 +140,16 @@ def run_server(
             if self.headers.get("Host") not in (f"127.0.0.1:{port}", f"localhost:{port}"):
                 self.send_error(403)
                 return
+            route_path = unquote(urlsplit(self.path).path)
             try:
-                length = int(self.headers.get("Content-Length", "0"))
-            except ValueError:
-                self.send_error(400)
-                return
-            if length < 0 or length > 65536 or self.headers.get("Transfer-Encoding"):
-                self.send_error(413)
+                raw = _request_body(
+                    self.rfile,
+                    self.headers.get_all("Content-Length", []),
+                    self.headers.get_all("Transfer-Encoding", []),
+                    _body_limit(route_path, self.command),
+                )
+            except _BodyError as error:
+                self.send_error(error.status)
                 return
             if self.path.startswith("/api/"):
                 # A transport per request avoids cross-browser cookie sharing.
@@ -107,8 +159,12 @@ def run_server(
                     response = client.request(
                         self.command,
                         self.path,
-                        content=self.rfile.read(length),
-                        headers=dict(self.headers),
+                        content=raw,
+                        headers={
+                            key: value
+                            for key, value in self.headers.items()
+                            if key.lower() not in {"content-length", "transfer-encoding"}
+                        },
                         follow_redirects=False,
                     )
                 self.send_response(response.status_code)
