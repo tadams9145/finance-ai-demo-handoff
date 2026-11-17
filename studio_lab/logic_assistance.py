@@ -104,7 +104,7 @@ def _spreadsheet(source: str, cells: dict[str, str], names: set[str], prefix: st
             return parse_expression(
                 f'div(ref("{left}"),ref("{right}"),{scale},"half_up")', id_prefix=prefix
             )
-    converted = []
+    converted: list[str] = []
     index = 0
     while index < len(expression):
         token = _TOKEN.match(expression, index)
@@ -144,7 +144,7 @@ def _read_rows(source: str, fmt: str) -> list[_JSON]:
         header = next(reader, None)
         if not header or len(header) > 25 or len(set(header)) != len(header):
             raise _conflict("Use unique column headings and no more than 25 columns.")
-        rows = []
+        rows: list[_JSON] = []
         for row in reader:
             if len(row) != len(header) or len(rows) >= 50:
                 raise _conflict("Use at most 50 rows, each matching every column heading.")

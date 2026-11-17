@@ -80,7 +80,7 @@ def prepare_write(
     _, outcome = _outcome(service, team, run, node.id, actor)
     if outcome != prior["reconciled"]:
         raise _integrity()
-    return prior
+    return dict(prior)
 
 
 def _outcome(
@@ -142,7 +142,7 @@ def _ledger_result(
             raise ValueError()
     except (KeyError, ValueError, TypeError):
         raise _integrity() from None
-    return saved["result"]
+    return dict(saved["result"])
 
 
 def _unknown_with_budget(run: dict[str, Any], node_id: str) -> bool:

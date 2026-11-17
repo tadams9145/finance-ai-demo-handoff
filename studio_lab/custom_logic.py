@@ -462,7 +462,7 @@ def publish(
             if frozen["digest"] != record["digest"]:
                 continue
             if entry["acl"] == acl:
-                return frozen
+                return dict(frozen)
             if record["visibility"] == "shared" and entry["acl"]["owner"] == actor:
                 if not _is_shared(service, team, entry):
                     with service.db:
@@ -472,7 +472,7 @@ def publish(
                             team,
                             {"digest": frozen["digest"], "owner": actor},
                         )
-                return frozen
+                return dict(frozen)
         exact = next(
             (entry for entry in pending if entry["frozen"]["digest"] == record["digest"]), None
         )
@@ -501,7 +501,7 @@ def publish(
                         team,
                         {"digest": frozen["digest"], "owner": actor},
                     )
-            return frozen
+            return dict(frozen)
         version = max((entry["frozen"]["version"] for entry in prior + pending), default=0) + 1
         frozen = {
             "id": logic_id,
@@ -539,7 +539,7 @@ def version(service: "Studio", team: str, actor: str, logic_id: str, number: int
             _can_read(service, team, actor, entry["acl"]) or _is_shared(service, team, entry)
         ):
             raise _unavailable()
-        return entry["frozen"]
+        return dict(entry["frozen"])
 
 
 def _entry_for_pin(service: "Studio", team: str, frozen: dict[str, Any]) -> dict[str, Any] | None:

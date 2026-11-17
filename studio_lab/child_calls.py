@@ -206,7 +206,7 @@ def validate_completed(service: "Studio", team: str, child: dict[str, Any]) -> N
 
 
 def read_children(service: "Studio", team: str, parent: dict[str, Any]) -> list[dict[str, Any]]:
-    result = []
+    result: list[dict[str, Any]] = []
     routes = parent.get("_children", {})
     if not routes:
         return result
