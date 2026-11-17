@@ -8,10 +8,11 @@ import re
 import shutil
 import subprocess
 from dataclasses import dataclass
+from time import monotonic
 from typing import TYPE_CHECKING, Any
 
 from . import reviews
-from .contracts import Denied, FieldSpec, check_payload, digest
+from .contracts import Denied, FieldSpec, check_payload, digest, encoded
 
 if TYPE_CHECKING:
     from .runtime import Studio
@@ -271,6 +272,7 @@ def dispatch_synthetic(
     validate_extension(extension)
     if extension["kind"] != "synthetic_service":
         raise _invalid()
+    deadline = monotonic() + extension["limits"]["timeout_ms"] / 1000
     with service.lock:
         _ledger_access(service, team, actor, key)
         reviews.authorize(service, team, actor, "submit")
@@ -280,6 +282,8 @@ def dispatch_synthetic(
             raise Denied(
                 "extension_input", "Supply the declared synthetic-service input."
             ) from None
+        if len(encoded(inputs)) > extension["limits"]["max_bytes"]:
+            raise Denied("extension_budget", "The service input exceeds its byte budget.")
         identity = digest({"extension": digest(extension), "inputs": inputs})
         prior = service.get("synthetic_ledger", key, team, required=False)
         if prior is not None:
@@ -298,9 +302,17 @@ def dispatch_synthetic(
             raise Denied(
                 "extension_output", "The confirmation does not fit the declared output."
             ) from None
+        if len(encoded(result)) > extension["limits"]["max_bytes"]:
+            raise Denied("extension_budget", "The service result exceeds its byte budget.")
+        if monotonic() >= deadline:
+            raise Denied("extension_deadline", "The service deadline expired before its write.")
         service.put(
             "synthetic_ledger", key, team, {"key": key, "intent_digest": identity, "result": result}
         )
+        if monotonic() >= deadline:
+            raise Denied(
+                "outcome_unknown", "Reconcile the original service intent before resuming."
+            )
         return result
 
 
