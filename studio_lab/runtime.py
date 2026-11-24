@@ -664,6 +664,10 @@ class Studio:
                 403,
             )
 
+    @staticmethod
+    def request_key(actor: str, key: str) -> str:
+        return digest(["eva.request.v1", actor, key])
+
     def _admit(
         self,
         team: str,
@@ -679,8 +683,15 @@ class Studio:
             reviews.authorize_submitter(self, team, actor)
             governance.require_active(self, team, release_id)
             request_hash = digest({"release": release_id, "inputs": inputs})
-            prior = self.get("request", key, team, required=False)
+            scoped_key = self.request_key(actor, key)
+            key_digest = digest(["eva.request.owner.v1", key])
+            owner = self.get("request_owner", key_digest, team, required=False)
+            if owner is not None and owner["actor"] != actor:
+                raise Denied("idempotency_conflict", "Use a new request key for this caller.", 409)
+            prior = self.get("request", scoped_key, team, required=False)
             if prior:
+                if prior.get("actor") != actor:
+                    raise Denied("request_integrity", "The request owner failed verification.", 409)
                 original = self.view(team, prior["run_id"])
                 raw = self.get("run", prior["run_id"], team)
                 if raw.get("_parent") != parent:
@@ -780,7 +791,13 @@ class Studio:
                     finance.bind_admission(self, team, actor, release, run)
                 self._event(run, "submitted")
                 self._insert("run", run_id, team, run)
-                self._insert("request", key, team, {"digest": request_hash, "run_id": run_id})
+                self._insert(
+                    "request",
+                    scoped_key,
+                    team,
+                    {"digest": request_hash, "run_id": run_id, "actor": actor},
+                )
+                self._insert("request_owner", key_digest, team, {"actor": actor})
             return self.view(team, run_id)
 
     def submit(

@@ -94,7 +94,9 @@ def _verified_child(
     linked = _parent_link(
         parent, node_id, child["release_id"], child["release_digest"], child["inputs"]
     )
-    request = service.get("request", "child-" + digest(linked), team)
+    request = service.get(
+        "request", service.request_key(parent["_submitter"], "child-" + digest(linked)), team
+    )
     if (
         child.get("_parent") != linked
         or parent.get("_child_intents", {}).get(node_id) != linked

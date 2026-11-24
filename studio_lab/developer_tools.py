@@ -111,7 +111,7 @@ def _submit(
         return None
     finally:
         author.transport = transport
-    prior = studio.get("request", run_key, "lab", required=False)
+    prior = studio.get("request", studio.request_key("author", run_key), "lab", required=False)
     details["admitted_before_replay"] = prior is not None
     if (prior is None) != (case.exercise == "pre_dispatch_timeout"):
         return None
