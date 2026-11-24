@@ -6,6 +6,7 @@ from eva_workflow_sdk.validation import validate
 
 from studio_lab import logic_extensions, runtime
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import approve_fixture, publish_active
 from studio_tests.test_custom_logic_runtime import create_extension_workflow
 
 KINDS = ["scripted-model", "model-gateway", "mcp", "a2a-fixture", "unknown-new-kind"]
@@ -25,7 +26,7 @@ def setup_flow(service, sink):
         }
     )
     service.register("lab", op)
-    service.approve("lab", op.id)
+    approve_fixture(service, "lab", op.id)
     read = {
         "id": "read",
         "kind": "operation",
@@ -87,7 +88,7 @@ def setup_flow(service, sink):
             }
         )
         service.save("lab", child_spec, 0)
-        child = service.publish("lab", "echo", 1)
+        child = publish_active(service, "lab", "echo", 1)
         data["child_releases"] = {child["digest"]: child}
         data["nodes"] += [
             {
@@ -121,7 +122,7 @@ def test_st02_validator_and_runtime_deny_untrusted_connections(
             assert "draft_authority" in codes
             return
         s.save("lab", spec, 0)
-        rel = s.publish("lab", spec.id, 1)
+        rel = publish_active(s, "lab", spec.id, 1)
         run = s.submit("lab", rel["id"], spec.example_input, "origin-probe")
         original = Operation.model_validate
 
@@ -131,6 +132,7 @@ def test_st02_validator_and_runtime_deny_untrusted_connections(
 
         monkeypatch.setattr(Operation, "model_validate", classmethod(proposed))
         monkeypatch.setattr(runtime, "validate", lambda *_: [])
+        monkeypatch.setattr(s, "_assert_approved", lambda *_: None)  # isolate origin defense
         for _ in range(5):
             if not s.work_next():
                 break

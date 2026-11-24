@@ -10,6 +10,7 @@ from test_finance_business_runtime import TIME, begin, changed, decision, worksp
 from examples.finance_review.business import install
 from studio_lab import finance_domain, finance_events
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import install_fixture
 
 
 def event(
@@ -42,7 +43,7 @@ def publish_and_claim(
 def test_return_corrected_reassessment_route_and_external_report(tmp_path: Path) -> None:
     with workspace(tmp_path / "studio.sqlite") as (studio, clients):
         business = FinanceClient(clients["author"])
-        release = install(clients["author"])["id"]
+        release = install_fixture(install, clients["author"])["id"]
         source = finance_domain.example_dossier(TIME)
         returned = changed(source, "105.00")
         acr = returned["acr_id"]
@@ -92,7 +93,7 @@ def test_event_replay_cursor_expiry_and_restart(
     monkeypatch.setattr(finance_events, "MAX_DOWNSTREAM_EVENTS", 2)
     with workspace(path) as (studio, clients):
         business = FinanceClient(clients["author"])
-        release = install(clients["author"])["id"]
+        release = install_fixture(install, clients["author"])["id"]
         dossier = finance_domain.example_dossier(TIME)
         acr = dossier["acr_id"]
         business.update_case(acr, dossier, expected_generation=0, request_key="source-0001")
@@ -140,7 +141,7 @@ def test_event_replay_cursor_expiry_and_restart(
 def test_event_rejects_gap_revision_time_and_viewer_write(tmp_path: Path) -> None:
     with workspace(tmp_path / "studio.sqlite") as (studio, clients):
         business = FinanceClient(clients["author"])
-        release = install(clients["author"])["id"]
+        release = install_fixture(install, clients["author"])["id"]
         dossier = finance_domain.example_dossier(TIME)
         acr = dossier["acr_id"]
         business.update_case(acr, dossier, expected_generation=0, request_key="source-0001")
@@ -213,7 +214,7 @@ def test_assignments_require_supervisor_and_current_eligible_assignee(tmp_path: 
 def test_direct_review_checks_approval_level_and_read_scope(tmp_path: Path) -> None:
     with workspace(tmp_path / "studio.sqlite") as (studio, clients):
         business = FinanceClient(clients["author"])
-        release = install(clients["author"])["id"]
+        release = install_fixture(install, clients["author"])["id"]
         dossier = finance_domain.example_dossier(TIME)
         business.update_case(
             dossier["acr_id"], dossier, expected_generation=0, request_key="source-0001"
@@ -240,7 +241,7 @@ def test_case_and_assignment_acknowledgements_recompute_eligibility(tmp_path: Pa
     with workspace(tmp_path / "studio.sqlite") as (studio, clients):
         business = FinanceClient(clients["author"])
         supervisor = FinanceClient(clients["supervisor"])
-        release = install(clients["author"])["id"]
+        release = install_fixture(install, clients["author"])["id"]
         dossier = finance_domain.example_dossier(TIME)
         acr = dossier["acr_id"]
         business.update_case(acr, dossier, expected_generation=0, request_key="source-0001")

@@ -26,7 +26,10 @@ def demonstrate() -> dict[str, Any]:
     from studio_lab.runtime import Studio
 
     def identities() -> tuple[dict[str, str], dict[str, tuple[str, str]]]:
-        codes = {role: secrets.token_urlsafe(24) for role in ("author", "reviewer", "observer")}
+        codes = {
+            role: secrets.token_urlsafe(24)
+            for role in ("author", "reviewer", "observer", "approver", "publisher")
+        }
         return codes, {code: ("lab", role) for role, code in codes.items()}
 
     bundle = make_bundle()
@@ -37,14 +40,19 @@ def demonstrate() -> dict[str, Any]:
         codes, access = identities()
         service = Studio(database)
         try:
-            with TestClient(create_app(service, fixture_access=access)) as transport:
+            app = create_app(service, fixture_access=access)
+            with TestClient(app) as transport, TestClient(app) as at, TestClient(app) as pt:
+                approver, activator = Client(at), Client(pt)
+                approver.sign_in_fixture(codes["approver"])
+                activator.sign_in_fixture(codes["publisher"])
                 client = Client(cast(Transport, transport))
                 client.sign_in_fixture(codes["author"])
                 legacy = legacy_bundle()
                 old_draft = client.import_bundle(legacy)
                 application = SupplierApproval(client)
-                release = application.install_demo(bundle)
+                release = application.install_demo(bundle, approver=approver, activator=activator)
                 old_release = client.publish(legacy.content.workflow.id, old_draft["revision"])
+                activator.activate(old_release["id"])
                 old_run = client.start_run(old_release["id"], legacy.content.workflow.example_input)
                 assert old_run.result and old_run.result.review == "pending"
                 runs = application.submit(release)
@@ -67,7 +75,11 @@ def demonstrate() -> dict[str, Any]:
         codes, access = identities()
         service = Studio(database)
         try:
-            with TestClient(create_app(service, fixture_access=access)) as transport:
+            app = create_app(service, fixture_access=access)
+            with TestClient(app) as transport, TestClient(app) as at, TestClient(app) as pt:
+                approver, activator = Client(at), Client(pt)
+                approver.sign_in_fixture(codes["approver"])
+                activator.sign_in_fixture(codes["publisher"])
                 client = Client(cast(Transport, transport))
                 client.sign_in_fixture(codes["author"])
                 application = SupplierApproval(client)
@@ -93,7 +105,10 @@ def demonstrate() -> dict[str, Any]:
                 finished = client.get_run(runs["approve"])
                 assert all(finished.receipts[k] == v for k, v in prior_receipts.items())
                 client.sign_in_fixture(codes["author"])
-                assert application.install_demo(bundle) == release
+                assert (
+                    application.install_demo(bundle, approver=approver, activator=activator)
+                    == release
+                )
                 assert application.submit(release) == runs
                 assert client.export_bundle(legacy.content.workflow.id).digest == legacy.digest
                 report.update(

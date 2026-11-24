@@ -18,7 +18,7 @@ class SupplierApproval:
     def __init__(self, client: Client):
         self.client = client
 
-    def install_demo(self, bundle: WorkflowBundle) -> str:
+    def install_demo(self, bundle: WorkflowBundle, *, approver: Client, activator: Client) -> str:
         """Explicit local fixture setup, performed by the synthetic author."""
         identifier = bundle.content.workflow.id
         drafts = [d for d in self.client.workflows() if d["spec"]["id"] == identifier]
@@ -29,8 +29,10 @@ class SupplierApproval:
         else:
             draft = self.client.import_bundle(bundle)
         for operation in bundle.content.operations:
-            self.client.approve(operation.id)
-        return cast(str, self.client.publish(identifier, draft["revision"])["id"])
+            approver.approve(operation.id)
+        release = cast(str, self.client.publish(identifier, draft["revision"])["id"])
+        activator.activate(release)
+        return release
 
     def submit(self, release_id: str) -> dict[str, str]:
         """Stable keys recover these same three runs when this demo is repeated."""

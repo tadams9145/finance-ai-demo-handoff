@@ -33,6 +33,7 @@ from . import (
     custom_logic,
     extension_calls,
     finance,
+    governance,
     logic_extensions,
     reviews,
 )
@@ -98,7 +99,10 @@ class Studio:
         self._event_key = workspace_key(self.db)
         for team in ("lab", "other"):
             for subject, permissions in {
-                "author": ["read", "author", "submit", "synthetic_ledger_write"],
+                "author": ["read", "author", "publish", "submit", "synthetic_ledger_write"],
+                "approver": ["read", "approve_tool"],
+                "publisher": ["read", "publish", "activate", "manage_releases"],
+                "grant_admin": ["read", "manage_grants"],
                 "reviewer": ["read", "review"],
                 "observer": ["read"],
                 "supervisor": ["read", "submit", "finance_assign"],
@@ -115,6 +119,17 @@ class Studio:
                         op.id,
                         team,
                         {"operation": op.model_dump(), "status": "approved"},
+                    )
+                    self.put(
+                        "operation_governance",
+                        op.id,
+                        team,
+                        {
+                            "registered_by": "fixture-producer",
+                            "approved_by": "fixture-qualifier",
+                            "approved_at": self.clock(),
+                            "operation_digest": digest(op),
+                        },
                     )
             if self.get("draft", "service-brief", team, required=False) is None:
                 self.save(team, template(), 0)
@@ -261,7 +276,7 @@ class Studio:
             if r["status"] == "approved"
         }
 
-    def register(self, team: str, op: Operation) -> dict[str, Any]:
+    def register(self, team: str, op: Operation, *, actor: str = "author") -> dict[str, Any]:
         with self.lock:
             finance.verify_operation(op)
             if self.get("operation", op.id, team, required=False):
@@ -277,18 +292,52 @@ class Studio:
             if op.id in BUILTIN_OPERATION_IDS:
                 raise Denied("reserved_operation", "Built-in operation IDs cannot be registered.")
             record: dict[str, Any] = {"operation": op.model_dump(), "status": "draft"}
-            self.put("operation", op.id, team, record)
+            with finance.transaction(self):
+                reviews.authorize(self, team, actor, "author")
+                self._insert("operation", op.id, team, record)
+                governance.registration(self, team, op.model_dump(), actor)
             return record
 
-    def approve(self, team: str, operation_id: str) -> dict[str, Any]:
-        with self.lock:
+    def approve(self, team: str, operation_id: str, *, actor: str | None = None) -> dict[str, Any]:
+        with finance.transaction(self):
+            reviews.authorize(self, team, actor or "", "approve_tool")
+            assert actor is not None
             record = self.get("operation", operation_id, team)
+            owner = self.get("operation_governance", operation_id, team)
+            if owner["registered_by"] == actor:
+                raise Denied(
+                    "independent_approver_required", "The registrant cannot approve this tool.", 403
+                )
             finance.verify_operation(Operation.model_validate(record["operation"]))
+            owner.update(
+                approved_by=actor,
+                approved_at=self.clock(),
+                operation_digest=digest(record["operation"]),
+            )
             record["status"] = "approved"
-            self.put("operation", operation_id, team, record)
+            finance.write(self, team, "operation", operation_id, record)
+            finance.write(self, team, "operation_governance", operation_id, owner)
+            governance.audit(self, team, actor, "approve", operation_id, owner["operation_digest"])
             return record
 
-    def register_connector(self, team: str, pack: ConnectorPack) -> dict[str, Any]:
+    def activate(self, team: str, release_id: str, *, actor: str) -> dict[str, Any]:
+        return governance.transition(self, team, release_id, actor, "activate")
+
+    def quarantine(self, team: str, release_id: str, *, actor: str) -> dict[str, Any]:
+        return governance.transition(self, team, release_id, actor, "quarantine")
+
+    def restore(self, team: str, release_id: str, *, actor: str) -> dict[str, Any]:
+        return governance.transition(self, team, release_id, actor, "restore")
+
+    def grant(self, team: str, subject: str, permission: str, *, actor: str) -> None:
+        governance.grant(self, team, actor, subject, permission, revoke=False)
+
+    def revoke(self, team: str, subject: str, permission: str, *, actor: str) -> None:
+        governance.grant(self, team, actor, subject, permission, revoke=True)
+
+    def register_connector(
+        self, team: str, pack: ConnectorPack, *, actor: str = "author"
+    ) -> dict[str, Any]:
         """Register an entire data-only extension atomically; approval stays separate."""
         with self.lock:
             for op in pack.operations:
@@ -301,11 +350,13 @@ class Studio:
                 raise Denied("reserved_operation", "Built-in operation IDs cannot be registered.")
             if len(self.items("operation", team, -1)) + len(pack.operations) > 100:
                 raise Denied("catalog_limit", "The workspace operation limit was reached.", 409)
-            with self.db:
+            with finance.transaction(self):
+                reviews.authorize(self, team, actor, "author")
                 for op in pack.operations:
                     self._insert(
                         "operation", op.id, team, {"operation": op.model_dump(), "status": "draft"}
                     )
+                    governance.registration(self, team, op.model_dump(), actor)
             return {
                 "id": pack.id,
                 "version": pack.version,
@@ -417,6 +468,8 @@ class Studio:
                     self._insert(
                         "operation", op.id, team, {"operation": op.model_dump(), "status": "draft"}
                     )
+                    governance.registration(self, team, op.model_dump(), actor)
+                governance.author(self, team, spec.id, actor, record["revision"])
                 self._insert("draft", spec.id, team, record)
                 self._insert("suite", spec.id, team, {"tests": preview["tests"]})
             return record
@@ -461,8 +514,8 @@ class Studio:
         actor: str = "author",
     ) -> dict[str, Any]:
         with self.lock:
+            reviews.authorize(self, team, actor, "author")
             if spec.schema_version == 4:
-                reviews.authorize(self, team, actor, "author")
                 custom_logic.workflow_access(self, team, actor, spec)
                 child_calls.verify_releases(self, team, spec, author=actor)
                 extension_calls.validate_extensions(spec)
@@ -485,13 +538,16 @@ class Studio:
                 "revision": revision + 1,
                 "saved_at": now(),
             }
-            self.put("draft", spec.id, team, record)
+            with self.db:
+                finance.write(self, team, "draft", spec.id, record)
+                governance.author(self, team, spec.id, actor, record["revision"])
             return record
 
     def publish(
         self, team: str, workflow_id: str, revision: int, *, actor: str = "author"
     ) -> dict[str, Any]:
         with self.lock:
+            reviews.authorize(self, team, actor, "publish")
             draft = self.get("draft", workflow_id, team)
             if revision != draft["revision"]:
                 raise Denied(
@@ -499,7 +555,6 @@ class Studio:
                 )
             spec = Workflow.model_validate(draft["spec"])
             if spec.schema_version == 4:
-                reviews.authorize(self, team, actor, "author")
                 custom_logic.workflow_access(self, team, actor, spec, qualify=True)
                 child_calls.verify_releases(self, team, spec, author=actor)
                 extension_calls.validate_extensions(spec)
@@ -541,11 +596,13 @@ class Studio:
                     raise Denied(
                         "invalid_release", "Check the frozen release and bundle material."
                     ) from None
-            if finance_pin is None:
-                self.put("release", record["id"], team, record)
-            else:
-                with finance.transaction(self):
-                    self._insert("release", record["id"], team, record)
+            with finance.transaction(self):
+                reviews.authorize(self, team, actor, "publish")
+                for op in pinned.values():
+                    self._assert_approved(team, Operation.model_validate(op))
+                governance.publication(self, team, record, actor, revision)
+                self._insert("release", record["id"], team, record)
+                if finance_pin is not None:
                     self._insert(
                         "finance_release",
                         record["id"],
@@ -570,8 +627,13 @@ class Studio:
 
     def _assert_approved(self, team: str, operation: Operation) -> None:
         current = self.get("operation", operation.id, team, required=False)
+        approval = self.get("operation_governance", operation.id, team, required=False)
         if (
-            current is None
+            not approval
+            or not approval.get("approved_by")
+            or approval["approved_by"] == approval["registered_by"]
+            or approval["operation_digest"] != digest(operation)
+            or current is None
             or current["status"] != "approved"
             or digest(Operation.model_validate(current["operation"])) != digest(operation)
         ):
@@ -593,6 +655,7 @@ class Studio:
         parent: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self.lock:
+            governance.require_active(self, team, release_id)
             request_hash = digest({"release": release_id, "inputs": inputs})
             prior = self.get("request", key, team, required=False)
             if prior:
@@ -889,6 +952,7 @@ class Studio:
             self.put("run", run_id, team, run)
         try:
             self._boundary("claimed", run_id)
+            governance.require_active(self, team, run["release_id"])
             release = self.release(team, run["release_id"])
             if release["digest"] != run["release_digest"]:
                 raise Denied(
@@ -1018,6 +1082,7 @@ class Studio:
                 if epoch is not None
                 else self.get("run", run_id, team)
             )
+            governance.require_active(self, team, run["release_id"])
             execution = run.get("_execution")
             if execution:
                 if epoch is None:
@@ -1402,6 +1467,7 @@ class Studio:
                 self._boundary("before_commit", run_id, node_id)
             # Review checks, the disposition pointer, and the receipt commit together.
             with finance.transaction(self) if is_finance else self.db:
+                governance.require_active(self, team, run["release_id"])
                 if execution:
                     assert epoch is not None
                     self._assert_invocation(

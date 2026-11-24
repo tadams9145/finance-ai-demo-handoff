@@ -12,7 +12,7 @@ from fastapi.testclient import TestClient
 from examples.custom_logic.fixtures import workflow
 from studio_lab.api import create_app
 from studio_lab.runtime import Studio
-from studio_tests.security_fixtures import enroll_test_principal
+from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 
 def test_exact_logic_value_stays_out_of_diagnostics_events_and_failing_span_hook(
@@ -60,7 +60,7 @@ def test_exact_logic_value_stays_out_of_diagnostics_events_and_failing_span_hook
             wf = workflow("note-visibility", frozen.model_dump())
             wf["example_input"] = {"note": "demo"}
             rec = c.save(wf, 0)
-            release = c.publish(wf["id"], rec["revision"])
+            release = publish_active(c, wf["id"], rec["revision"])
             run = c.submit_run(release["id"], {"note": sentinel}, request_key)
             first = c.get_run_events(run.id)
             assert [e.type for e in first.events] == ["submitted"]

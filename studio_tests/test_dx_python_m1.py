@@ -21,7 +21,7 @@ from fastapi.testclient import TestClient
 from studio_lab.api import create_app
 from studio_lab.fixtures import review_template
 from studio_lab.runtime import Studio
-from studio_tests.security_fixtures import enroll_test_principal
+from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 REVIEWER = "synthetic-reviewer-access-code"
 REQUEST_KEY = "integration-intent-001"
@@ -52,7 +52,7 @@ def test_generated_review_pause_reopen_and_approved_receipts(workspace):
     service, transport, client = workspace
     workflow = review_template()
     client.save(workflow, 0)
-    release = client.publish(workflow.id, 1)
+    release = publish_active(client, workflow.id, 1)
     module = generated(client, release)
     run = module["bind"](client).submit({"case_id": "CASE-1042"}, request_key=REQUEST_KEY)
     with pytest.raises(StudioWaitTimeout) as error:
@@ -94,7 +94,7 @@ def test_generated_review_rejects_mismatched_approval(workspace, monkeypatch, fo
     service, _, client = workspace
     workflow = review_template()
     client.save(workflow, 0)
-    release = client.publish(workflow.id, 1)
+    release = publish_active(client, workflow.id, 1)
     binding = generated(client, release)["bind"](client)
     run = binding.submit({"case_id": "CASE-1042"}, request_key=REQUEST_KEY)
     assert service.work_next()
@@ -129,7 +129,7 @@ def test_generated_review_rejects_mismatched_approval(workspace, monkeypatch, fo
 
 def test_exact_branch_and_pinned_release_on_all_snapshots(workspace, monkeypatch):
     service, _, client = workspace
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     module = generated(client, release)
     binding = module["bind"](client)
     assert "WorkflowOutputBranch2" in module
@@ -162,7 +162,7 @@ def test_exact_branch_and_pinned_release_on_all_snapshots(workspace, monkeypatch
 
 def test_invalid_before_dispatch_and_unknown_after_bad_ack(workspace, monkeypatch):
     _, _, client = workspace
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     binding = generated(client, release)["bind"](client)
 
     for body in ({}, {"case_id": 4}, {"case_id": "x" * 2001}):
@@ -228,7 +228,7 @@ def test_rich_inputs_are_validated_and_snapshotted(workspace):
         edges=[],
     )
     client.save(spec, 0)
-    release = client.publish(spec.id, 1)
+    release = publish_active(client, spec.id, 1)
     binding = generated(client, release)["bind"](client)
     snapshot = binding.validate_inputs(valid)
     assert snapshot == valid
@@ -250,7 +250,7 @@ def test_cli_generate_and_inspect_are_pinned_and_redacted(
     workspace, tmp_path, monkeypatch, capsys, reason_code
 ):
     service, transport, client = workspace
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     contract = client.get_release_contract(release["id"])
     source = tmp_path / "release-contract.json"
     source.write_text(contract.dumps())
@@ -319,7 +319,7 @@ def test_cli_generate_and_inspect_are_pinned_and_redacted(
 @pytest.mark.asyncio
 async def test_async_client_reads_pinned_contract(workspace):
     _, transport, client = workspace
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     async with await AsyncClient.connect(transport) as asynchronous:
         assert await asynchronous.get_release_contract(
             release["id"]

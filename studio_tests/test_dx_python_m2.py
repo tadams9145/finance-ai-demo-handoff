@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from studio_lab.api import create_app
 from studio_lab.fixtures import template
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import publish_active
 
 REVIEWER = "synthetic-reviewer-access-code"
 
@@ -120,7 +121,7 @@ def test_nested_directionality_and_type_ranges():
 def test_review_only_change_and_no_condition_literal_leak(tmp_path):
     studio = Studio(tmp_path / "test.sqlite")
     try:
-        rel = studio.publish("lab", "service-brief", 1)
+        rel = publish_active(studio, "lab", "service-brief", 1)
         old = ReleaseContract.model_validate({"schema_version": 1, "release": rel})
         changed = template()
         next(node for node in changed.nodes if node.kind == "condition").equals = "canary-value"
@@ -198,7 +199,7 @@ def test_doctor_live_uses_session_reads_and_exact_digest(tmp_path, monkeypatch, 
 
     studio = Studio(tmp_path / "test.sqlite")
     try:
-        release = studio.publish("lab", "service-brief", 1)
+        release = publish_active(studio, "lab", "service-brief", 1)
         app = create_app(studio, fixture_access={REVIEWER: ("lab", "reviewer")})
         with TestClient(app) as client:
             seen = []

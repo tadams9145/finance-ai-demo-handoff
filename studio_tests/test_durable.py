@@ -11,7 +11,7 @@ from studio_lab.api import create_app
 from studio_lab.checkpoints import LocalCheckpoints
 from studio_lab.contracts import Denied
 from studio_lab.runtime import RetryableFixtureError, Studio
-from studio_tests.security_fixtures import enroll_test_principal
+from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 
 class Crash(BaseException):
@@ -31,7 +31,7 @@ def lab(tmp_path):
 
 def submit(lab, key="durable-key-001", case="CASE-1042"):
     client = lab[3]
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     return client.submit_run(release["id"], {"case_id": case}, key)
 
 
@@ -50,7 +50,7 @@ def test_admission_is_atomic_and_never_executes(lab, monkeypatch):
 
 def test_concurrent_duplicate_submission_and_workers(lab):
     service, _, _, client = lab
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     with ThreadPoolExecutor(max_workers=4) as pool:
         runs = list(
             pool.map(
@@ -75,7 +75,7 @@ def test_concurrent_duplicate_submission_and_workers(lab):
 def test_receipt_commit_before_checkpoint_reuses_evidence_after_restart(tmp_path, node):
     path = tmp_path / "crash.sqlite"
     service = Studio(path)
-    rel = service.publish("lab", "service-brief", 1)
+    rel = publish_active(service, "lab", "service-brief", 1)
     run = service.submit("lab", rel["id"], {"case_id": "CASE-1042"}, "receipt-gap-key")
 
     def boundary(stage, run_id, node_id=""):
@@ -112,7 +112,7 @@ def test_restart_before_dispatch_recovers(tmp_path, stage):
     s = Studio(path)
     r = s.submit(
         "lab",
-        s.publish("lab", "service-brief", 1)["id"],
+        publish_active(s, "lab", "service-brief", 1)["id"],
         {"case_id": "CASE-1043"},
         "before-step-key",
     )
@@ -136,7 +136,10 @@ def test_uncertain_operation_is_never_replayed(tmp_path, stage):
     path = tmp_path / "uncertain.sqlite"
     s = Studio(path)
     r = s.submit(
-        "lab", s.publish("lab", "service-brief", 1)["id"], {"case_id": "CASE-1042"}, "uncertain-key"
+        "lab",
+        publish_active(s, "lab", "service-brief", 1)["id"],
+        {"case_id": "CASE-1042"},
+        "uncertain-key",
     )
 
     def crash(current, *_):
@@ -212,7 +215,7 @@ def test_pending_release_is_pinned_and_revocation_blocks(lab):
 def test_no_public_dispatch_scope_or_checkpoint_controls(lab):
     service, app, transport, client = lab
     run = submit(lab)
-    rel = client.publish("service-brief", 1)["id"]
+    rel = publish_active(client, "service-brief", 1)["id"]
     for extra in (
         {"team": "other"},
         {"epoch": 42},
@@ -282,7 +285,10 @@ def test_checkpoint_scope_and_tamper_block_without_reexecution(tmp_path):
     path = tmp_path / "tamper.sqlite"
     s = Studio(path)
     r = s.submit(
-        "lab", s.publish("lab", "service-brief", 1)["id"], {"case_id": "CASE-1042"}, "tamper-key"
+        "lab",
+        publish_active(s, "lab", "service-brief", 1)["id"],
+        {"case_id": "CASE-1042"},
+        "tamper-key",
     )
 
     def crash(stage, *_):
@@ -311,7 +317,10 @@ def test_recovery_claim_budget_survives_restarts(tmp_path):
     path = tmp_path / "budget.sqlite"
     s = Studio(path)
     r = s.submit(
-        "lab", s.publish("lab", "service-brief", 1)["id"], {"case_id": "CASE-1042"}, "budget-key"
+        "lab",
+        publish_active(s, "lab", "service-brief", 1)["id"],
+        {"case_id": "CASE-1042"},
+        "budget-key",
     )
 
     def crash(stage, *_):
@@ -359,7 +368,7 @@ def test_status_and_new_admission_remain_available_during_dispatch(lab, monkeypa
 
 def test_lost_acceptance_response_replays_same_queued_run(lab, monkeypatch):
     _, _, transport, client = lab
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     original = transport.request
     calls = []
 
@@ -381,7 +390,7 @@ def test_lost_acceptance_response_replays_same_queued_run(lab, monkeypatch):
 
 def test_queue_limit_rejects_atomically(lab):
     service, _, _, client = lab
-    rel = client.publish("service-brief", 1)["id"]
+    rel = publish_active(client, "service-brief", 1)["id"]
     for i in range(100):
         client.submit_run(rel, {"case_id": "CASE-1042"}, f"queued-key-{i:04d}")
     with pytest.raises(StudioRequestError) as error:
@@ -428,7 +437,7 @@ def test_durable_admission_and_receipt_commit_roll_back_atomically(lab):
 def test_step_retry_budget_is_not_reset_by_process_recovery(tmp_path):
     path = tmp_path / "retry-budget.sqlite"
     service = Studio(path)
-    release = service.publish("lab", "service-brief", 1)
+    release = publish_active(service, "lab", "service-brief", 1)
     run = service.submit("lab", release["id"], {"case_id": "CASE-1042"}, "retry-budget-key")
     attempts = []
 
@@ -540,7 +549,7 @@ def test_arbitrary_adapter_denial_is_not_public_evidence(lab, monkeypatch, capsy
         raise Denied("SENSITIVE-CODE", "SENSITIVE-CREDENTIAL")
 
     monkeypatch.setattr(service, "invoke", fail)
-    release = client.publish("service-brief", 1)["id"]
+    release = publish_active(client, "service-brief", 1)["id"]
     if mode == "synchronous":
         run = client.start_run(release, {"case_id": "CASE-1042"})
         reason = "execution_unavailable"
@@ -560,7 +569,7 @@ def test_arbitrary_adapter_denial_is_not_public_evidence(lab, monkeypatch, capsy
 def test_unreadable_terminal_run_does_not_stop_startup_or_queue(tmp_path):
     path = tmp_path / "unreadable-run.sqlite"
     service = Studio(path)
-    release = service.publish("lab", "service-brief", 1)["id"]
+    release = publish_active(service, "lab", "service-brief", 1)["id"]
     old = service.run("lab", release, {"case_id": "CASE-1042"}, "old-record-key")
     queued = service.submit("lab", release, {"case_id": "CASE-1042"}, "queued-record-key")
     with service.db:
@@ -590,7 +599,7 @@ def test_unreadable_terminal_run_does_not_stop_startup_or_queue(tmp_path):
 def test_native_pending_branch_write_recovers_without_calling_branch_again(tmp_path, monkeypatch):
     path = tmp_path / "pending-branch.sqlite"
     service = Studio(path)
-    release = service.publish("lab", "service-brief", 1)["id"]
+    release = publish_active(service, "lab", "service-brief", 1)["id"]
     run = service.submit("lab", release, {"case_id": "CASE-1042"}, "pending-branch-key")
     saved_branch = Event()
     save_checkpoint, save_writes = LocalCheckpoints.put, LocalCheckpoints.put_writes
@@ -635,7 +644,7 @@ def test_native_pending_branch_write_recovers_without_calling_branch_again(tmp_p
 def test_missing_checkpoint_head_is_not_treated_as_fresh_dispatch(tmp_path):
     path = tmp_path / "missing-head.sqlite"
     service = Studio(path)
-    release = service.publish("lab", "service-brief", 1)["id"]
+    release = publish_active(service, "lab", "service-brief", 1)["id"]
     run = service.submit("lab", release, {"case_id": "CASE-1042"}, "missing-head-key")
 
     def crash(stage, *_):

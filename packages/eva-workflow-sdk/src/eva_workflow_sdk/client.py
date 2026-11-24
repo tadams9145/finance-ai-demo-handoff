@@ -686,6 +686,16 @@ class Client:
             raise StudioRequestError("Invalid Studio release response.")
         return cast(ReleaseResponse, release)
 
+    @_mutation
+    def activate(self, release_id: str) -> dict[str, Any]:
+        release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
+        return self._object(
+            "POST",
+            f"/api/releases/{release_id}/activate",
+            {"status": str, "release_digest": str},
+            {},
+        )
+
     def get_release_contract(self, release_id: str) -> ReleaseContract:
         release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
         value = self._call("GET", f"/api/releases/{release_id}/contract")

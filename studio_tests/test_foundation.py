@@ -27,7 +27,7 @@ from examples.supplier_review.consumer import create_review_packet
 from studio_lab.api import create_app
 from studio_lab.developer import run_bundle_tests
 from studio_lab.runtime import Studio
-from studio_tests.security_fixtures import enroll_test_principal
+from studio_tests.security_fixtures import approve_fixture, enroll_test_principal, publish_active
 
 
 @pytest.fixture
@@ -44,8 +44,8 @@ def import_ready(client):
     bundle = make_bundle()
     draft = client.import_bundle(bundle)
     for operation in bundle.content.operations:
-        client.approve(operation.id)
-    release = client.publish(bundle.content.workflow.id, draft["revision"])
+        approve_fixture(client, operation.id)
+    release = publish_active(client, bundle.content.workflow.id, draft["revision"])
     return bundle, draft, release
 
 
@@ -54,10 +54,10 @@ def test_supplier_team_contracts_and_separate_consumer(workspace):
     pack = make_connector()
     assert client.register_connector(pack)["status"] == "draft"
     for op in pack.operations:
-        client.approve(op.id)
+        approve_fixture(client, op.id)
     workflow = make_bundle().content.workflow
     saved = client.save(workflow, 0)
-    release = client.publish(workflow.id, saved["revision"])
+    release = publish_active(client, workflow.id, saved["revision"])
     result = create_review_packet(transport, release["id"], "SUP-01", "consumer-demo-01")
     assert result["status"] == "completed" and result["review"] == "pending"
     assert result["packet"]["profile"]["credit_limit"] == "1250.00"
@@ -105,7 +105,7 @@ def test_import_does_not_approve_operations(workspace):
         if r["operation"]["id"].startswith("supplier.")
     )
     with pytest.raises(StudioRequestError) as error:
-        client.publish(bundle.content.workflow.id, draft["revision"])
+        publish_active(client, bundle.content.workflow.id, draft["revision"])
     assert error.value.status_code == 422
     assert client.history() == []
 
@@ -426,10 +426,10 @@ def test_connector_response_cannot_substitute_approval_targets(workspace):
         client.register_connector(make_connector())
 
 
-def test_pre_sdk_v1_published_records_remain_executable(workspace):
+def test_pre_sdk_v1_changed_release_requires_new_publication(workspace):
     service, _, _, client = workspace
     draft = next(d for d in client.workflows() if d["spec"]["id"] == "service-brief")
-    release = client.publish("service-brief", draft["revision"])
+    release = publish_active(client, "service-brief", draft["revision"])
 
     def old_operation(op):
         result = copy.deepcopy(op)
@@ -452,9 +452,9 @@ def test_pre_sdk_v1_published_records_remain_executable(workspace):
             binding.pop("path", None)
     release["digest"] = digest(release["material"])
     service.put("release", release["id"], "lab", release)
-    run = client.start_run(release["id"], {"case_id": "CASE-1042"})
-    assert run.status == "completed"
-    assert run.result.fields["customer"] == "Northstar Kitchens (fictional)"
+    with pytest.raises(StudioRequestError) as denied:
+        client.start_run(release["id"], {"case_id": "CASE-1042"})
+    assert denied.value.code == "release_inactive"
 
 
 def test_execution_rechecks_nested_paths_if_admission_validator_fails(workspace, monkeypatch):
@@ -468,7 +468,7 @@ def test_execution_rechecks_nested_paths_if_admission_validator_fails(workspace,
             }
     saved = client.save(spec, draft["revision"])
     monkeypatch.setattr("studio_lab.runtime.validate", lambda *_: [])
-    release = client.publish(spec["id"], saved["revision"])
+    release = publish_active(client, spec["id"], saved["revision"])
     run = client.start_run(release["id"], bundle.content.workflow.example_input)
     assert run.status == "blocked" and run.result is None
     assert run.reason.code == "invalid_binding"

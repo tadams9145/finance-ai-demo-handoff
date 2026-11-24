@@ -13,7 +13,7 @@ from studio_lab.api import create_app
 from studio_lab.contracts import Denied
 from studio_lab.fixtures import template
 from studio_lab.runtime import Studio
-from studio_tests.security_fixtures import enroll_test_principal
+from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 AUTHOR = "synthetic-author-access-code"
 REVIEWER = "synthetic-reviewer-access-code"
@@ -63,7 +63,7 @@ def lab(tmp_path):
         client = Client(t)
         spec = workflow()
         client.save(spec, 0)
-        release = client.publish(spec.id, 1)
+        release = publish_active(client, spec.id, 1)
         yield s, app, t, client, release["id"]
     s.close()
 
@@ -234,7 +234,7 @@ def test_restart_review_windows(tmp_path, stage):
     s = Studio(path)
     spec = workflow()
     s.save("lab", spec, 0)
-    rel = s.publish("lab", spec.id, 1)["id"]
+    rel = publish_active(s, "lab", spec.id, 1)["id"]
     run = s.submit("lab", rel, {"case_id": "CASE-1042"}, "restart-request")
 
     def crash(point, *_):
@@ -279,7 +279,7 @@ def test_stale_evidence_after_approval_blocks_continuation(lab):
     spec = workflow()
     next(n for n in spec.nodes if n.kind == "review").review.evidence_max_age_seconds = 60
     c.save(spec, 1)
-    rel = c.publish(spec.id, 2)
+    rel = publish_active(c, spec.id, 2)
     run, packet = wait((*lab[:4], rel["id"]))
     c.sign_in_fixture(REVIEWER)
     c.decide_review(packet.packet.id, request(packet))

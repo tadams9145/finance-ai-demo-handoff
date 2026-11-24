@@ -39,6 +39,8 @@ def _workspace(path: Path) -> Iterator[tuple[Studio, Client, Client, TestClient]
             fixture_access={
                 code: ("lab", "reviewer"),
                 "explicit-offline-test-author": ("lab", "author"),
+                "explicit-offline-test-approver": ("lab", "approver"),
+                "explicit-offline-test-publisher": ("lab", "publisher"),
             },
         )
         with TestClient(app) as author, TestClient(app) as reviewer:
@@ -152,7 +154,11 @@ def _exercise(
     bundle: WorkflowBundle, case: ReviewCase, path: Path, details: dict[str, str | bool]
 ) -> tuple[bool, str]:
     with _workspace(path) as (studio, author, reviewer, transport):
-        release = publish_test_bundle(author, bundle)
+        with TestClient(transport.app) as at, TestClient(transport.app) as pt:
+            approver, activator = Client(at), Client(pt)
+            approver.sign_in_fixture("explicit-offline-test-approver")
+            activator.sign_in_fixture("explicit-offline-test-publisher")
+            release = publish_test_bundle(author, bundle, approver=approver, activator=activator)
         run_key = uuid4().hex
         run = _submit(studio, author, release, run_key, case, details)
         if run is None:

@@ -13,7 +13,7 @@ from studio_lab.api import create_app
 from studio_lab.fixtures import review_template
 from studio_lab.run_events import MAX_RETAINED_EVENTS, append_event
 from studio_lab.runtime import Studio, now
-from studio_tests.security_fixtures import enroll_test_principal
+from studio_tests.security_fixtures import enroll_test_principal, publish_active
 
 REVIEW_CODE = "synthetic-event-reviewer-code"
 
@@ -32,7 +32,7 @@ def workspace(path: Path) -> Iterator[tuple[Studio, TestClient]]:
 
 
 def _submit(studio, transport, key="event-test-key"):
-    release = studio.publish("lab", "service-brief", 1)
+    release = publish_active(studio, "lab", "service-brief", 1)
     client = Client(transport)
     return client.submit_run(release["id"], {"case_id": "CASE-1042"}, key)
 
@@ -136,7 +136,7 @@ def test_scope_and_permissions_are_checked_before_cursor_parsing(tmp_path):
 
 def test_legacy_execution_events_are_metadata_only_and_documented(tmp_path):
     with workspace(tmp_path / "legacy-events.sqlite") as (studio, transport):
-        release = studio.publish("lab", "service-brief", 1)
+        release = publish_active(studio, "lab", "service-brief", 1)
         run = Client(transport).start_run(release["id"], {"case_id": "CASE-1042"})
         response = transport.get(_path(run.id))
         assert response.status_code == 200
@@ -267,7 +267,7 @@ def test_failed_publish_transaction_does_not_commit_result_receipt_or_event(tmp_
 
 def test_failed_admission_transaction_rolls_back_event_and_run(tmp_path):
     with workspace(tmp_path / "admission-rollback.sqlite") as (studio, transport):
-        release = studio.publish("lab", "service-brief", 1)
+        release = publish_active(studio, "lab", "service-brief", 1)
         client = Client(transport)
         studio.db.execute(
             """CREATE TRIGGER fail_run_admission BEFORE INSERT ON documents
@@ -294,7 +294,7 @@ def test_failed_review_transaction_rolls_back_decision_and_event_then_replays_on
     with workspace(tmp_path / "review-rollback.sqlite") as (studio, transport):
         spec = review_template()
         studio.save("lab", spec, 0)
-        release = studio.publish("lab", spec.id, 1)
+        release = publish_active(studio, "lab", spec.id, 1)
         author = Client(transport)
         run = author.submit_run(release["id"], spec.example_input, "review-event-key")
         assert studio.work_next()

@@ -22,7 +22,7 @@ from pydantic import ValidationError
 
 from studio_lab.api import create_app
 from studio_lab.runtime import Studio
-from studio_tests.security_fixtures import enroll_test_principal
+from studio_tests.security_fixtures import approve_fixture, enroll_test_principal, publish_active
 
 
 @pytest.fixture
@@ -76,13 +76,13 @@ def test_single_registration_and_approval_validate_response(workspace, mutation)
     assert caught.value.__context__ is None
     record["status"] = "draft"
     with pytest.raises(StudioRequestError):
-        client.approve(op.id)
+        approve_fixture(client, op.id)
 
 
 @pytest.mark.parametrize("method", ["run", "start_run"])
 def test_run_checks_input_identity_even_with_matching_release(workspace, method):
     _, _, client = workspace
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     run = client.run(release["id"], {"case_id": "CASE-1043"})
     respond(client, run)
     with pytest.raises(StudioRequestError, match="request inputs") as caught:
@@ -94,7 +94,7 @@ def test_run_checks_input_identity_even_with_matching_release(workspace, method)
 @pytest.mark.parametrize("method", ["inspect", "get_run"])
 def test_run_inspection_refuses_inconsistent_state(workspace, method):
     _, _, client = workspace
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     run = client.run(release["id"], {"case_id": "CASE-1042"})
     respond(client, {**run, "id": "run_" + "d" * 24})
     with pytest.raises(StudioRequestError):
@@ -107,7 +107,7 @@ def test_run_inspection_refuses_inconsistent_state(workspace, method):
 @pytest.mark.parametrize("method", ["evidence", "get_evidence"])
 def test_evidence_refuses_substitution_or_invalid_digest_without_payload(workspace, method):
     _, _, client = workspace
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     run = client.run(release["id"], {"case_id": "CASE-1042"})
     receipt_id = run["result"]["receipt_id"]
     receipt = client.evidence(run["id"], receipt_id)
@@ -151,7 +151,7 @@ def test_number_enum_fixture_and_replay_agree_on_portable_json_numbers(workspace
     _, _, client = workspace
     operation = numeric_fixture()
     client.register(operation)
-    client.approve(operation.id)
+    approve_fixture(client, operation.id)
     spec = Workflow(
         schema_version=2,
         id="numeric-review",
@@ -176,7 +176,7 @@ def test_number_enum_fixture_and_replay_agree_on_portable_json_numbers(workspace
         edges=[Edge(source="read", target="save")],
     )
     draft = client.save(spec, 0)
-    release = client.publish(spec.id, draft["revision"])
+    release = publish_active(client, spec.id, draft["revision"])
     run = client.start_run(release["id"], {"value": 1}, "portable-number-01")
     assert run.status == "completed" and run.result is not None
     assert run.result.fields == {"sample": 1.0}

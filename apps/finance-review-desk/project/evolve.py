@@ -20,7 +20,9 @@ def _load_bundle(root: Path, name: str) -> WorkflowBundle:
     return WorkflowBundle.load((root / name).read_bytes())
 
 
-def _register_operations(client: Client, operations: Sequence[Operation]) -> None:
+def _register_operations(
+    client: Client, operations: Sequence[Operation], *, approver: Client | None = None
+) -> None:
     registered = {item["operation"]["id"]: item for item in client.catalog()}
     for operation in operations:
         existing = registered.get(operation.id)
@@ -31,7 +33,9 @@ def _register_operations(client: Client, operations: Sequence[Operation]) -> Non
         if existing is None:
             client.register(operation)
         if existing is None or existing["status"] != "approved":
-            client.approve(operation.id)
+            if approver is None:
+                raise ValueError("Have an independent approver qualify staged operations first.")
+            approver.approve(operation.id)
 
 
 def _verify_versioned_operations(baseline: WorkflowBundle, candidate: WorkflowBundle) -> None:
@@ -43,16 +47,27 @@ def _verify_versioned_operations(baseline: WorkflowBundle, candidate: WorkflowBu
         raise ValueError("The candidate must use the versioned Finance v2 operations.")
 
 
-def stage_operations(client: Client, project_root: Path) -> None:
+def stage_operations(
+    client: Client,
+    project_root: Path,
+    *,
+    approver: Client | None = None,
+    activator: Client | None = None,
+) -> None:
     """Register and approve the versioned operations for manual visual authoring."""
     baseline = _load_bundle(project_root, "workflow.bundle.json")
     v2 = _load_bundle(project_root, "workflow.v2.bundle.json")
     _verify_versioned_operations(baseline, v2)
-    _register_operations(client, v2.content.operations)
+    _register_operations(client, v2.content.operations, approver=approver)
 
 
 def publish_candidate(
-    client: Client, project_root: Path, *, breaking: bool = False
+    client: Client,
+    project_root: Path,
+    *,
+    breaking: bool = False,
+    approver: Client | None = None,
+    activator: Client | None = None,
 ) -> ReleaseContract:
     """Publish the checked candidate using the authenticated SDK client and current draft."""
     baseline = _load_bundle(project_root, "workflow.bundle.json")
@@ -70,12 +85,14 @@ def publish_candidate(
     if current not in (expected, content.workflow):
         raise ValueError("The Finance draft has other edits. Use a disposable Finance seed.")
 
-    _register_operations(client, content.operations)
+    _register_operations(client, content.operations, approver=approver)
     if not client.validate(content.workflow)["valid"]:
         raise ValueError("The Finance candidate failed Studio validation.")
     if current != content.workflow:
         draft = client.save(content.workflow, draft["revision"])
     release = client.publish(content.workflow.id, draft["revision"])
+    if activator is not None:
+        activator.activate(release["id"])
     contract = client.get_release_contract(release["id"])
     if contract.release.digest != release["digest"]:
         raise ValueError("The published release contract does not match Studio's release response.")

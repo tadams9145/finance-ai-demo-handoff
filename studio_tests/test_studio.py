@@ -12,7 +12,7 @@ from studio_lab.contracts import Denied, digest
 from studio_lab.fixtures import template
 from studio_lab.runtime import Studio
 from studio_lab.sdk import Client
-from studio_tests.security_fixtures import enroll_test_principal
+from studio_tests.security_fixtures import approve_fixture, enroll_test_principal, publish_active
 
 
 @pytest.fixture
@@ -31,7 +31,7 @@ def post(lab, path, body):
 
 
 def publish(lab):
-    return lab[3].publish("service-brief", 1)
+    return publish_active(lab[3], "service-brief", 1)
 
 
 def new_run(lab, case="CASE-1042", key="test-request"):
@@ -103,12 +103,12 @@ def test_published_version_is_pinned_and_save_conflict_is_non_destructive(lab):
     assert conflicting.status_code == 409
     assert lab[3].workflows()[0]["revision"] == 2
     old = lab[3].run(release["id"], {"case_id": "CASE-1042"})
-    newer = lab[3].publish("service-brief", 2)
+    newer = publish_active(lab[3], "service-brief", 2)
     new = lab[3].run(newer["id"], {"case_id": "CASE-1042"})
     assert "summary" in old["result"]["fields"]
     assert "case" in new["result"]["fields"]
     assert newer["version"] == 2
-    assert lab[3].publish("service-brief", 2)["id"] == newer["id"]
+    assert publish_active(lab[3], "service-brief", 2)["id"] == newer["id"]
 
 
 @pytest.mark.parametrize("case", ["CASE-1042", "CASE-STALE"])
@@ -478,7 +478,7 @@ def test_completed_run_cannot_be_forced_to_execute_another_step(lab):
 def test_restart_preserves_runs_and_blocks_interruption_without_retry(tmp_path):
     path = tmp_path / "restart.sqlite"
     service = Studio(path)
-    release = service.publish("lab", "service-brief", 1)
+    release = publish_active(service, "lab", "service-brief", 1)
     run = service.run("lab", release["id"], {"case_id": "CASE-1042"}, "keep-key")
     interrupted = copy.deepcopy(service.get("run", run["id"], "lab"))
     interrupted.update(
@@ -538,10 +538,10 @@ def test_sdk_reusable_operation_builds_second_workflow_without_core_changes(lab)
         "edges": [{"source": "policy", "target": "result"}],
     }
     assert not lab[3].validate(spec)["valid"]
-    lab[3].approve(operation["id"])
+    approve_fixture(lab[3], operation["id"])
     assert lab[3].validate(spec)["valid"]
     saved = lab[3].save(spec, 0)
-    release = lab[3].publish(spec["id"], saved["revision"])
+    release = publish_active(lab[3], spec["id"], saved["revision"])
     run = lab[3].run(release["id"], {"region": "Midwest"})
     assert run["result"]["fields"] == {"response_window": "Next business day"}
     assert (

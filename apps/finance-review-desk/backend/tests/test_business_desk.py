@@ -20,6 +20,7 @@ from examples.finance_review import business, catalog
 from studio_lab.api import create_app as studio_app
 from studio_lab.finance_domain import POLICY_DIGEST, demo_policy, example_dossier
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import install_fixture
 
 _CASES = "/desk/business/cases"
 _ASSESSMENTS = "/desk/business/assessments"
@@ -389,7 +390,9 @@ def test_business_claim_reopen_reads_authoritative_supersession(tmp_path: Path) 
 
         publisher = client_factory()
         publisher.sign_in_fixture(author_code)
-        contract = publisher.get_release_contract(business.install(publisher)["id"])
+        contract = publisher.get_release_contract(
+            install_fixture(business.install, publisher)["id"]
+        )
         desk_db = tmp_path / "business.sqlite"
         app = create_app(
             client_factory=client_factory,
@@ -552,7 +555,9 @@ def test_cached_business_records_require_current_finance_read_grant(tmp_path: Pa
 
         publisher = client_factory()
         publisher.sign_in_fixture(author_code)
-        contract = publisher.get_release_contract(business.install(publisher)["id"])
+        contract = publisher.get_release_contract(
+            install_fixture(business.install, publisher)["id"]
+        )
         desk_db = tmp_path / "business.sqlite"
         app = create_app(
             client_factory=client_factory,

@@ -21,6 +21,7 @@ from examples.finance_review.catalog import install, operations, queue_records, 
 from examples.finance_review.evolution import make_bundle as make_candidate
 from studio_lab.api import create_app as studio_app
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import approve_fixture, install_fixture, publish_active
 
 _RELEASE_ID = "rel_" + "1" * 24
 _COOKIE = "finance_desk_session"
@@ -534,7 +535,7 @@ def test_v1_pending_review_and_exact_handoff_survive_adoption(tmp_path: Path) ->
 
         publisher = client_factory()
         publisher.sign_in_fixture(author_code)
-        release = publisher.get_release_contract(install(publisher)["id"])
+        release = publisher.get_release_contract(install_fixture(install, publisher)["id"])
         author = browser(release)
         author_headers = sign_in(author, author_code)
         response = author.post(
@@ -551,13 +552,13 @@ def test_v1_pending_review_and_exact_handoff_survive_adoption(tmp_path: Path) ->
         content = make_candidate().content
         for operation in content.operations:
             publisher.register(operation)
-            publisher.approve(operation.id)
+            approve_fixture(publisher, operation.id)
         current = next(
             row for row in publisher.workflows() if row["spec"]["id"] == content.workflow.id
         )
         draft = publisher.save(content.workflow, current["revision"])
         revised = publisher.get_release_contract(
-            publisher.publish(content.workflow.id, draft["revision"])["id"]
+            publish_active(publisher, content.workflow.id, draft["revision"])["id"]
         )
         reviewer = browser(revised, adopt=True)
         reviewer_headers = sign_in(reviewer, reviewer_code)

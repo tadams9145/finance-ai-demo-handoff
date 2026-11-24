@@ -10,7 +10,7 @@ from eva_workflow_sdk.bundles import ConnectorPack, WorkflowBundle
 from eva_workflow_sdk.event_models import EVENT_CURSOR_PATTERN, EventPage
 from eva_workflow_sdk.logic_contract import FrozenLogic
 from eva_workflow_sdk.models import Evidence, RunId, RunView
-from eva_workflow_sdk.release_contract import ReleaseContract, ReleaseRecord
+from eva_workflow_sdk.release_contract import ReleaseContract, ReleaseId, ReleaseRecord
 from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
 from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
@@ -24,6 +24,7 @@ from . import (
     extension_calls,
     finance,
     finance_events,
+    governance,
     logic_assistance_api,
     reviews,
 )
@@ -180,7 +181,15 @@ def create_app(
             reviews.authorize(service, record["team"], record["subject"], "read")
             if request.method != "GET" and request.url.path != "/api/session/identity":
                 permission = (
-                    "review"
+                    "approve_tool"
+                    if request.url.path.startswith("/api/operations/")
+                    and request.url.path.endswith("/approve")
+                    else "activate"
+                    if request.url.path.startswith("/api/releases/")
+                    and request.url.path.endswith("/activate")
+                    else "publish"
+                    if request.url.path.endswith("/publish")
+                    else "review"
                     if request.url.path.startswith("/api/reviews/")
                     else "finance_assign"
                     if request.url.path.startswith("/api/finance/")
@@ -318,24 +327,24 @@ def create_app(
         return records
 
     @app.post("/api/operations", status_code=201, response_model=OperationRecord)
-    def register(body: Operation, team: Team) -> dict[str, Any]:
-        return service.register(team, body)
+    def register(body: Operation, request: Request, team: Team) -> dict[str, Any]:
+        return service.register(team, body, actor=subject(request))
 
     @app.post("/api/operations/{operation_id}/approve", response_model=OperationRecord)
-    def approve(operation_id: str, team: Team) -> dict[str, Any]:
-        return service.approve(team, operation_id)
+    def approve(operation_id: str, request: Request, team: Team) -> dict[str, Any]:
+        return service.approve(team, operation_id, actor=subject(request))
 
     @app.post("/api/connectors", status_code=201, response_model=ConnectorRecord)
-    def connector(body: ConnectorPack, team: Team) -> dict[str, Any]:
-        return service.register_connector(team, body)
+    def connector(body: ConnectorPack, request: Request, team: Team) -> dict[str, Any]:
+        return service.register_connector(team, body, actor=subject(request))
 
     @app.post("/api/imports/preview", response_model=ImportPreviewRecord)
     def import_preview(body: ImportRequest, team: Team) -> dict[str, Any]:
         return service.import_preview(team, body.document)
 
     @app.post("/api/imports", status_code=201, response_model=DraftRecord)
-    def import_workflow(body: ImportRequest, team: Team) -> dict[str, Any]:
-        return service.import_workflow(team, body.document)
+    def import_workflow(body: ImportRequest, request: Request, team: Team) -> dict[str, Any]:
+        return service.import_workflow(team, body.document, actor=subject(request))
 
     @app.get("/api/workflows/{workflow_id}/bundle", response_model=WorkflowBundle)
     def export_bundle(workflow_id: str, request: Request, team: Team) -> dict[str, Any]:
@@ -517,6 +526,14 @@ def create_app(
         return JSONResponse(
             service.publish(team, workflow_id, body.revision, actor=subject(request))
         )
+
+    @app.post("/api/releases/{release_id}/activate", response_model=governance.ReleaseGovernance)
+    def activate(release_id: ReleaseId, request: Request, team: Team) -> dict[str, Any]:
+        return service.activate(team, release_id, actor=subject(request))
+
+    @app.get("/api/releases/{release_id}/governance", response_model=governance.ReleaseGovernance)
+    def release_governance(release_id: ReleaseId, team: Team) -> dict[str, Any]:
+        return governance.state(service, team, release_id)
 
     @app.get("/api/releases", response_model=list[ReleaseSummary])
     def releases(team: Team) -> list[dict[str, Any]]:

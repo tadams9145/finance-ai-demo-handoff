@@ -193,7 +193,14 @@ def save_workflow(client, workflow, revision=0):
 
 
 def publish_workflow(client, name, revision=1):
-    return client.post(f"/api/workflows/{name}/publish", json={"revision": revision})
+    response = client.post(f"/api/workflows/{name}/publish", json={"revision": revision})
+    if response.status_code == 200:
+        from eva_workflow_sdk import Client
+
+        from studio_tests.security_fixtures import activate_fixture
+
+        activate_fixture(Client(client), response.json())
+    return response
 
 
 def submit(client, release, inputs, key):

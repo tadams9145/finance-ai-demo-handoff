@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 from examples.custom_logic.fixtures import result, support, support_input, workflow
 from studio_lab.api import create_app
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import publish_active
 
 AUTHOR = "fictional-custom-logic-author"
 REVIEWER = "fictional-custom-logic-reviewer"
@@ -94,7 +95,7 @@ def test_reconcile_custom_logic_save_publish_and_decision_after_response_loss(tm
                 headers=headers,
             )
             response.raise_for_status()
-            release = author_client.publish("ticket-intake", response.json()["revision"])
+            release = publish_active(author_client, "ticket-intake", response.json()["revision"])
             run = author_client.submit_run(release["id"], support_input(32), "intent-logic-ack")
             assert service.work_next()
             packet_summary = author_client.get_run(run.id).approval

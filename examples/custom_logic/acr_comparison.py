@@ -67,7 +67,7 @@ def _snapshot(
     return dossier
 
 
-def _candidate_release(author: Client) -> tuple[ReleaseContract, FrozenLogic]:
+def _candidate_release(author: Client, activator: Client) -> tuple[ReleaseContract, FrozenLogic]:
     definition = rule_definition()
     saved = author.save_logic_definition(
         definition, revision=0, visibility="private", workflow_id=CANDIDATE_WORKFLOW
@@ -108,6 +108,7 @@ def _candidate_release(author: Client) -> tuple[ReleaseContract, FrozenLogic]:
     }
     draft = author.save(spec, 0)
     published = author.publish(CANDIDATE_WORKFLOW, draft["revision"])
+    activator.activate(published["id"])
     contract = author.get_release_contract(published["id"])
     material = contract.release.material
     _require(
@@ -122,8 +123,10 @@ def _candidate_release(author: Client) -> tuple[ReleaseContract, FrozenLogic]:
     return contract, frozen
 
 
-def _authority_release(author: Client) -> ReleaseContract:
-    contract = author.get_release_contract(business.install(author)["id"])
+def _authority_release(author: Client, approver: Client, activator: Client) -> ReleaseContract:
+    contract = author.get_release_contract(
+        business.install(author, approver=approver, activator=activator)["id"]
+    )
     material = contract.release.material
     _require(
         contract.schema_version == 1
@@ -362,9 +365,11 @@ def _checked_source(source: dict[str, Any], dossier: dict[str, Any], generation:
     )
 
 
-def _rehearse(studio: Studio, author: Client, reviewer: Client) -> dict[str, Any]:
-    authority = _authority_release(author)
-    candidate, frozen = _candidate_release(author)
+def _rehearse(
+    studio: Studio, author: Client, reviewer: Client, approver: Client, activator: Client
+) -> dict[str, Any]:
+    authority = _authority_release(author, approver, activator)
+    candidate, frozen = _candidate_release(author, activator)
     finance = FinanceClient(author)
 
     def register(dossier: dict[str, Any], key: str, *, previous: int = 0) -> dict[str, Any]:
@@ -652,6 +657,8 @@ def run_rehearsal() -> dict[str, Any]:
     fixture_access = {
         "synthetic-acr-author-local": ("lab", "author"),
         "synthetic-acr-reviewer-local": ("lab", "reviewer"),
+        "synthetic-acr-approver-local": ("lab", "approver"),
+        "synthetic-acr-publisher-local": ("lab", "publisher"),
     }
     with TemporaryDirectory(prefix="eva-acr-comparison-") as directory:
         studio = Studio(Path(directory) / "study.sqlite")
@@ -661,12 +668,18 @@ def run_rehearsal() -> dict[str, Any]:
             with (
                 TestClient(app) as author_http,
                 TestClient(app) as reviewer_http,
+                TestClient(app) as approver_http,
+                TestClient(app) as activator_http,
+                Client(approver_http) as approver,
+                Client(activator_http) as activator,
                 Client(author_http) as author,
                 Client(reviewer_http) as reviewer,
             ):
                 author.sign_in_fixture("synthetic-acr-author-local")
                 reviewer.sign_in_fixture("synthetic-acr-reviewer-local")
-                return _rehearse(studio, author, reviewer)
+                approver.sign_in_fixture("synthetic-acr-approver-local")
+                activator.sign_in_fixture("synthetic-acr-publisher-local")
+                return _rehearse(studio, author, reviewer, approver, activator)
         finally:
             studio.close()
 

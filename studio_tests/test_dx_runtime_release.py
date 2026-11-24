@@ -19,6 +19,7 @@ from fastapi.testclient import TestClient
 
 from studio_lab.api import create_app
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import approve_fixture, publish_active
 
 
 @pytest.fixture
@@ -38,7 +39,7 @@ def read_as(app, team="lab", subject="observer"):
 
 def test_contract_pins_the_published_draft_and_catalog(workspace):
     studio, app = workspace
-    original = studio.publish("lab", "service-brief", 1)
+    original = publish_active(studio, "lab", "service-brief", 1)
     draft = studio.get("draft", "service-brief", "lab")
     draft["spec"]["name"] = "Changed draft"
     saved = studio.save("lab", Workflow.model_validate(draft["spec"]), draft["revision"])
@@ -77,7 +78,7 @@ def test_contract_pins_the_published_draft_and_catalog(workspace):
 
 def test_release_endpoints_use_session_read_and_team_scope(workspace):
     studio, app = workspace
-    release = studio.publish("lab", "service-brief", 1)
+    release = publish_active(studio, "lab", "service-brief", 1)
     root = f"/api/releases/{release['id']}"
     paths = [root + "/contract", root + "/integration?language=python"]
     with TestClient(app) as unsigned, read_as(app, "other") as other, read_as(app) as observer:
@@ -97,7 +98,7 @@ def test_integration_returns_exact_offline_generator_files(workspace, language):
     from eva_workflow_sdk.integration import generate_integration_project
 
     studio, app = workspace
-    release = studio.publish("lab", "service-brief", 1)
+    release = publish_active(studio, "lab", "service-brief", 1)
     changes = studio.db.total_changes
     with read_as(app) as client:
         root = f"/api/releases/{release['id']}"
@@ -111,7 +112,7 @@ def test_integration_returns_exact_offline_generator_files(workspace, language):
 
 def test_contract_rejects_versions_tampering_and_malformed_graphs(workspace):
     studio, app = workspace
-    release = studio.publish("lab", "service-brief", 1)
+    release = publish_active(studio, "lab", "service-brief", 1)
     good = {"schema_version": 1, "release": release}
     for version in [None, True, 1.0, 2, "1"]:
         with pytest.raises(ValueError, match="Invalid release contract"):
@@ -159,7 +160,7 @@ def test_release_can_exceed_portable_bundle_limit(workspace):
             }
         )
         studio.register("lab", operation)
-        studio.approve("lab", operation.id)
+        approve_fixture(studio, "lab", operation.id)
         operations.append(operation)
     spec = Workflow(
         id="large-release",
@@ -187,7 +188,7 @@ def test_release_can_exceed_portable_bundle_limit(workspace):
         edges=[Edge(source="first", target="second"), Edge(source="second", target="publish")],
     )
     studio.save("lab", spec, 0)
-    release = studio.publish("lab", spec.id, 1)
+    release = publish_active(studio, "lab", spec.id, 1)
     with read_as(app) as client:
         response = client.get(f"/api/releases/{release['id']}/contract")
     assert response.status_code == 200
@@ -230,7 +231,7 @@ def test_projection_bounds_block_before_saving_a_result_or_proposal(workspace, m
         edges=edges,
     )
     studio.save("lab", spec, 0)
-    release = studio.publish("lab", spec.id, 1)
+    release = publish_active(studio, "lab", spec.id, 1)
     if mode == "legacy":
         run = studio.run("lab", release["id"], inputs, "projection-legacy")
     else:

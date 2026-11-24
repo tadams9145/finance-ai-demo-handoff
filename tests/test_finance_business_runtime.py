@@ -20,6 +20,7 @@ from studio_lab.contracts import Denied
 from studio_lab.developer import run_bundle_tests
 from studio_lab.finance_models import CaseUpdate
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import install_fixture, publish_active
 
 TIME = "2026-11-16T12:00:00Z"
 
@@ -107,7 +108,7 @@ def test_published_result_and_claim_match_exact_review(
     with workspace(tmp_path / "studio.sqlite") as (studio, clients):
         author = clients["author"]
         business = FinanceClient(author)
-        release = install(author)["id"]
+        release = install_fixture(install, author)["id"]
         dossier = changed(finance_domain.example_dossier(TIME), requested)
         case = business.update_case(
             dossier["acr_id"], dossier, expected_generation=0, request_key="source-0001"
@@ -139,7 +140,7 @@ def test_material_update_blocks_direct_review_and_preserves_exact_replay(tmp_pat
     path = tmp_path / "studio.sqlite"
     with workspace(path) as (studio, clients):
         business = FinanceClient(clients["author"])
-        release = install(clients["author"])["id"]
+        release = install_fixture(install, clients["author"])["id"]
         dossier = finance_domain.example_dossier(TIME)
         acr = dossier["acr_id"]
         original = business.update_case(
@@ -196,7 +197,7 @@ def test_case_change_in_publish_commit_window_prevents_result(
 ) -> None:
     with workspace(tmp_path / "studio.sqlite") as (studio, clients):
         business = FinanceClient(clients["author"])
-        release = install(clients["author"])["id"]
+        release = install_fixture(install, clients["author"])["id"]
         dossier = finance_domain.example_dossier(TIME)
         acr = dossier["acr_id"]
         business.update_case(acr, dossier, expected_generation=0, request_key="source-0001")
@@ -235,7 +236,7 @@ def test_source_time_and_coverage_are_checked_before_admission(
 ) -> None:
     with workspace(tmp_path / "studio.sqlite") as (_studio, clients):
         author = clients["author"]
-        release = install(author)["id"]
+        release = install_fixture(install, author)["id"]
         dossier = finance_domain.example_dossier(
             (datetime.fromisoformat(TIME) - timedelta(seconds=age)).isoformat()
         )
@@ -253,7 +254,7 @@ def test_source_time_and_coverage_are_checked_before_admission(
 def test_source_cutoff_and_wrong_role_on_direct_decision(tmp_path: Path) -> None:
     with workspace(tmp_path / "studio.sqlite") as (studio, clients):
         business = FinanceClient(clients["author"])
-        release = install(clients["author"])["id"]
+        release = install_fixture(install, clients["author"])["id"]
         source = (datetime.fromisoformat(TIME) - timedelta(seconds=1800)).isoformat()
         dossier = finance_domain.example_dossier(source)
         business.update_case(
@@ -317,11 +318,11 @@ def test_pinned_operation_workflow_and_artifact_refuse_changes(
     with workspace(tmp_path / "studio.sqlite") as (studio, clients):
         author = clients["author"]
         bundle = make_bundle()
-        release = install(author)
+        release = install_fixture(install, author)
         renamed = bundle.content.workflow.model_copy(update={"id": "unsafe-acr-copy"})
         copy = studio.save("lab", renamed, 0)
         with pytest.raises(Denied) as mismatch:
-            studio.publish("lab", renamed.id, copy["revision"])
+            publish_active(studio, "lab", renamed.id, copy["revision"])
         assert mismatch.value.code == "finance_release_untrusted"
         assess = next(
             op for op in bundle.content.operations if op.id == finance_domain.ASSESS_OPERATION

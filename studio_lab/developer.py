@@ -12,7 +12,9 @@ from eva_workflow_sdk.client import Transport
 from eva_workflow_sdk.contracts import comparison_key, digest
 
 
-def publish_test_bundle(client: Client, bundle: WorkflowBundle) -> str:
+def publish_test_bundle(
+    client: Client, bundle: WorkflowBundle, *, approver: Client, activator: Client
+) -> str:
     workflow = bundle.content.workflow
     existing = next((d for d in client.workflows() if d["spec"]["id"] == workflow.id), None)
     if existing:
@@ -29,8 +31,10 @@ def publish_test_bundle(client: Client, bundle: WorkflowBundle) -> str:
     else:
         draft = client.import_bundle(bundle)
     for op in bundle.content.operations:
-        client.approve(op.id)
-    return client.publish(workflow.id, draft["revision"])["id"]
+        approver.approve(op.id)
+    release = client.publish(workflow.id, draft["revision"])["id"]
+    activator.activate(release)
+    return release
 
 
 def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
@@ -46,13 +50,24 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
         try:
             with TestClient(
                 create_app(
-                    service, fixture_access={"explicit-offline-test-author": ("lab", "author")}
+                    service,
+                    fixture_access={
+                        "explicit-offline-test-author": ("lab", "author"),
+                        "explicit-offline-test-approver": ("lab", "approver"),
+                        "explicit-offline-test-publisher": ("lab", "publisher"),
+                    },
                 )
             ) as transport:
                 client = Client(cast(Transport, transport))
                 client.sign_in_fixture("explicit-offline-test-author")
                 workflow = bundle.content.workflow
-                release = publish_test_bundle(client, bundle)
+                with TestClient(transport.app) as at, TestClient(transport.app) as pt:
+                    approver, activator = Client(at), Client(pt)
+                    approver.sign_in_fixture("explicit-offline-test-approver")
+                    activator.sign_in_fixture("explicit-offline-test-publisher")
+                    release = publish_test_bundle(
+                        client, bundle, approver=approver, activator=activator
+                    )
                 business = FinanceClient(client) if workflow.id == WORKFLOW_ID else None
                 case_generations: dict[str, int] = {}
                 for case in bundle.content.tests:

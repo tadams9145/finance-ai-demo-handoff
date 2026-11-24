@@ -21,6 +21,7 @@ import studio_lab.server
 from examples.finance_review.catalog import install, queue_records
 from studio_lab.api import create_app
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import install_fixture
 
 PROJECT = Path(__file__).resolve().parents[1] / "apps/finance-review-desk/project"
 FIXTURE_LINE = "Synthetic author access code (this process only): local_code"
@@ -61,7 +62,7 @@ def package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, argp
         ) as transport:
             client = Client(transport)
             client.sign_in_fixture("launcher-test-author-code")
-            release = install(client)
+            release = install_fixture(install, client)
             contract = client.get_release_contract(release["id"])
             client.close()
     finally:

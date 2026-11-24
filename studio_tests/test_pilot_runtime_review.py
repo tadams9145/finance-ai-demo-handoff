@@ -9,6 +9,7 @@ from eva_workflow_sdk import DecisionRequest, ReviewRecord
 from studio_lab import reviews
 from studio_lab.fixtures import review_template
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import publish_active
 
 
 class InterruptedProcess(BaseException):
@@ -24,7 +25,7 @@ def test_review_continuation_cannot_exceed_total_worker_claims(
     service = Studio(path)
     spec = review_template()
     service.save("lab", spec, 0)
-    release = service.publish("lab", spec.id, 1)
+    release = publish_active(service, "lab", spec.id, 1)
     accepted = service.submit("lab", release["id"], {"case_id": "CASE-1042"}, "claim-limit-run")
     run_id = accepted["id"]
 
@@ -84,7 +85,7 @@ def test_submitter_revocation_after_approval_preserves_decision_without_result(t
     try:
         spec = review_template()
         service.save("lab", spec, 0)
-        release = service.publish("lab", spec.id, 1)
+        release = publish_active(service, "lab", spec.id, 1)
         accepted = service.submit("lab", release["id"], {"case_id": "CASE-1042"}, "revoked-run")
         assert service.work_next()
         packet = ReviewRecord.model_validate(service.items("review", "lab")[0])
@@ -121,7 +122,7 @@ def test_completed_approval_remains_historical_after_expiry_and_revocation(tmp_p
     try:
         spec = review_template()
         service.save("lab", spec, 0)
-        release = service.publish("lab", spec.id, 1)
+        release = publish_active(service, "lab", spec.id, 1)
         run = service.submit("lab", release["id"], {"case_id": "CASE-1042"}, "historical-run")
         assert service.work_next()
         packet = ReviewRecord.model_validate(service.items("review", "lab")[0])

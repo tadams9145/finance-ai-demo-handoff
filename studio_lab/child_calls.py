@@ -48,6 +48,10 @@ def verify_releases(
 
     for release in spec.child_releases.values():
         saved = service.release(team, release.id)
+        if author is None:
+            from . import governance
+
+            governance.require_active(service, team, release.id)
         if saved != release.model_dump() or finance.protected(release.material.spec):
             raise _integrity()
         if author is not None:

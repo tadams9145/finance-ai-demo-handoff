@@ -56,13 +56,15 @@ def make_bundle() -> WorkflowBundle:
     )
 
 
-def install(client: Client) -> ReleaseResponse:
+def install(client: Client, *, approver: Client, activator: Client) -> ReleaseResponse:
     """Import, explicitly approve the operations, and publish in a fresh workspace."""
     bundle = make_bundle()
     draft = client.import_bundle(bundle)
     for operation in bundle.content.operations:
-        client.approve(operation.id)
-    return client.publish(bundle.content.workflow.id, draft["revision"])
+        approver.approve(operation.id)
+    release = client.publish(bundle.content.workflow.id, draft["revision"])
+    activator.activate(release["id"])
+    return release
 
 
 def main() -> None:

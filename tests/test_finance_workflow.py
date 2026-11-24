@@ -22,6 +22,7 @@ from examples.finance_review.catalog import install, make_bundle, queue_records
 from studio_lab.api import create_app
 from studio_lab.developer import run_bundle_tests
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import install_fixture
 
 _BUNDLE_PATH = Path(__file__).resolve().parents[1] / "examples/finance_review/workflow.bundle.json"
 
@@ -39,7 +40,7 @@ def workspace(tmp_path: Path) -> Iterator[tuple[Studio, Client, Client, ReleaseR
             author, reviewer = Client(author_transport), Client(reviewer_transport)
             author.sign_in_fixture(author_code)
             reviewer.sign_in_fixture(reviewer_code)
-            yield studio, author, reviewer, install(author)
+            yield studio, author, reviewer, install_fixture(install, author)
     finally:
         studio.close()
 

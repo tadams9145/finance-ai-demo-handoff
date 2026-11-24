@@ -9,7 +9,7 @@ from studio_lab.api import create_app
 from studio_lab.fixtures import template
 from studio_lab.runtime import Studio
 from studio_lab.sdk import Client
-from studio_tests.security_fixtures import enroll_test_principal
+from studio_tests.security_fixtures import approve_fixture, enroll_test_principal, publish_active
 
 
 @pytest.fixture
@@ -38,7 +38,7 @@ def test_authored_node_ids_do_not_collide_with_graph_channels(reviewer):
             edge[end] = names.get(edge[end], edge[end])
     assert client.validate(spec)["valid"]
     draft = client.save(spec, 0)
-    release = client.publish(spec["id"], draft["revision"])
+    release = publish_active(client, spec["id"], draft["revision"])
     run = client.run(release["id"], {"case_id": "CASE-1042"})
     assert run["status"] == "completed"
     assert {"run_id", "outcome"} <= run["receipts"].keys()
@@ -55,7 +55,7 @@ def test_finalized_result_survives_graph_failure_after_commit(reviewer, monkeypa
         raise RuntimeError("post-commit error")
 
     monkeypatch.setattr(graph, "execute", fail_after_commit)
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     run = client.run(release["id"], {"case_id": "CASE-1042"})
     assert run["status"] == "completed"
     assert run["reason"] is None
@@ -68,7 +68,7 @@ def test_finalized_result_survives_graph_failure_after_commit(reviewer, monkeypa
 
 def test_database_has_only_one_runtime_owner(reviewer):
     path, service, _, client = reviewer
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     pending_id = "run_" + "a" * 24
     service.put("run", pending_id, "lab", {"status": "running", "next_node": "case", "steps": []})
     try:
@@ -112,7 +112,7 @@ def test_sdk_route_identifiers_reject_non_identifiers_before_transport(reviewer,
 
 def test_sdk_lost_response_preserves_generated_run_key(reviewer, monkeypatch):
     _, _, transport, client = reviewer
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     original = transport.request
     inputs = {"case_id": "CASE-1042"}
     call_count = 0
@@ -150,7 +150,7 @@ def test_contract_field_names_can_be_mapped_in_an_operation(reviewer):
             "fixture_response": {"service.window": "Tomorrow"},
         }
     )
-    client.approve("site.lookup.v1")
+    approve_fixture(client, "site.lookup.v1")
     spec = {
         "id": "site-brief",
         "name": "Site brief",
@@ -175,14 +175,14 @@ def test_contract_field_names_can_be_mapped_in_an_operation(reviewer):
     }
     assert client.validate(spec)["valid"]
     draft = client.save(spec, 0)
-    release = client.publish(spec["id"], draft["revision"])
+    release = publish_active(client, spec["id"], draft["revision"])
     run = client.run(release["id"], {"site_id": "SITE-1"})
     assert run["result"]["fields"] == {"window": "Tomorrow"}
 
 
 def test_run_result_must_agree_with_its_receipt(reviewer):
     _, service, transport, client = reviewer
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     run = client.run(release["id"], {"case_id": "CASE-1042"})
     stored = service.get("run", run["id"], "lab")
     stored["result"]["origins"]["summary"] = "synthetic_source"
@@ -193,7 +193,7 @@ def test_run_result_must_agree_with_its_receipt(reviewer):
 
 def test_invalid_stored_json_has_controlled_integrity_diagnostic(reviewer):
     _, service, transport, client = reviewer
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     run = client.run(release["id"], {"case_id": "CASE-1042"})
     service.db.execute("UPDATE documents SET body='{' WHERE kind='run' AND id=?", (run["id"],))
     service.db.commit()
@@ -225,7 +225,7 @@ def test_sdk_rejects_incomplete_run_envelope_and_retains_key(reviewer, monkeypat
     from studio_lab.sdk import StudioRequestError
 
     _, _, transport, client = reviewer
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     original = transport.request
 
     def incomplete(method, path, **kwargs):
@@ -264,7 +264,7 @@ def test_sdk_rejects_inconsistent_publish_envelope(reviewer, monkeypatch, field,
 
     monkeypatch.setattr(transport, "request", inconsistent)
     with pytest.raises(StudioRequestError):
-        client.publish("service-brief", 1)
+        publish_active(client, "service-brief", 1)
 
 
 @pytest.mark.parametrize("read", ["inspect", "evidence", "run"])
@@ -272,7 +272,7 @@ def test_sdk_checks_response_identity(reviewer, monkeypatch, read):
     from studio_lab.sdk import StudioRequestError
 
     _, _, transport, client = reviewer
-    release = client.publish("service-brief", 1)
+    release = publish_active(client, "service-brief", 1)
     run = client.run(release["id"], {"case_id": "CASE-1042"})
     original = transport.request
     field, substitute = {
@@ -318,7 +318,7 @@ def test_execution_rechecks_ai_draft_authority_after_admission(reviewer, monkeyp
     # Simulate a regression in the admission validator to exercise the runtime guard.
     monkeypatch.setattr(runtime, "validate", lambda *_: [])
     draft = client.save(spec, 0)
-    release = client.publish(spec["id"], draft["revision"])
+    release = publish_active(client, spec["id"], draft["revision"])
     run = client.run(release["id"], {"case_id": "CASE-1042"})
     assert run["status"] == "blocked"
     assert run["reason"]["code"] == "draft_authority"

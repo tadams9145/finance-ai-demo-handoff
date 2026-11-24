@@ -24,6 +24,7 @@ from examples.finance_review.evolution import make_bundle
 from studio_lab.api import create_app
 from studio_lab.developer import run_bundle_tests
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import install_fixture
 
 _ROOT = Path(__file__).resolve().parents[1]
 
@@ -41,7 +42,7 @@ def workspace(tmp_path: Path) -> Iterator[tuple[Studio, Client, Client, ReleaseC
             author, reviewer = Client(author_transport), Client(reviewer_transport)
             author.sign_in_fixture(author_code)
             reviewer.sign_in_fixture(reviewer_code)
-            release = install(author)
+            release = install_fixture(install, author)
             yield studio, author, reviewer, author.get_release_contract(release["id"])
     finally:
         studio.close()
@@ -106,7 +107,7 @@ def test_publish_keeps_original_pins_and_pending_review(
     prior_packet = reviewer.get_review(review.review_id)
     assert prior_packet.packet.fields["recommendation"] == "continue"
 
-    candidate = publisher.publish_candidate(author, project)
+    candidate = install_fixture(publisher.publish_candidate, author, project)
     assert candidate.release.version == 2
     assert candidate.release.workflow_id == baseline.release.workflow_id
     assert set(candidate.release.material.operations) == {
@@ -122,7 +123,7 @@ def test_publish_keeps_original_pins_and_pending_review(
     } == prior_operations
     assert {item["status"] for item in prior_operations.values()} == {"approved"}
     assert reviewer.get_review(review.review_id) == prior_packet
-    assert publisher.publish_candidate(author, project) == candidate
+    assert install_fixture(publisher.publish_candidate, author, project) == candidate
 
     comparison = compare_releases(baseline, candidate)
     assert comparison.status == "review_required"
@@ -181,7 +182,7 @@ def test_generation_requires_acknowledgement_and_refuses_breaking_output(
     (existing / "workflow.py").write_text(original_client, encoding="utf-8")
     output = tmp_path / "v2"
 
-    candidate = publisher.publish_candidate(author, project)
+    candidate = install_fixture(publisher.publish_candidate, author, project)
     with pytest.raises(ValueError, match="explicitly acknowledge"):
         prepare.prepare_candidate(author, candidate.release.id, baseline_path, output)
     assert not output.exists()
@@ -207,7 +208,7 @@ def test_generation_requires_acknowledgement_and_refuses_breaking_output(
     )
     assert json.loads((repeated / "compatibility.json").read_bytes())["status"] == "compatible"
 
-    broken = publisher.publish_candidate(author, project, breaking=True)
+    broken = install_fixture(publisher.publish_candidate, author, project, breaking=True)
     assert broken.release.version == 3
     report = compare_releases(candidate, broken)
     assert report.status == "breaking"
@@ -260,7 +261,7 @@ def test_publication_preserves_unrelated_draft_edits(
     )
     prior_catalog = author.catalog()
     with pytest.raises(ValueError, match="other edits"):
-        publisher.publish_candidate(author, project)
+        install_fixture(publisher.publish_candidate, author, project)
     assert author.catalog() == prior_catalog
     assert saved in author.workflows()
     assert author.get_release_contract(baseline.release.id) == baseline
@@ -305,8 +306,8 @@ def test_staging_keeps_workflow_draft_and_release_unchanged(
     _, author, _, baseline = workspace
     publisher, project = evolve
     original_drafts = author.workflows()
-    publisher.stage_operations(author, project)
-    publisher.stage_operations(author, project)
+    install_fixture(publisher.stage_operations, author, project)
+    install_fixture(publisher.stage_operations, author, project)
     assert author.workflows() == original_drafts
     assert author.get_release_contract(baseline.release.id) == baseline
     expected = {operation.id for operation in make_bundle().content.operations}
@@ -316,7 +317,7 @@ def test_staging_keeps_workflow_draft_and_release_unchanged(
         if item["operation"]["id"] in expected
     }
     assert staged == dict.fromkeys(expected, "approved")
-    assert publisher.publish_candidate(author, project).release.version == 2
+    assert install_fixture(publisher.publish_candidate, author, project).release.version == 2
 
 
 def test_version_collision_preserves_catalog_and_workflow(
@@ -330,6 +331,6 @@ def test_version_collision_preserves_catalog_and_workflow(
     original_catalog = author.catalog()
     original_drafts = author.workflows()
     with pytest.raises(ValueError, match="Conflicting operation content"):
-        publisher.publish_candidate(author, project)
+        install_fixture(publisher.publish_candidate, author, project)
     assert author.catalog() == original_catalog
     assert author.workflows() == original_drafts
