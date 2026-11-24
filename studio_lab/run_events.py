@@ -48,6 +48,7 @@ def _event(
         "time": time,
         "type": kind,
         "status": run["status"],
+        **({"code": "access_revoked"} if kind == "run_blocked" else {}),
     }
 
 

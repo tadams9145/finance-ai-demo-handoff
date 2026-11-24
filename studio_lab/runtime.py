@@ -655,6 +655,7 @@ class Studio:
         parent: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
         with self.lock:
+            reviews.authorize_submitter(self, team, actor)
             governance.require_active(self, team, release_id)
             request_hash = digest({"release": release_id, "inputs": inputs})
             prior = self.get("request", key, team, required=False)
@@ -690,9 +691,7 @@ class Studio:
             spec = Workflow.model_validate(release["material"]["spec"])
             is_finance = finance.protected(spec)
             needs_review = any(n.kind == "review" for n in spec.nodes)
-            if spec.schema_version == 4:
-                reviews.authorize(self, team, actor, "read")
-                reviews.authorize(self, team, actor, "submit")
+            reviews.authorize_submitter(self, team, actor)
             for extension in spec.extensions.values():
                 if extension.effect == "write" and not durable:
                     raise Denied(
@@ -739,8 +738,7 @@ class Studio:
                 "created_at": self.clock() if is_finance else now(),
                 "finished_at": None,
             }
-            if needs_review or spec.schema_version == 4 or parent is not None:
-                run["_submitter"] = actor
+            run["_submitter"] = actor
             if parent is not None:
                 run["_parent"] = parent
             if durable:
@@ -814,6 +812,8 @@ class Studio:
         prior = None
         if code != "submitted" and "_event_feed" not in run:
             prior = self.get("run", run["id"], run["team"])
+        if code == "blocked" and (run.get("reason") or {}).get("code") == "access_revoked":
+            code = "run_blocked"
         append_event(run, code, timestamp, prior)
         if run.get("_execution"):
             events = run["_execution"]["events"]
@@ -901,9 +901,13 @@ class Studio:
             current = self._verified_run(team, run_id)
             if current is None or current.get("_execution", {}).get("epoch") != epoch:
                 return
-            if current["_execution"]["phase"] == "dispatching" and (
-                code == "execution_unavailable"
-                or current.get("next_node") in current.get("_service_intents", {})
+            if (
+                code != "access_revoked"
+                and current["_execution"]["phase"] == "dispatching"
+                and (
+                    code == "execution_unavailable"
+                    or current.get("next_node") in current.get("_service_intents", {})
+                )
             ):
                 code, message = "outcome_unknown", UNKNOWN_OUTCOME
             self.block(team, run_id, code, message)
@@ -952,6 +956,7 @@ class Studio:
             self.put("run", run_id, team, run)
         try:
             self._boundary("claimed", run_id)
+            reviews.authorize_submitter(self, team, run.get("_submitter"))
             governance.require_active(self, team, run["release_id"])
             release = self.release(team, run["release_id"])
             if release["digest"] != run["release_digest"]:
@@ -961,9 +966,7 @@ class Studio:
             # Verify retained receipts before allowing any checkpoint to resume.
             self.view(team, run_id)
             spec = Workflow.model_validate(release["material"]["spec"])
-            if spec.schema_version == 4 or run.get("_parent"):
-                reviews.authorize(self, team, run["_submitter"], "read")
-                reviews.authorize(self, team, run["_submitter"], "submit")
+            reviews.authorize_submitter(self, team, run.get("_submitter"))
             if validate(spec, self.catalog(team)):
                 raise Denied(
                     "release_unavailable", "A required operation is no longer approved.", 409
@@ -1082,6 +1085,7 @@ class Studio:
                 if epoch is not None
                 else self.get("run", run_id, team)
             )
+            reviews.authorize_submitter(self, team, run.get("_submitter"))
             governance.require_active(self, team, run["release_id"])
             execution = run.get("_execution")
             if execution:
@@ -1259,6 +1263,7 @@ class Studio:
             self.put("run", run_id, team, run)
             if execution:
                 self._boundary("before_dispatch", run_id, node_id)
+            reviews.authorize_submitter(self, team, run.get("_submitter"))
             logic_evidence = None
             extension_evidence = None
             logic_error = None
@@ -1467,6 +1472,7 @@ class Studio:
                 self._boundary("before_commit", run_id, node_id)
             # Review checks, the disposition pointer, and the receipt commit together.
             with finance.transaction(self) if is_finance else self.db:
+                reviews.authorize_submitter(self, team, run.get("_submitter"))
                 governance.require_active(self, team, run["release_id"])
                 if execution:
                     assert epoch is not None
@@ -1478,9 +1484,7 @@ class Studio:
                         evaluation=evaluation,
                         observing=observing,
                     )
-                    if spec.schema_version == 4 or run.get("_parent"):
-                        reviews.authorize(self, team, run["_submitter"], "read")
-                        reviews.authorize(self, team, run["_submitter"], "submit")
+                    reviews.authorize_submitter(self, team, run.get("_submitter"))
                 if is_finance:
                     finance.eligible(self, team, run)
                 if operation and execution:

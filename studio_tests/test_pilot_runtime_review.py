@@ -110,7 +110,7 @@ def test_submitter_revocation_after_approval_preserves_decision_without_result(t
             )
         assert service.work_next()
         final = service.view("lab", accepted["id"])
-        assert final["status"] == "blocked" and final["reason"]["code"] == "permission_denied"
+        assert final["status"] == "blocked" and final["reason"]["code"] == "access_revoked"
         assert final["result"] is None and "publish" not in final["receipts"]
         assert reviews.record(service, "lab", packet.packet.id) == recorded
     finally:

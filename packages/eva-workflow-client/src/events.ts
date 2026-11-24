@@ -14,6 +14,7 @@ const eventTypes = [
   "review_rejected",
   "completed",
   "blocked",
+  "run_blocked",
   "reconciled",
 ] as const;
 
@@ -26,6 +27,7 @@ export type RunEvent = {
   time: string;
   type: (typeof eventTypes)[number];
   status: Run["status"];
+  code?: "access_revoked" | null;
 };
 export type RunEventPage = {
   schema_version: 1;
@@ -133,6 +135,7 @@ export function checkEventPage(
       "time",
       "type",
       "status",
+      ...(value !== null && typeof value === "object" && Object.hasOwn(value, "code") ? ["code"] : []),
     ]);
     if (
       !matches(event.event_id, eventIdPattern) ||
@@ -147,6 +150,9 @@ export function checkEventPage(
       !isWireTimestamp(event.time) ||
       !(eventTypes as readonly unknown[]).includes(event.type) ||
       !runStatus(event.status) ||
+      ((event.type === "run_blocked") !== (event.code === "access_revoked")) ||
+      (event.code != null && event.code !== "access_revoked") ||
+      (event.type === "run_blocked" && event.status !== "blocked") ||
       (previous && event.sequence !== previous.sequence + 1)
     )
       throw invalidEvents();

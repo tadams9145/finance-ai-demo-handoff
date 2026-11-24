@@ -23,6 +23,7 @@ EventType = Literal[
     "review_rejected",
     "completed",
     "blocked",
+    "run_blocked",
     "reconciled",
 ]
 RunStatus = Literal[
@@ -39,6 +40,15 @@ class RunEvent(Wire):
     time: WireTimestamp
     type: EventType
     status: RunStatus
+    code: Literal["access_revoked"] | None = None
+
+    @model_validator(mode="after")
+    def valid_block_code(self) -> "RunEvent":
+        if (self.type == "run_blocked") != (self.code == "access_revoked"):
+            raise ValueError("The revocation event requires its bounded reason code.")
+        if self.type == "run_blocked" and self.status != "blocked":
+            raise ValueError("A revoked run must be blocked.")
+        return self
 
     @field_validator("time")
     @classmethod

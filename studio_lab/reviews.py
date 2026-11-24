@@ -29,6 +29,16 @@ def authorize(s: "Studio", team: str, subject: str, permission: str) -> None:
         )
 
 
+def authorize_submitter(s: "Studio", team: str, subject: str | None) -> None:
+    try:
+        authorize(s, team, subject or "", "read")
+        authorize(s, team, subject or "", "submit")
+    except Denied as error:
+        if error.code != "permission_denied":
+            raise
+        raise Denied("access_revoked", "The submitter no longer has current access.", 403) from None
+
+
 def atomic(
     s: "Studio",
     team: str,
@@ -78,7 +88,7 @@ def live(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any]) ->
         raise Denied(
             "review_expired", "The review expired. Start a new run with current evidence.", 409
         )
-    authorize(s, team, packet["submitter"], "submit")
+    authorize_submitter(s, team, packet["submitter"])
     rel = s.release(team, run["release_id"])
     if rel["digest"] != packet["release_digest"]:
         raise Denied("review_integrity", "The reviewed release changed.", 409)
@@ -101,6 +111,7 @@ def live(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any]) ->
 def prepare(s: "Studio", team: str, run_id: str, node_id: str, epoch: int) -> dict[str, Any]:
     with s.lock:
         run = s.assert_worker(team, run_id, epoch)
+        authorize_submitter(s, team, run.get("_submitter"))
         if run.get("_review_id"):
             saved = record(s, team, run["_review_id"])
             binding(s, team, run, saved)
@@ -248,6 +259,7 @@ def decide(
 def finish(s: "Studio", team: str, run_id: str, node_id: str, epoch: int, decision_id: Any) -> str:
     with s.lock:
         run = s.assert_worker(team, run_id, epoch)
+        authorize_submitter(s, team, run.get("_submitter"))
         saved = record(s, team, run["_review_id"])
         live(s, team, run, saved)
         decision = saved["decision"]

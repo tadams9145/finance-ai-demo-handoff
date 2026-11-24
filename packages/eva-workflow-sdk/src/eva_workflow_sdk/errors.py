@@ -9,6 +9,7 @@ _CODES_BY_STATUS = {
     403: {
         "origin_denied",
         "permission_denied",
+        "access_revoked",
         "independent_approver_required",
         "independent_publisher_required",
         "csrf_denied",
@@ -101,6 +102,7 @@ _REJECTED = {
     "session_expired",
     "csrf_denied",
     "permission_denied",
+    "access_revoked",
     "independent_approver_required",
     "independent_publisher_required",
     "fixture_sign_in_denied",

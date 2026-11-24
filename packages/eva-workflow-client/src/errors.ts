@@ -27,6 +27,7 @@ const statusCodes: Record<number, readonly string[]> = {
   403: [
     "origin_denied",
     "permission_denied",
+        "access_revoked",
         "independent_approver_required",
         "independent_publisher_required",
     "csrf_denied",
@@ -155,6 +156,7 @@ const admissionCodes = new Set([
   "session_expired",
   "origin_denied",
   "permission_denied",
+        "access_revoked",
         "independent_approver_required",
         "independent_publisher_required",
   "csrf_denied",
