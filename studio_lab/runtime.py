@@ -24,6 +24,7 @@ from eva_workflow_sdk.contracts import (
 from eva_workflow_sdk.event_models import EventPage, EventType
 from eva_workflow_sdk.logic_contract import logic_fields
 from eva_workflow_sdk.models import Evidence
+from eva_workflow_sdk.origins import classify_origin
 from eva_workflow_sdk.release_contract import ReleaseContract
 
 from . import (
@@ -1230,9 +1231,7 @@ class Studio:
                         "execution_unavailable",
                         "The local run stopped safely. Inspect its last committed step.",
                     ) from None
-                origin = (
-                    "ai_draft" if operation.connection == "scripted-model" else "synthetic_source"
-                )
+                origin = classify_origin(operation.connection)
             elif extension is not None and node.extension is not None:
                 extension_evidence = {"pin": node.extension.model_dump(), "kind": extension.kind}
                 if service_intent is not None:

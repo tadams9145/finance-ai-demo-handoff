@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
 from eva_workflow_sdk.contracts import bound_value
+from eva_workflow_sdk.origins import classify_origin
 from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
 
 from . import finance
@@ -129,6 +130,8 @@ def prepare(s: "Studio", team: str, run_id: str, node_id: str, epoch: int) -> di
             else:
                 receipt = s.receipt(team, run_id, run["receipts"][source.source])
                 payload, origin = receipt["payload"], receipt["origin"]
+                if classify_origin(origins=[origin]) == "ai_draft":
+                    origin = "ai_draft"
                 if origin == "ai_draft" and any(
                     candidate.id == source.source and candidate.kind in ("logic", "subworkflow")
                     for candidate in spec.nodes

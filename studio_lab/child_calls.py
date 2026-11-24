@@ -3,6 +3,7 @@
 from typing import TYPE_CHECKING, Any, Literal
 
 from eva_workflow_sdk.models import RunId
+from eva_workflow_sdk.origins import classify_origin
 from eva_workflow_sdk.release_contract import ReleaseDigest, ReleaseId
 
 from . import extension_calls, finance, reviews
@@ -160,7 +161,7 @@ def dispatch(
     if result is None:
         raise _integrity()
     payload = result["fields"]
-    origin = "ai_draft" if "ai_draft" in result["origins"].values() else "derived"
+    origin = classify_origin(origins=result["origins"].values())
     return (
         payload,
         origin,

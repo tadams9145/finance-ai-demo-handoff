@@ -16,6 +16,7 @@ from .contracts import (
     safe_field,
 )
 from .logic_contract import logic_fields
+from .origins import classify_origin
 
 
 def node_outputs(spec: Workflow, catalog: dict[str, Operation], node: Node) -> list[FieldSpec]:
@@ -69,7 +70,7 @@ def _child_has_draft_output(release: ReleaseRecord) -> bool:
             continue
         visited.add(next_node)
         node = nodes[next_node]
-        if node.operation and operations[node.operation].connection == "scripted-model":
+        if node.operation and classify_origin(operations[node.operation].connection) == "ai_draft":
             return True
         if node.child and _child_has_draft_output(spec.child_releases[node.child.release_digest]):
             return True
@@ -122,7 +123,7 @@ def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
     draft_nodes = {
         n.id
         for n in spec.nodes
-        if n.operation in catalog and catalog[n.operation].connection == "scripted-model"
+        if n.operation in catalog and classify_origin(catalog[n.operation].connection) == "ai_draft"
     }
     derived_drafts: set[str] = set()
     for key in order:
