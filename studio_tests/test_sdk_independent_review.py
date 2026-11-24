@@ -22,6 +22,7 @@ from pydantic import ValidationError
 
 from studio_lab.api import create_app
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import enroll_test_principal
 
 
 @pytest.fixture
@@ -31,6 +32,7 @@ def workspace(tmp_path):
         app = create_app(service)
         app.state.fixture_service = service
         with TestClient(app) as transport:
+            enroll_test_principal(transport)
             yield app, transport, Client(transport)
     finally:
         service.close()
@@ -132,7 +134,7 @@ def test_reserved_builtins_cannot_be_registered_in_an_unseeded_workspace(workspa
         {"enabled": True, "permissions": ["read", "author", "submit"]},
     )
     with TestClient(app) as transport:
-        token, session = app.state.sessions.mint("sdk-unseeded-review")
+        token, session = app.state.sessions.mint("sdk-unseeded-review", "author")
         transport.cookies.set("studio_session", token)
         headers = {"x-studio-csrf": session["csrf"]}
         for path, body in [

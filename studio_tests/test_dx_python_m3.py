@@ -25,6 +25,7 @@ from fastapi.testclient import TestClient
 
 from studio_lab.api import create_app
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import enroll_test_principal
 
 RUN = "run_" + "a" * 24
 RELEASE = "rel_" + "b" * 24
@@ -195,6 +196,7 @@ def test_bound_events_pin_release_even_when_page_is_empty(tmp_path, monkeypatch)
     studio = Studio(tmp_path / "bound-events.sqlite")
     try:
         with TestClient(create_app(studio)) as transport:
+            enroll_test_principal(transport)
             client = Client(transport)
             release = client.publish("service-brief", 1)
             contract = client.get_release_contract(release["id"])
@@ -230,6 +232,7 @@ def test_cursor_expiry_requires_explicit_snapshot_and_recovery(tmp_path, monkeyp
     studio = Studio(tmp_path / "expiring-events.sqlite")
     try:
         with TestClient(create_app(studio)) as transport:
+            enroll_test_principal(transport)
             client = Client(transport)
             release = client.publish("service-brief", 1)
             run = client.submit_run(release["id"], {"case_id": "CASE-1042"}, KEY)
@@ -299,6 +302,7 @@ def test_instrumentation_is_safe_and_failure_does_not_change_business_result(tmp
     studio = Studio(tmp_path / "tracing.sqlite")
     try:
         with TestClient(create_app(studio)) as transport:
+            enroll_test_principal(transport)
             client = Client(transport, instrumentation=callback)
             release = client.publish("service-brief", 1)
             run = client.submit_run(release["id"], {"case_id": "CASE-1042"}, KEY)

@@ -84,7 +84,7 @@ class Sessions:
         self.lock = threading.Lock()
         self.records: dict[str, dict[str, Any]] = {}
 
-    def mint(self, team: str = "lab", subject: str = "author") -> tuple[str, dict[str, Any]]:
+    def mint(self, team: str = "lab", subject: str = "anonymous") -> tuple[str, dict[str, Any]]:
         token = secrets.token_urlsafe(32)
         issued = time.monotonic()
         record = {
@@ -174,6 +174,8 @@ def create_app(
             not token.isascii() or not secrets.compare_digest(token, record["csrf"])
         ):
             raise Denied("csrf_denied", "Reload the studio before submitting this change.", 403)
+        if request.url.path == "/api/session/identity":
+            return str(record["team"])
         with service.lock:
             reviews.authorize(service, record["team"], record["subject"], "read")
             if request.method != "GET" and request.url.path != "/api/session/identity":
@@ -216,6 +218,7 @@ def create_app(
             record = sessions.lookup(token)
         except Denied:
             token, record = sessions.mint()
+        identity = service.get("principal", record["subject"], record["team"], required=False)
         response = JSONResponse(
             {
                 "team": record["team"],
@@ -223,9 +226,9 @@ def create_app(
                 "csrf": record["csrf"],
                 "mode": "offline",
                 "subject": record["subject"],
-                "permissions": service.get("principal", record["subject"], record["team"])[
-                    "permissions"
-                ],
+                "permissions": identity["permissions"]
+                if identity and identity.get("enabled")
+                else [],
                 "fixture_sign_in": bool(fixture_access),
             }
         )
@@ -251,6 +254,8 @@ def create_app(
             )
         with service.lock:
             reviews.authorize(service, *match, "read")
+            with sessions.lock:
+                sessions.records.pop(request.cookies.get("studio_session", ""), None)
             token, record = sessions.mint(*match)
             response = JSONResponse(
                 {"team": record["team"], "subject": record["subject"], "csrf": record["csrf"]}

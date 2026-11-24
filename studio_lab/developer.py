@@ -44,8 +44,13 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
     with TemporaryDirectory(prefix="eva-bundle-test-") as directory:
         service = Studio(Path(directory) / "runs.sqlite")
         try:
-            with TestClient(create_app(service)) as transport:
+            with TestClient(
+                create_app(
+                    service, fixture_access={"explicit-offline-test-author": ("lab", "author")}
+                )
+            ) as transport:
                 client = Client(cast(Transport, transport))
+                client.sign_in_fixture("explicit-offline-test-author")
                 workflow = bundle.content.workflow
                 release = publish_test_bundle(client, bundle)
                 business = FinanceClient(client) if workflow.id == WORKFLOW_ID else None

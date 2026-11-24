@@ -11,6 +11,7 @@ from studio_lab.api import create_app
 from studio_lab.checkpoints import LocalCheckpoints
 from studio_lab.contracts import Denied
 from studio_lab.runtime import RetryableFixtureError, Studio
+from studio_tests.security_fixtures import enroll_test_principal
 
 
 class Crash(BaseException):
@@ -22,6 +23,7 @@ def lab(tmp_path):
     service = Studio(tmp_path / "durable.sqlite")
     app = create_app(service)
     with TestClient(app) as transport:
+        enroll_test_principal(transport)
         client = Client(transport)
         yield service, app, transport, client
     service.close()
@@ -247,7 +249,7 @@ def test_no_public_dispatch_scope_or_checkpoint_controls(lab):
         )
     with pytest.raises(Denied, match="worker_fenced"):
         service.step("lab", run.id, "case")
-    token, _ = app.state.sessions.mint("other")
+    token, _ = app.state.sessions.mint("other", "author")
     with TestClient(app) as other:
         other.cookies.set("studio_session", token)
         assert other.get(f"/api/runs/{run.id}").status_code == 404
@@ -577,6 +579,7 @@ def test_unreadable_terminal_run_does_not_stop_startup_or_queue(tmp_path):
         with pytest.raises(Denied, match="integrity_failed"):
             service.view("lab", old["id"])
         with TestClient(create_app(service)) as transport:
+            enroll_test_principal(transport)
             Client(transport)
             history = transport.get("/api/runs")
             assert history.status_code == 409 and history.json()["code"] == "integrity_failed"

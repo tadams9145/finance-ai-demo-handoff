@@ -16,6 +16,7 @@ from studio_lab.api import create_app
 from studio_lab.developer_tools import run_rehearsal
 from studio_lab.fixtures import operations, review_template, template
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import enroll_test_principal
 
 
 @pytest.fixture
@@ -126,6 +127,7 @@ def test_documented_models_keep_release_catalog_contract_and_bundle_numeric_toke
     draft = studio.save("lab", spec, 0)
     revision = draft["revision"]
     release = studio.publish("lab", spec.id, revision)
+    enroll_test_principal(client)
     csrf = client.get("/api/session").json()["csrf"]
     workflow_root = f"/api/workflows/{spec.id}"
     release_root = f"/api/releases/{release['id']}"

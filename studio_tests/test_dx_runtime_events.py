@@ -13,6 +13,7 @@ from studio_lab.api import create_app
 from studio_lab.fixtures import review_template
 from studio_lab.run_events import MAX_RETAINED_EVENTS, append_event
 from studio_lab.runtime import Studio, now
+from studio_tests.security_fixtures import enroll_test_principal
 
 REVIEW_CODE = "synthetic-event-reviewer-code"
 
@@ -24,6 +25,7 @@ def workspace(path: Path) -> Iterator[tuple[Studio, TestClient]]:
         with TestClient(
             create_app(studio, fixture_access={REVIEW_CODE: ("lab", "reviewer")})
         ) as client:
+            enroll_test_principal(client)
             yield studio, client
     finally:
         studio.close()

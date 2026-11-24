@@ -69,6 +69,7 @@ def demonstrate() -> dict[str, Any]:
         try:
             with TestClient(create_app(service, fixture_access=access)) as transport:
                 client = Client(cast(Transport, transport))
+                client.sign_in_fixture(codes["author"])
                 application = SupplierApproval(client)
                 restarted = client.get_run(runs["approve"])
                 packet = application.packet(restarted.id)

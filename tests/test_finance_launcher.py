@@ -56,8 +56,11 @@ def package(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, argp
     workspace.mkdir()
     service = Studio(workspace / "studio.sqlite")
     try:
-        with TestClient(create_app(service)) as transport:
+        with TestClient(
+            create_app(service, fixture_access={"launcher-test-author-code": ("lab", "author")})
+        ) as transport:
             client = Client(transport)
+            client.sign_in_fixture("launcher-test-author-code")
             release = install(client)
             contract = client.get_release_contract(release["id"])
             client.close()

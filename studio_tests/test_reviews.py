@@ -13,6 +13,7 @@ from studio_lab.api import create_app
 from studio_lab.contracts import Denied
 from studio_lab.fixtures import template
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import enroll_test_principal
 
 AUTHOR = "synthetic-author-access-code"
 REVIEWER = "synthetic-reviewer-access-code"
@@ -58,6 +59,7 @@ def lab(tmp_path):
     s = Studio(tmp_path / "reviews.sqlite")
     app = create_app(s, fixture_access=ACCESS)
     with TestClient(app) as t:
+        enroll_test_principal(t)
         client = Client(t)
         spec = workflow()
         client.save(spec, 0)

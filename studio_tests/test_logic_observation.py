@@ -12,6 +12,7 @@ from fastapi.testclient import TestClient
 from examples.custom_logic.fixtures import workflow
 from studio_lab.api import create_app
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import enroll_test_principal
 
 
 def test_exact_logic_value_stays_out_of_diagnostics_events_and_failing_span_hook(
@@ -50,6 +51,7 @@ def test_exact_logic_value_stays_out_of_diagnostics_events_and_failing_span_hook
     monkeypatch.setattr("studio_lab.run_events.MAX_RETAINED_EVENTS", 1)
     try:
         with TestClient(create_app(store)) as transport:
+            enroll_test_principal(transport)
             c = Client(transport, instrumentation=broken_hook)
             saved = c.save_logic_definition(d, revision=0, visibility="shared")
             frozen = c.publish_logic_definition(

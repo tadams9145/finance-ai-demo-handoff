@@ -27,6 +27,7 @@ from examples.supplier_review.consumer import create_review_packet
 from studio_lab.api import create_app
 from studio_lab.developer import run_bundle_tests
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import enroll_test_principal
 
 
 @pytest.fixture
@@ -34,6 +35,7 @@ def workspace(tmp_path):
     service = Studio(tmp_path / "foundation.sqlite")
     app = create_app(service)
     with TestClient(app) as transport:
+        enroll_test_principal(transport)
         yield service, app, transport, Client(transport)
     service.close()
 
@@ -196,7 +198,7 @@ def test_import_endpoints_enforce_session_csrf_and_workspace(workspace):
     body = {"document": bundle.dumps()}
     assert transport.post("/api/imports", json=body).status_code == 403
     assert transport.post("/api/connectors", json=make_connector().model_dump()).status_code == 403
-    token, _ = app.state.sessions.mint("other")
+    token, _ = app.state.sessions.mint("other", "author")
     transport.cookies.clear()
     transport.cookies.set("studio_session", token)
     other = Client(transport)

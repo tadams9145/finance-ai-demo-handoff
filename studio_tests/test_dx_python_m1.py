@@ -21,6 +21,7 @@ from fastapi.testclient import TestClient
 from studio_lab.api import create_app
 from studio_lab.fixtures import review_template
 from studio_lab.runtime import Studio
+from studio_tests.security_fixtures import enroll_test_principal
 
 REVIEWER = "synthetic-reviewer-access-code"
 REQUEST_KEY = "integration-intent-001"
@@ -32,6 +33,7 @@ def workspace(tmp_path):
     app = create_app(service, fixture_access={REVIEWER: ("lab", "reviewer")})
     try:
         with TestClient(app) as transport:
+            enroll_test_principal(transport)
             yield service, transport, Client(transport)
     finally:
         service.close()

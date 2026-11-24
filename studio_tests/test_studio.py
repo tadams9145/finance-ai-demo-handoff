@@ -12,6 +12,7 @@ from studio_lab.contracts import Denied, digest
 from studio_lab.fixtures import template
 from studio_lab.runtime import Studio
 from studio_lab.sdk import Client
+from studio_tests.security_fixtures import enroll_test_principal
 
 
 @pytest.fixture
@@ -19,6 +20,7 @@ def lab(tmp_path):
     service = Studio(tmp_path / "studio.sqlite")
     app = create_app(service)
     with TestClient(app) as transport:
+        enroll_test_principal(transport)
         client = Client(transport)
         yield service, app, transport, client
     service.close()
@@ -144,7 +146,7 @@ def test_concurrent_idempotency_uses_one_run(lab):
 
 def test_another_team_cannot_read_or_run_evidence(lab):
     run = new_run(lab)
-    token, record = lab[1].state.sessions.mint("other")
+    token, record = lab[1].state.sessions.mint("other", "author")
     with TestClient(lab[1]) as other:
         other.cookies.set("studio_session", token)
         assert other.get("/api/runs").json() == []

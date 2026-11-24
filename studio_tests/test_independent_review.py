@@ -9,6 +9,7 @@ from studio_lab.api import create_app
 from studio_lab.fixtures import template
 from studio_lab.runtime import Studio
 from studio_lab.sdk import Client
+from studio_tests.security_fixtures import enroll_test_principal
 
 
 @pytest.fixture
@@ -17,6 +18,7 @@ def reviewer(tmp_path):
     service = Studio(path)
     try:
         with TestClient(create_app(service)) as transport:
+            enroll_test_principal(transport)
             yield path, service, transport, Client(transport)
     finally:
         service.close()

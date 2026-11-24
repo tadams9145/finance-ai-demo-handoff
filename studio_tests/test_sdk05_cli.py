@@ -6,6 +6,7 @@ from eva_workflow_sdk import WorkflowBundle
 from eva_workflow_sdk.cli import main
 
 from studio_lab import server
+from studio_tests.security_fixtures import enroll_test_principal
 
 
 def _output(capsys):
@@ -184,6 +185,7 @@ def test_dev_preloads_draft_and_removes_temporary_workspace(tmp_path, monkeypatc
         def serve_forever(self):
             assert len(paths) == 1 and paths[0].exists()
             with TestClient(app) as transport:
+                enroll_test_principal(transport)
                 client = Client(transport)
                 assert bundle.content.workflow.id in {
                     draft["spec"]["id"] for draft in client.workflows()

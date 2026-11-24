@@ -34,11 +34,19 @@ def _workspace(path: Path) -> Iterator[tuple[Studio, Client, Client, TestClient]
     studio = Studio(path)
     code = token_urlsafe(24)
     try:
-        app = create_app(studio, fixture_access={code: ("lab", "reviewer")})
+        app = create_app(
+            studio,
+            fixture_access={
+                code: ("lab", "reviewer"),
+                "explicit-offline-test-author": ("lab", "author"),
+            },
+        )
         with TestClient(app) as author, TestClient(app) as reviewer:
             reviewer_client = Client(reviewer)
             reviewer_client.sign_in_fixture(code)
-            yield studio, Client(author), reviewer_client, reviewer
+            author_client = Client(author)
+            author_client.sign_in_fixture("explicit-offline-test-author")
+            yield studio, author_client, reviewer_client, reviewer
     finally:
         studio.close()
 
