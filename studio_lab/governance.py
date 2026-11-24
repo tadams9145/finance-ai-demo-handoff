@@ -3,7 +3,7 @@
 from typing import TYPE_CHECKING, Any, Literal
 from uuid import uuid4
 
-from . import finance, reviews
+from . import finance, freshness, reviews
 from .contracts import Denied, Wire, digest
 
 if TYPE_CHECKING:
@@ -41,6 +41,9 @@ def audit(s: "Studio", team: str, actor: str, action: str, target: str, content:
 
 
 def registration(s: "Studio", team: str, operation: dict[str, Any], actor: str) -> None:
+    from .contracts import Operation
+
+    freshness.seed(s, team, Operation.model_validate(operation))
     s._insert(
         "operation_governance",
         operation["id"],

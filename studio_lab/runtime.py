@@ -34,6 +34,7 @@ from . import (
     custom_logic,
     extension_calls,
     finance,
+    freshness,
     governance,
     logic_extensions,
     reviews,
@@ -72,6 +73,8 @@ class Studio:
         self._mac_key = (key_provider or environment_key)()
         if not isinstance(self._mac_key, bytes) or len(self._mac_key) < 32:
             raise ValueError("The external store MAC key is invalid.")
+        self.source_provider: Callable[[str, Operation], dict[str, Any]] | None = None
+        self.review_policy = freshness.Policy()
         self._store_id = ""
         self.lock = threading.RLock()
         self.closed = False
@@ -144,6 +147,9 @@ class Studio:
                             "operation_digest": digest(op),
                         },
                     )
+            with self.db:
+                for op in operations():
+                    freshness.seed(self, team, op)
             if self.get("draft", "service-brief", team, required=False) is None:
                 self.save(team, template(), 0)
         # Only new durable submissions have enough metadata to recover safely.
@@ -1302,6 +1308,7 @@ class Studio:
             if execution:
                 self._boundary("before_dispatch", run_id, node_id)
             reviews.authorize_submitter(self, team, run.get("_submitter"))
+            source_snapshot = freshness.observe(self, team, operation) if operation else None
             logic_evidence = None
             extension_evidence = None
             logic_error = None
@@ -1547,6 +1554,7 @@ class Studio:
                     ):
                         raise finance.run_error()
                     finance.record_disposition(self, team, run, saved)
+                freshness.bind(self, team, operation, receipt, source_snapshot)
                 finance.write(self, team, "receipt", receipt_id, receipt)
                 finance.write(self, team, "run", run_id, run)
             if execution:

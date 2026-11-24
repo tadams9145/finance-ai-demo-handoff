@@ -27,6 +27,8 @@ _CODES_BY_STATUS = {
         "review_integrity",
         "review_expired",
         "review_evidence_stale",
+        "review_superseded",
+        "review_source_unverified",
         "step_denied",
         "review_conflict",
         "review_not_waiting",

@@ -13,7 +13,7 @@ from eva_workflow_sdk.contracts import bound_value
 from eva_workflow_sdk.origins import classify_origin
 from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
 
-from . import finance
+from . import finance, freshness
 from .contracts import Denied, Operation, Workflow, digest
 from .validation import check_projection
 
@@ -84,7 +84,11 @@ def live(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any]) ->
         decision = review["decision"]
         finance.eligible(s, team, run, reviewer=decision["reviewer"] if decision else None)
     now = datetime.fromisoformat(s.clock())
-    if now >= datetime.fromisoformat(packet["expires_at"]):
+    if now >= min(
+        datetime.fromisoformat(packet["expires_at"]),
+        datetime.fromisoformat(packet["created_at"])
+        + timedelta(seconds=s.review_policy.expires_after_seconds),
+    ):
         raise Denied(
             "review_expired", "The review expired. Start a new run with current evidence.", 409
         )
@@ -94,15 +98,10 @@ def live(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any]) ->
         raise Denied("review_integrity", "The reviewed release changed.", 409)
     for op in rel["material"]["operations"].values():
         s._assert_approved(team, Operation.model_validate(op))
-    for receipt_id in packet["receipt_digests"]:
-        receipt = s.receipt(team, run["id"], receipt_id)
-        age = (now - datetime.fromisoformat(receipt["captured_at"])).total_seconds()
-        if age < 0 or age > packet["evidence_max_age_seconds"]:
-            raise Denied(
-                "review_evidence_stale",
-                "Reviewed evidence is no longer fresh. Start a new run.",
-                409,
-            )
+    if not run.get("_finance"):
+        freshness.check(
+            s, team, run, packet["evidence_max_age_seconds"], list(packet["receipt_digests"])
+        )
     if review["decision"]:
         authorize(s, team, review["decision"]["reviewer"], "read")
         authorize(s, team, review["decision"]["reviewer"], "review")
@@ -173,9 +172,15 @@ def prepare(s: "Studio", team: str, run_id: str, node_id: str, epoch: int) -> di
             "created_at": timestamp,
             "expires_at": (
                 datetime.fromisoformat(timestamp)
-                + timedelta(seconds=node.review.expires_after_seconds)
+                + timedelta(
+                    seconds=min(
+                        node.review.expires_after_seconds, s.review_policy.expires_after_seconds
+                    )
+                )
             ).isoformat(),
-            "evidence_max_age_seconds": node.review.evidence_max_age_seconds,
+            "evidence_max_age_seconds": min(
+                node.review.evidence_max_age_seconds, s.review_policy.evidence_max_age_seconds
+            ),
         }
         saved = {
             "packet": packet,
