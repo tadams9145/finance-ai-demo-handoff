@@ -59,7 +59,7 @@ def write(s: "Studio", team: str, kind: str, key: str, body: dict[str, Any]) -> 
     s.db.execute(
         "INSERT INTO documents VALUES(?,?,?,?,?) ON CONFLICT(kind,id,team) "
         "DO UPDATE SET body=excluded.body,digest=excluded.digest",
-        (kind, key, team, encoded(body), digest(body)),
+        (kind, key, team, encoded(body), s.row_mac(kind, key, team, body)),
     )
 
 

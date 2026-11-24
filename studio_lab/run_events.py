@@ -4,8 +4,6 @@ import base64
 import binascii
 import hmac
 import re
-import secrets
-import sqlite3
 from typing import Any
 from uuid import uuid4
 
@@ -16,24 +14,6 @@ from .contracts import Denied, digest, encoded
 MAX_RETAINED_EVENTS = 1000
 _CURSOR_VERSION = 1
 _CURSOR_BYTES = 41  # version + eight-byte sequence + 32-byte authentication tag
-
-
-def workspace_key(db: sqlite3.Connection) -> bytes:
-    with db:
-        db.execute(
-            "CREATE TABLE IF NOT EXISTS workspace_metadata (key TEXT PRIMARY KEY, value BLOB NOT NULL)"
-        )
-        row = db.execute(
-            "SELECT value FROM workspace_metadata WHERE key='event_cursor_v1'"
-        ).fetchone()
-        if row is None:
-            key = secrets.token_bytes(32)
-            db.execute("INSERT INTO workspace_metadata VALUES('event_cursor_v1', ?)", (key,))
-            return key
-    key = row[0]
-    if type(key) is not bytes or len(key) != 32:
-        raise ValueError("The workspace event cursor key is invalid.")
-    return key
 
 
 def _event(

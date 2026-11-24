@@ -1,10 +1,11 @@
 """Local trusted authoring and execution service. SQLite owns published versions and receipts."""
 
 import fcntl
+import hmac
 import json
 import sqlite3
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from time import monotonic
@@ -39,7 +40,8 @@ from . import (
 )
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
-from .run_events import append_event, event_page, workspace_key
+from .row_auth import cursor_key, environment_key, row_mac
+from .run_events import append_event, event_page
 from .validation import check_projection, validate
 
 BUILTIN_OPERATION_IDS = frozenset(op.id for op in operations())
@@ -66,7 +68,11 @@ class DatabaseInUse(RuntimeError):
 
 
 class Studio:
-    def __init__(self, path: Path):
+    def __init__(self, path: Path, *, key_provider: Callable[[], bytes] | None = None):
+        self._mac_key = (key_provider or environment_key)()
+        if not isinstance(self._mac_key, bytes) or len(self._mac_key) < 32:
+            raise ValueError("The external store MAC key is invalid.")
+        self._store_id = ""
         self.lock = threading.RLock()
         self.closed = False
         # Recovery must never classify a different runtime's active run as interrupted.
@@ -96,7 +102,14 @@ class Studio:
             "CREATE TABLE IF NOT EXISTS documents (kind TEXT, id TEXT, team TEXT, body TEXT, digest TEXT, PRIMARY KEY(kind,id,team))"
         )
         self.db.commit()
-        self._event_key = workspace_key(self.db)
+        identity = self.get("store_identity", "root", "_store", required=False)
+        if identity is None:
+            if self.db.execute("SELECT 1 FROM documents LIMIT 1").fetchone():
+                raise Denied("integrity_failed", "The store requires a reviewed migration.", 409)
+            identity = {"id": uuid4().hex}
+            self.put("store_identity", "root", "_store", identity)
+        self._store_id = identity["id"]
+        self._event_key = cursor_key(self._mac_key, self._store_id)
         for team in ("lab", "other"):
             for subject, permissions in {
                 "author": ["read", "author", "publish", "submit", "synthetic_ledger_write"],
@@ -215,7 +228,9 @@ class Studio:
             return None
         try:
             body = json.loads(row[0])
-            if isinstance(body, dict) and digest(body) == row[1]:
+            if isinstance(body, dict) and hmac.compare_digest(
+                self.row_mac(kind, key, team, body), row[1]
+            ):
                 return body
         except (ValueError, TypeError, RecursionError):
             pass
@@ -225,11 +240,17 @@ class Studio:
             409,
         )
 
+    def row_mac(self, kind: str, key: str, team: str, body: Any) -> str:
+        namespace = (
+            "" if (kind, key, team) == ("store_identity", "root", "_store") else self._store_id
+        )
+        return row_mac(self._mac_key, kind, key, team, body, namespace)
+
     def put(self, kind: str, key: str, team: str, body: Any) -> None:
         with self.lock, self.db:
             self.db.execute(
                 "INSERT INTO documents VALUES(?,?,?,?,?) ON CONFLICT(kind,id,team) DO UPDATE SET body=excluded.body,digest=excluded.digest",
-                (kind, key, team, encoded(body), digest(body)),
+                (kind, key, team, encoded(body), self.row_mac(kind, key, team, body)),
             )
 
     def items(self, kind: str, team: str, limit: int = 100) -> list[dict[str, Any]]:
@@ -367,7 +388,7 @@ class Studio:
     def _insert(self, kind: str, key: str, team: str, body: Any) -> None:
         self.db.execute(
             "INSERT INTO documents VALUES(?,?,?,?,?)",
-            (kind, key, team, encoded(body), digest(body)),
+            (kind, key, team, encoded(body), self.row_mac(kind, key, team, body)),
         )
 
     def import_preview(

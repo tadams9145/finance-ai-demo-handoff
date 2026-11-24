@@ -21,7 +21,7 @@ from langgraph.checkpoint.base import (
 )
 from langgraph.types import Interrupt
 
-from .contracts import Denied, digest, encoded
+from .contracts import Denied, encoded
 
 if TYPE_CHECKING:
     from .runtime import Studio
@@ -67,7 +67,7 @@ class LocalCheckpoints(BaseCheckpointSaver[int]):
             raise Denied("checkpoint_limit", "The local checkpoint limit was exceeded.")
         self.service.db.execute(
             "INSERT INTO documents VALUES(?,?,?,?,?) ON CONFLICT(kind,id,team) DO UPDATE SET body=excluded.body,digest=excluded.digest",
-            (kind, key, self.team, data, digest(body)),
+            (kind, key, self.team, data, self.service.row_mac(kind, key, self.team, body)),
         )
 
     def get_tuple(self, config: RunnableConfig) -> CheckpointTuple | None:
