@@ -46,11 +46,32 @@ def test_compares_actual_reads_and_draft_fallbacks(comparison: dict[str, Any]) -
         assert _field(comparison, product, "exits")["status"] == "representation_only"
         assert _field(comparison, params, "binding")["status"] == "semantic_agreement"
         assert _field(comparison, params, "closed")["status"] == "semantic_agreement"
+        assert _field(comparison, params, "parameter_names")["status"] == "semantic_agreement"
+        types = _field(comparison, params, "fields")
+        expected = (
+            {"acr_id": "CaseId"} if product == "sap.get_acr@1" else {"agreement_id": "AgreementId"}
+        )
+        assert types["compiler"] == expected
+        assert types["compiler_present"] is True
+        assert types["runtime_present"] is False
+        assert types["status"] == "unverified"
+        for ref, evidence in (
+            ("parameter_contract", params),
+            ("projection_schema", projection),
+            ("freshness", "acr-source-hour@1"),
+        ):
+            field = _field(comparison, product, ref)
+            assert field["status"] == "reference_agreement"
+            assert field["evidence_binding"] == evidence
         assert _field(comparison, projection, "closed")["status"] == "semantic_agreement"
         assert _field(comparison, projection, "fields")["status"] == "representation_only"
-    assert _field(comparison, "acr-extract@3", "output_schema")["status"] == "semantic_agreement"
+    extraction = _field(comparison, "acr-extract@3", "output_schema")
+    assert extraction["status"] == "reference_agreement"
+    assert extraction["evidence_binding"] == "acr-line-facts@1"
     assert _field(comparison, "coe-guidelines@1", "output")["status"] == "mismatch"
     assert _field(comparison, "acr-answer-key@1", "alias")["status"] == "mismatch"
+    suite = _field(comparison, "acr-answer-key@1", "suite")
+    assert (suite["status"], suite["evidence_binding"]) == ("reference_agreement", "acr-scorer@1")
     assert _field(comparison, "acr-scorer@1", "critical_denials")["status"] == "unverified"
     for prompt in ("summary", "return"):
         template = _field(comparison, f"acr-{prompt}-template@1", "template")
@@ -64,6 +85,7 @@ def test_evidence_retains_side_specific_identities_and_uncovered_pins(
     comparison: dict[str, Any],
 ) -> None:
     lock = compiled_fixture().lock
+    covered = {row["binding"] for row in comparison["comparisons"]}
     registry = load_local_registry()
     runtime_manifest = comparison["runtime"]["manifest"]
     for row in comparison["comparisons"]:
@@ -73,6 +95,9 @@ def test_evidence_retains_side_specific_identities_and_uncovered_pins(
         assert compiler["artifact_digest"] == lock[pin]
         assert source_digest(registry.artifacts[lock[pin]]) == lock[pin]
         assert json.loads(registry.artifacts[lock[pin]]) == compiler["artifact"]
+        for field in row["fields"]:
+            if "evidence_binding" in field:
+                assert field["evidence_binding"] in covered
         for path, checksum in runtime["files"].items():
             assert source_digest((ROOT / path).read_bytes()) == checksum
         if pin in runtime_manifest["broker_product_digests"]:
@@ -81,10 +106,7 @@ def test_evidence_retains_side_specific_identities_and_uncovered_pins(
     uncovered = {
         row["pin"]: row["artifact_digest"] for row in comparison["uncovered_compiler_pins"]
     }
-    assert uncovered == {
-        pin: lock[pin]
-        for pin in lock.keys() - {item["binding"] for item in comparison["comparisons"]}
-    }
+    assert uncovered == {pin: lock[pin] for pin in lock.keys() - covered}
     assert {"coe-specialist@1", "saved-result@1", "local-safeguards@1"} <= uncovered.keys()
 
 

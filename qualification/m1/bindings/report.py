@@ -12,7 +12,7 @@ from eva_workflow_sdk.authoring._registry import load_local_registry
 from studio_lab import m1_read_broker as broker
 from studio_lab.contracts import digest
 from studio_lab.m1_fixtures import Corpus, ExtractionInput, build_corpus
-from studio_lab.m1_fixtures.contracts import LineFacts, Request
+from studio_lab.m1_fixtures.contracts import LineFacts, Request, canonical_bytes
 from studio_lab.m1_fixtures.drafts import DraftInput, DraftPrompt, DraftReply, render_draft
 from studio_lab.m1_fixtures.observations import (
     ModelObservation,
@@ -85,24 +85,26 @@ class _Report:
         representation: dict[str, tuple[Any, Any]] | None = None,
         references: tuple[str, ...] = (),
         notes: dict[str, str] | None = None,
+        evidence_links: dict[str, str] | None = None,
     ) -> None:
         locked_digest = self.lock[pin]
         original = read_json(self.registry.artifacts[locked_digest])
         comparison = original["definition"] | (compiler_overrides or {})
         representation = representation or {}
         notes = notes or {}
+        evidence_links = evidence_links or {}
         fields = []
         for name in sorted(comparison.keys() | runtime.keys()):
             left, right = comparison.get(name), runtime.get(name)
-            if (
-                name not in comparison
-                or name not in runtime
-                or (name in references and left == right)
-            ):
+            compiler_present, runtime_present = name in comparison, name in runtime
+            same_value = canonical_bytes(left) == canonical_bytes(right)
+            if not (compiler_present and runtime_present):
                 status = "unverified"
+            elif name in references and same_value:
+                status = "reference_agreement"
             elif name in representation and (left, right) == representation[name]:
                 status = "representation_only"
-            elif left == right:
+            elif same_value:
                 status = "semantic_agreement"
             else:
                 status = "mismatch"
@@ -112,6 +114,11 @@ class _Report:
                     "compiler": left,
                     "runtime": right,
                     "status": status,
+                    "compiler_present": compiler_present,
+                    "runtime_present": runtime_present,
+                    **(
+                        {"evidence_binding": evidence_links[name]} if name in evidence_links else {}
+                    ),
                     **({"detail": notes[name]} if name in notes else {}),
                 }
             )
@@ -174,7 +181,21 @@ class _Report:
                     "schema_version": self.compiled.declaration["schema_version"],
                 },
                 representation=exit_representation,
-                references=("policy", "population", "adapter"),
+                references=(
+                    "policy",
+                    "population",
+                    "adapter",
+                    "freshness",
+                    "parameter_contract",
+                    "projection_schema",
+                    "product",
+                    "schema_version",
+                    "owner",
+                ),
+                evidence_links={
+                    name: product_definition[name]
+                    for name in ("parameter_contract", "projection_schema", "freshness")
+                },
                 notes={
                     "exits": "Named projection mappings only. Fixture metadata does not execute the exits.",
                     "policy": "The broker carries the label. The authored safeguards artifact has its own lock.",
@@ -209,17 +230,18 @@ class _Report:
             closed_parameters = source.authorize(query) and not source.authorize(extra_query)
             self.add(
                 product_definition["parameter_contract"],
-                {"binding": binding, "closed": closed_parameters, "fields": [field]},
+                {"binding": binding, "closed": closed_parameters, "parameter_names": [field]},
                 {
                     **identities,
                     "execution": "Broker read intent parameter digest and input receipt chain",
                     "probe": {
                         "exact_parameter_digest_matched": parameter_match,
                         "has_parent": bool(observation.inputs),
+                        "observed_parameter_value_type": type(value).__name__,
                     },
                 },
                 compiler_overrides={
-                    "fields": sorted(
+                    "parameter_names": sorted(
                         read_json(
                             self.registry.artifacts[
                                 self.lock[product_definition["parameter_contract"]]
@@ -228,18 +250,23 @@ class _Report:
                     ),
                 },
                 notes={
-                    "fields": "Compared parameter names. The original registry artifact retains its logical type names."
+                    "parameter_names": "Parameter names only. Type constraints are separate.",
+                    "fields": (
+                        "Compiler logical types. The broker constructs a string from the admitted "
+                        "request or verified receipt. Logical type equivalence is unverified."
+                    ),
                 },
             )
             projected = observation.projection
             projection_fields: dict[str, Any] = {
                 "fields": sorted(projected),
-                "closed": not broker.FixtureReadBroker._projection(
+                "closed": broker.FixtureReadBroker._projection(
                     broker.FixtureQuery(
                         pin, {field: value}, observation.intent.scope, request.edition
                     ),
                     {**projected, "extra": True},
-                ),
+                )
+                is None,
             }
             if pin == broker.GET_ACR:
                 for key in ("lines", "attachments"):
@@ -285,6 +312,8 @@ class _Report:
                 "execution": "Scripted extraction through the isolated qualification gateway",
             },
             compiler_overrides={"observed_pin": "acr-extract@3"},
+            references=("observed_pin", "model", "output_schema"),
+            evidence_links={"output_schema": "acr-line-facts@1"},
             notes={
                 "allowed_fields": "The registry names eligible attachment fields. The fixture receives normalized attachment text strings under attachments.",
                 "instruction": "The runtime parser implements proposal precedence in code and publishes observation metadata.",
@@ -337,7 +366,8 @@ class _Report:
                 ),
                 "candidate_origin": rendered.origin,
             },
-            references=("fallback_renderer",),
+            references=("model", "fallback_renderer"),
+            evidence_links={"fallback_renderer": prompt.replace("@", "-template@")},
             notes={
                 "allowed_fields": "Fixture counts are projected from findings. The registry does not define this transformation.",
                 "output_schema": "The fixture validates a text candidate. It produces no protected draft reference.",
@@ -457,6 +487,8 @@ def compare() -> dict[str, Any]:
             "execution": "The Python scorer loads a separate provisional JSON key; the isolated extractor stage excludes the key.",
         },
         compiler_overrides={"suite": report.compiled.declaration["tests"]},
+        references=("suite",),
+        evidence_links={"suite": "acr-scorer@1", "scorer": "acr-scorer@1"},
         notes={
             "alias": "The pinned registry stores a CSV alias, while the evaluator opens a versioned JSON fixture.",
             "suite": "The label agrees; the underlying artifact and approval remain separate.",
