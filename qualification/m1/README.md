@@ -41,6 +41,18 @@ UV_PYTHON_DOWNLOADS=never uv sync --offline --frozen --extra trusted --group dev
 
 The ordinary scorecard is reproducible. The extended output also contains fresh run-specific opaque intent/receipt values and their own digest. The JSON command exits unsuccessfully if a provisional threshold, replay, label-isolation, remapping or Studio-fixture check fails. The saved JSON is the default output at the code checkpoint.
 
+### Compare the compiler and runtime bindings
+
+From the same macOS worktree and offline environment, run:
+
+```sh
+.venv/bin/python -m qualification.m1.bindings
+```
+
+The JSON report compares fields from the checked compiler lock with broker descriptors, actual receipts, extraction observations, standalone draft probes and the provisional scorer. Each row carries the original compiler artifact digest and runtime descriptor, key or source file digests. Observation metadata records the prompt, schema and configuration digests when the fixture publishes them. The summary draft also runs in the preview. The return and fallback probes run directly through the fixture renderer.
+
+`semantic_agreement` applies to an individual field. `representation_only` identifies equivalent field inventories or exit mappings with different encodings. `mismatch` identifies a difference in comparable fields or outputs. `unverified` covers fields without a comparable runtime contract or proof. The uncovered compiler pins retain their lock digests. The command exits successfully when it can produce the report, including when it finds mismatches. Missing evidence yields a short diagnostic and a nonzero exit. The release-equivalence verdict remains unqualified.
+
 | Local verification | Result |
 | --- | --- |
 | Full Python suite | 1,244 passed, 2 skipped, 22 warnings. Both skips require the pinned optional `frontend-design-premium` 1.4.0 audit script. Its calling contract and SHA check remain in the repository. |
