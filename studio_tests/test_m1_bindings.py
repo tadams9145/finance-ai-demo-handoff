@@ -10,7 +10,8 @@ from eva_workflow_sdk.authoring._registry import load_local_registry
 
 from qualification.m1 import run, scorecard
 from qualification.m1.bindings import __main__, report
-from qualification.m1.run import ROOT, compiled_fixture
+from qualification.m1.run import ROOT, compiled_fixture, execution_identity, read_corpus
+from studio_lab.m1_fixtures import build_corpus, content_digest
 from studio_lab.m1_fixtures.adapter import scripted_extract
 from studio_lab.m1_fixtures.contracts import ExtractionInput
 
@@ -69,6 +70,10 @@ def test_compares_actual_reads_and_draft_fallbacks(comparison: dict[str, Any]) -
     assert extraction["status"] == "reference_agreement"
     assert extraction["evidence_binding"] == "acr-line-facts@1"
     assert _field(comparison, "coe-guidelines@1", "output")["status"] == "mismatch"
+    for field in ("authority", "inputs"):
+        assert _field(comparison, "coe-guidelines@1", field)["status"] == "unverified"
+    rule = next(row for row in comparison["comparisons"] if row["binding"] == "coe-guidelines@1")
+    assert rule["runtime"]["screen_parameters"]["normalized_documents"] == "KEYWORD_ONLY"
     assert _field(comparison, "acr-answer-key@1", "alias")["status"] == "mismatch"
     suite = _field(comparison, "acr-answer-key@1", "suite")
     assert (suite["status"], suite["evidence_binding"]) == ("reference_agreement", "acr-scorer@1")
@@ -108,6 +113,22 @@ def test_evidence_retains_side_specific_identities_and_uncovered_pins(
     }
     assert uncovered == {pin: lock[pin] for pin in lock.keys() - covered}
     assert {"coe-specialist@1", "saved-result@1", "local-safeguards@1"} <= uncovered.keys()
+
+
+def test_extraction_evidence_names_and_binds_the_same_final_case(
+    comparison: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    corpus = build_corpus()
+    _, digest = execution_identity(compiled_fixture())
+    admitted = read_corpus(corpus, digest)
+    extraction = next(row for row in comparison["comparisons"] if row["binding"] == "acr-extract@3")
+    evidence = extraction["runtime"]
+    assert evidence["case_id"] == admitted[-1].case_id != admitted[0].case_id
+    assert evidence["input_digest"] == content_digest(admitted[-1].projection.to_wire())
+    assert evidence["input_digest"] != content_digest(admitted[0].projection.to_wire())
+    monkeypatch.setattr(report, "read_corpus", lambda *_: list(reversed(admitted)))
+    with pytest.raises(ValueError, match="designated case"):
+        report.compare()
 
 
 def test_real_scorer_threshold_drift_and_controls(

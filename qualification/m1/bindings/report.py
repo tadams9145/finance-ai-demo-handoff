@@ -3,6 +3,7 @@
 from collections import Counter
 from collections.abc import Callable
 from dataclasses import asdict
+from inspect import getdoc, signature
 from typing import Any
 
 from eva_workflow_sdk.authoring import source_digest
@@ -11,7 +12,7 @@ from eva_workflow_sdk.authoring._registry import load_local_registry
 
 from studio_lab import m1_read_broker as broker
 from studio_lab.contracts import digest
-from studio_lab.m1_fixtures import Corpus, ExtractionInput, build_corpus
+from studio_lab.m1_fixtures import Corpus, build_corpus, content_digest
 from studio_lab.m1_fixtures.contracts import LineFacts, Request, canonical_bytes
 from studio_lab.m1_fixtures.drafts import DraftInput, DraftPrompt, DraftReply, render_draft
 from studio_lab.m1_fixtures.observations import (
@@ -22,7 +23,7 @@ from studio_lab.m1_fixtures.observations import (
 )
 from studio_lab.m1_read_broker_types import FRESHNESS
 
-from .. import scorecard
+from .. import scorecard, screen
 from ..run import (
     ROOT,
     AdmittedCase,
@@ -292,16 +293,28 @@ class _Report:
                 },
             )
 
-    def prompts(
-        self, result: Evaluated, context: ObservationContext, extraction: ExtractionInput
-    ) -> None:
+    def prompts(self, result: Evaluated, context: ObservationContext, case: AdmittedCase) -> None:
+        # The evaluator emits one aggregate gateway config from its last case.
+        # Compare the matching projection and verify the case's observation digests.
         actual = result.metadata["gateway"]
+        evidence = result.case_evidence[-1]
+        projection = case.projection.to_wire()
+        if (
+            evidence["case_id"] != case.case_id
+            or evidence["input_digest"] != content_digest(projection)
+            or any(
+                evidence[field] != actual[field]
+                for field in ("prompt_digest", "schema_digest", "config_digest")
+            )
+        ):
+            raise ValueError("Extraction evidence does not match the designated case.")
+
         self.add(
             "acr-extract@3",
             {
                 "model": actual["served_model"],
                 "output_schema": actual["schema"],
-                "allowed_fields": sorted(extraction.to_wire()),
+                "allowed_fields": sorted(projection),
                 "observed_pin": actual["prompt"],
             },
             {
@@ -309,7 +322,12 @@ class _Report:
                     ADAPTER, OBSERVATIONS, CONTRACTS, RUN, "qualification/m1/gateway.py"
                 ),
                 "config": actual,
-                "execution": "Scripted extraction through the isolated qualification gateway",
+                "case_id": case.case_id,
+                "input_digest": evidence["input_digest"],
+                "execution": (
+                    "Final case of the qualification cohort. The projection and gateway metadata "
+                    "are checked against the same extraction observation."
+                ),
             },
             compiler_overrides={"observed_pin": "acr-extract@3"},
             references=("observed_pin", "model", "output_schema"),
@@ -430,7 +448,7 @@ def compare() -> dict[str, Any]:
     report = _Report()
     manifest, fixture_id = execution_identity(report.compiled)
     corpus = build_corpus()
-    case = read_corpus(corpus, fixture_id)[0]
+    case = read_corpus(corpus, fixture_id)[-1]
     report.reads(case, corpus)
     result = evaluate(corpus, fixture_id)
     context = ObservationContext(
@@ -441,7 +459,7 @@ def compare() -> dict[str, Any]:
         broker.FIXTURE_NOW,
         broker.FIXTURE_NOW,
     )
-    report.prompts(result, context, case.projection)
+    report.prompts(result, context, case)
     report.add(
         "acr-source-hour@1",
         {
@@ -456,15 +474,26 @@ def compare() -> dict[str, Any]:
     report.add(
         report.compiled.declaration["rules"],
         {
-            "authority": "provisional-fixture-only",
-            "inputs": ["read_acr", "read_open", "extract_lines"],
             "output": "provisional-disposition-route-pair",
         },
         {
             "files": _files("qualification/m1/screen.py", "qualification/m1/predictions.py", RUN),
-            "execution": "case_prediction invokes preview_disposition on the request, change list, and verified extraction",
+            "execution": (
+                "case_prediction invokes the screening function with request, changes, "
+                "extraction value and projection.attachments as normalized_documents."
+            ),
+            "screen_parameters": {
+                parameter.name: parameter.kind.name
+                for parameter in signature(screen.preview_disposition).parameters.values()
+            },
+            "documented_scope": getdoc(screen),
         },
         notes={
+            "authority": "The runtime module documents an unsigned fixture scope. An authority binding is unverified.",
+            "inputs": (
+                "The Python call takes projected values and normalized attachment text. "
+                "No runtime rule-input receipt binds those values to the compiler's ordered step handles."
+            ),
             "evaluates": "The registry lists broad checks. The provisional screen adds category, division, reference and pricing branches. The lock provides no executable rule or threshold values to compare.",
             "output": "The scoreable pair is not a protected findings reference.",
         },
