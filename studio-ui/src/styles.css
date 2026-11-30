@@ -2,6 +2,7 @@
 @import "tw-animate-css";
 @import "./tokens.css";
 @import "@xyflow/react/dist/style.css";
+@import "./history-forced-colors.css";
 
 @theme inline {
   --font-sans: var(--studio-font-sans);
@@ -2423,9 +2424,6 @@ textarea.run-json {
   ) {
     border-color: Highlight;
   }
-  .history-row[aria-current="true"] {
-    border-inline-start: 3px solid Highlight;
-  }
 }
 @media (prefers-reduced-motion: reduce) {
   :root {
@@ -2732,7 +2730,6 @@ summary > .lucide,
 }
 .acr-route {
   background: var(--chrome);
-  border-inline-start: 3px solid var(--focus);
 }
 .acr-route h4 {
   display: flex;

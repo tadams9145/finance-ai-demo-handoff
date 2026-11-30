@@ -1,0 +1,6 @@
+/* Forced colors suppress the inset shadow that marks the current run. */
+@media (forced-colors: active) {
+  .history-row[aria-current="true"] {
+    border-inline-start: 3px solid Highlight;
+  }
+}
