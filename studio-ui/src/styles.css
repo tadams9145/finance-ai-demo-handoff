@@ -4,6 +4,10 @@
 @import "@xyflow/react/dist/style.css";
 @import "./history-forced-colors.css";
 
+/* The locked ACR harness is bundled only by its browser test. */
+@source not "../tests/locked-acr.browser.mjs";
+@source not "../tests/fixtures/locked-acr";
+
 @theme inline {
   --font-sans: var(--studio-font-sans);
   --font-mono: var(--studio-font-mono);
