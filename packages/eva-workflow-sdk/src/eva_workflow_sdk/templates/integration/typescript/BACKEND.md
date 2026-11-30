@@ -6,8 +6,9 @@ directory. The client has no transitive Node dependencies. Node 24 can run
 the generated TypeScript module directly.
 
 ```sh
-mkdir -p node_modules/@eva/workflow-client
-tar -xzf /path/to/eva-workflow-client-@SDK_VERSION@.tgz --strip-components=1 -C node_modules/@eva/workflow-client
+mkdir -p vendor
+cp /path/to/eva-workflow-client-@SDK_VERSION@.tgz vendor/
+npm install --offline --ignore-scripts
 node --test worker.test.mjs
 node worker.mjs --origin http://127.0.0.1:8788 --database worker.sqlite submit --key quote-001 --input example-input.json
 node worker.mjs --origin http://127.0.0.1:8788 --database worker.sqlite inspect --key quote-001

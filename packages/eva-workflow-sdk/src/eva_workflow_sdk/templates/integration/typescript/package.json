@@ -11,6 +11,6 @@
     "check:release": "node check-release.mjs"
   },
   "dependencies": {
-    "@eva/workflow-client": "@SDK_VERSION@"
+    "@eva/workflow-client": "file:./vendor/eva-workflow-client-@SDK_VERSION@.tgz"
   }
 }

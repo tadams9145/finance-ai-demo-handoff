@@ -22,7 +22,9 @@ import {
 import { StudioRequestError } from "../../packages/eva-workflow-client/src/errors";
 import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
-import { Badge, badgeVariants } from "@/components/ui/badge";
+import { badgeVariants } from "@/components/ui/badge";
+import { ReviewPacketField } from "./ReviewPacketField";
+import { ReviewPacketPreview } from "./ReviewPacketPreview";
 import type { ReviewRecord, Receipt, DecisionRequest } from "./types";
 
 type Api = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
@@ -309,6 +311,7 @@ export function ReviewInbox({
           <RefreshCw size={15} aria-hidden="true" /> Refresh reviews
         </Button>
       </div>
+      {activeView && !reviewId && <ReviewPacketPreview />}
       {failure && (
         <p role="alert" className="review-error">
           {failure}
@@ -432,30 +435,16 @@ export function ReviewInbox({
                   <div className="review-proposal-fields">
                     {Object.entries(active.packet.fields).map(
                       ([key, value]) => (
-                        <div className="result-field" key={key}>
-                          <div>
-                            <strong>{key}</strong>
-                            <Badge variant="secondary">
-                              {active.packet.origins[key] === "ai_draft"
-                                ? "AI draft"
-                                : active.packet.origins[key].replaceAll(
-                                    "_",
-                                    " ",
-                                  )}
-                            </Badge>
-                          </div>
-                          {typeof value === "object" && value !== null ? (
-                            <pre
-                              className="code-block"
-                              tabIndex={0}
-                              aria-label={`${key} proposed value`}
-                            >
-                              {JSON.stringify(value, null, 2)}
-                            </pre>
-                          ) : (
-                            <p>{String(value)}</p>
-                          )}
-                        </div>
+                        <ReviewPacketField
+                          key={key}
+                          label={key}
+                          origin={
+                            active.packet.origins[key] === "ai_draft"
+                              ? "AI draft"
+                              : active.packet.origins[key].replaceAll("_", " ")
+                          }
+                          value={value}
+                        />
                       ),
                     )}
                   </div>

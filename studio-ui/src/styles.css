@@ -1700,6 +1700,13 @@ textarea.run-json {
   letter-spacing: -0.025em;
   overflow-wrap: anywhere;
 }
+.review-packet.review-packet-preview {
+  border: 0;
+  border-top: 1px solid var(--border);
+}
+.review-packet-preview .review-proposal {
+  margin-bottom: 0;
+}
 .review-packet-context,
 .review-decision-meta {
   display: flex;

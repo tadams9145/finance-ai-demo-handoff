@@ -5,7 +5,9 @@ wheel directory, which must include the dependency wheels. With a Python 3.12
 virtual environment active, run these commands in the export directory.
 
 ```sh
-python -m pip install --no-index --find-links /path/to/local-wheels -r requirements.txt
+mkdir -p vendor
+cp /path/to/local-wheels/*.whl vendor/
+python -m pip install --no-index -r requirements.txt
 python -m unittest test_worker
 python worker.py --origin http://127.0.0.1:8788 --database worker.sqlite submit --key quote-001 --input example-input.json
 python worker.py --origin http://127.0.0.1:8788 --database worker.sqlite inspect --key quote-001

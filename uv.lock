@@ -2,6 +2,14 @@ version = 1
 revision = 3
 requires-python = "==3.12.*"
 
+[manifest]
+members = [
+    "eva-finance-desk",
+    "eva-force-backend-fixture",
+    "eva-workflow-dev",
+    "eva-workflow-sdk",
+]
+
 [[package]]
 name = "annotated-doc"
 version = "0.0.5"
@@ -146,6 +154,23 @@ wheels = [
 ]
 
 [[package]]
+name = "eva-finance-desk"
+version = "0.3.1"
+source = { editable = "apps/finance-review-desk/backend" }
+dependencies = [
+    { name = "eva-workflow-sdk" },
+    { name = "fastapi" },
+    { name = "httpx" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "eva-workflow-sdk", editable = "packages/eva-workflow-sdk" },
+    { name = "fastapi", specifier = "==0.162.0" },
+    { name = "httpx", specifier = "==0.28.1" },
+]
+
+[[package]]
 name = "eva-force-backend-fixture"
 version = "0.1.0"
 source = { editable = "." }
@@ -163,6 +188,9 @@ trusted = [
 
 [package.dev-dependencies]
 dev = [
+    { name = "eva-finance-desk" },
+    { name = "eva-workflow-dev" },
+    { name = "eva-workflow-sdk" },
     { name = "httpx" },
     { name = "mypy" },
     { name = "pytest" },
@@ -182,12 +210,58 @@ provides-extras = ["trusted"]
 
 [package.metadata.requires-dev]
 dev = [
+    { name = "eva-finance-desk", editable = "apps/finance-review-desk/backend" },
+    { name = "eva-workflow-dev", editable = "packages/eva-workflow-dev" },
+    { name = "eva-workflow-sdk", editable = "packages/eva-workflow-sdk" },
     { name = "httpx", specifier = "==0.28.1" },
     { name = "mypy" },
     { name = "pytest", specifier = "==9.2.0" },
     { name = "pytest-asyncio", specifier = "==1.4.1.post1" },
     { name = "ruff" },
 ]
+
+[[package]]
+name = "eva-workflow-dev"
+version = "0.10.0"
+source = { editable = "packages/eva-workflow-dev" }
+dependencies = [
+    { name = "eva-workflow-sdk" },
+    { name = "fastapi" },
+    { name = "httpx" },
+    { name = "langchain-core" },
+    { name = "langgraph" },
+    { name = "langsmith" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "eva-workflow-sdk", editable = "packages/eva-workflow-sdk" },
+    { name = "fastapi", specifier = "==0.162.0" },
+    { name = "httpx", specifier = "==0.28.1" },
+    { name = "langchain-core", specifier = "==1.7.6" },
+    { name = "langgraph", specifier = "==1.2.20" },
+    { name = "langsmith", specifier = "==0.14.17" },
+]
+
+[[package]]
+name = "eva-workflow-sdk"
+version = "0.10.0"
+source = { editable = "packages/eva-workflow-sdk" }
+dependencies = [
+    { name = "pydantic" },
+]
+
+[package.optional-dependencies]
+dev = [
+    { name = "eva-workflow-dev" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "eva-workflow-dev", marker = "extra == 'dev'", editable = "packages/eva-workflow-dev" },
+    { name = "pydantic", specifier = "==2.14.3" },
+]
+provides-extras = ["dev"]
 
 [[package]]
 name = "fastapi"

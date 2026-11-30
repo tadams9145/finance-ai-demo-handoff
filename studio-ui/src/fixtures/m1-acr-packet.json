@@ -1,0 +1,25 @@
+{
+  "caseId": "6fa150b009efa6e06d2e",
+  "source": {
+    "item": "SYN-ITEM-3718e898",
+    "price": "150.00",
+    "currency": "USD",
+    "route": "sap.get_acr@1",
+    "fieldPath": "/lines/0/requested_price"
+  },
+  "candidate": {
+    "item": "SYN-ITEM-3718e898",
+    "price": "162.00",
+    "currency": "USD",
+    "model": "scripted-model@1",
+    "prompt": "acr-extract@3",
+    "document": "4490a42f4e309f0ad38e.txt",
+    "start": 53,
+    "end": 81,
+    "excerpt": "SYN-ITEM-3718e898|162.00|USD"
+  },
+  "draft": {
+    "text": "Review summary. Verified checks: 0. Checks for reviewer follow-up: 1.",
+    "origin": "scripted_model"
+  }
+}

@@ -100,10 +100,15 @@ def main() -> None:
         staging = Path(temporary)
         runtime = staging / "dev"
         package = runtime / "src/studio_lab"
-        package.mkdir(parents=True)
-        for source in sorted((ROOT / "studio_lab").glob("*.py")):
-            shutil.copyfile(source, package / source.name)
-            record(source)
+        runtime_sources = ROOT / "studio_lab"
+        for source_dir in (runtime_sources, runtime_sources / "m1_fixtures"):
+            target_dir = package / source_dir.relative_to(runtime_sources)
+            target_dir.mkdir(parents=True)
+            for source in sorted(source_dir.glob("*.py")):
+                if source.is_symlink() or not source.is_file():
+                    parser.error(f"Supply regular Python sources: {source}")
+                shutil.copyfile(source, target_dir / source.name)
+                record(source)
         shutil.copytree(ui, package / "ui")
         for source in sorted(ui.rglob("*")):
             if source.is_file():
@@ -133,6 +138,7 @@ def main() -> None:
                 str(ROOT / "studio-ui/node_modules/.bin/tsc"),
                 "-p",
                 str(client),
+                "--noEmitOnError",
                 "--outDir",
                 str(staged_client / "dist"),
             ],
