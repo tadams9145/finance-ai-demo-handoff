@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import * as rights from "../src/authoring-rights.ts";
 
-const { authoringRights, importRefusal, isCertifiedType } = rights;
+const { authoringRights, importIfAllowed, importRefusal, isCertifiedType } =
+  rights;
 
 const analyst = ["read", "author", "publish"];
 const developer = ["read", "submit", "author", "author_uncertified", "publish"];
@@ -157,4 +158,51 @@ test("an import is judged by the workflow being imported", () => {
         "Your role cannot import workflows.",
         String(permissions),
       );
+});
+
+test("the import itself refuses a workflow the person may not import, and sends nothing", async () => {
+  const reason =
+    "Your role can build certified workflow types only, so this workflow cannot be imported.";
+  const refused = [
+    [analyst, "service-brief", reason],
+    // No workflow was checked, so it is not known to be a certified type.
+    [analyst, undefined, reason],
+    [["read", "publish"], pricingReview, "Your role cannot import workflows."],
+    [["read", "author_uncertified"], "service-brief", "Your role cannot import workflows."],
+  ];
+  for (const [permissions, id, message] of refused) {
+    let sent = 0;
+    await assert.rejects(
+      importIfAllowed(permissions, id, async () => {
+        sent += 1;
+        return "imported";
+      }),
+      { message },
+      `${permissions} ${id}`,
+    );
+    assert.equal(sent, 0, `nothing is sent for ${permissions} ${id}`);
+  }
+  // An import the person may make is sent once, and its answer is passed back.
+  for (const [permissions, id] of [
+    [analyst, pricingReview],
+    [developer, pricingReview],
+    [developer, "service-brief"],
+  ]) {
+    let sent = 0;
+    assert.equal(
+      await importIfAllowed(permissions, id, async () => {
+        sent += 1;
+        return "imported";
+      }),
+      "imported",
+    );
+    assert.equal(sent, 1, `${permissions} ${id}`);
+  }
+  // What the import itself fails with is passed on unchanged.
+  await assert.rejects(
+    importIfAllowed(developer, "service-brief", async () => {
+      throw new Error("The server refused it.");
+    }),
+    { message: "The server refused it." },
+  );
 });

@@ -61,3 +61,17 @@ export function importRefusal(
     ? null
     : "Your role can build certified workflow types only, so this workflow cannot be imported.";
 }
+
+/**
+ * Sends an import only for a workflow the person may import. The final import goes through
+ * here whatever the screen offered: a refused import throws its reason and nothing is sent.
+ */
+export async function importIfAllowed<T>(
+  permissions: readonly string[],
+  workflowId: unknown,
+  send: () => Promise<T>,
+): Promise<T> {
+  const refused = importRefusal(permissions, workflowId);
+  if (refused) throw new Error(refused);
+  return send();
+}

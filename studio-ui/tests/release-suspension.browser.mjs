@@ -418,10 +418,10 @@ await browserTest(async (newPage) => {
     await heading(page, `${submitted} · v2`).waitFor();
     await version.getByText("Reviewers of version 2 need").waitFor();
 
-    // The older, active version can be suspended and restored.
-    await choice(version).evaluate((element) => {
-      element.dataset.seen = "kept";
-    });
+    // The older, active version can be suspended and restored. Choosing it from the keyboard
+    // leaves focus on the choice while everything under it is replaced.
+    await choice(version).focus();
+    assert.equal(await focused(choice(version)), true);
     await choice(version).selectOption(releaseId);
     await status(version, "Active").waitFor();
     assert.equal(await shownVersion(version), "1");
@@ -429,9 +429,9 @@ await browserTest(async (newPage) => {
     await version.getByText("Reviewers of version 1 need").waitFor();
     assert.equal(await version.getByText("Reviewers of version 2").count(), 0);
     assert.equal(
-      await choice(version).getAttribute("data-seen"),
-      "kept",
-      "the choice itself stays in place when the version changes, so it keeps focus",
+      await focused(choice(version)),
+      true,
+      "the choice keeps focus when the version changes",
     );
     await suspend(version);
     await status(version, "Suspended").waitFor();
@@ -466,14 +466,24 @@ await browserTest(async (newPage) => {
     arrive();
     await until(() => answered, "the late evidence is answered");
     await page.unroute(slow);
-    await page.waitForTimeout(200);
-    assert.equal(await shownVersion(version), "1");
-    assert.equal(await version.getByText("Reviewers of version 2").count(), 0);
-    await version.getByText("Reviewers of version 1 need").waitFor();
+    // A suspension sent after the late answer, and shown, means the page has dealt with that
+    // answer. The panel is still version 1's.
     await button(version, "Suspend version").waitFor();
     await suspend(version);
     await status(version, "Suspended").waitFor();
+    await status(version, "Version suspended.").waitFor();
     assert.deepEqual(desk.state.changes.at(-1), "quarantine 1");
+    assert.equal(
+      await shownVersion(version),
+      "1",
+      "the late answer for version 2 does not change the version shown",
+    );
+    assert.equal(
+      await version.getByText("Reviewers of version 2").count(),
+      0,
+      "the late evidence for version 2 is not shown beside version 1",
+    );
+    await version.getByText("Reviewers of version 1 need").waitFor();
   });
 
   await part("the heading after leaving and returning", async () => {

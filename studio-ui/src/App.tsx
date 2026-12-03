@@ -7,7 +7,7 @@ import { PricingRequester } from "./PricingRequester";
 import { findActiveRelease } from "./active-release";
 import { VersionBadge } from "./VersionBadge";
 import { useReleaseVersions } from "./pricing-versions";
-import { authoringRights, importRefusal } from "./authoring-rights";
+import { authoringRights, importIfAllowed, importRefusal } from "./authoring-rights";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -3691,10 +3691,15 @@ function StudioApp() {
                     disabled={!!busy || !importPreview?.valid || !!importRefused}
                     onClick={() =>
                       void work("Importing", async () => {
-                        if (importRefused) throw new Error(importRefused);
-                        const imported = await api<Draft>(
-                          ...importRequest(importText),
-                          decodeDraft,
+                        // The import is refused here as well, whatever the button offered.
+                        const imported = await importIfAllowed(
+                          identity.permissions,
+                          importPreview?.workflow?.id,
+                          () =>
+                            api<Draft>(
+                              ...importRequest(importText),
+                              decodeDraft,
+                            ),
                         );
                         setDraft(imported);
                         setWorkflows((old) => [imported, ...old]);
