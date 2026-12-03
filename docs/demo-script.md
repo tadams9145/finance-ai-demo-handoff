@@ -4,18 +4,26 @@ Use a fresh local workspace. The SDK quickstart and exported worker always run l
 
 ## Start Studio
 
-Use Python 3.12 and the pinned dependencies from the repository. After building the UI, run the following in a foreground terminal. Set `EVA_STORE_MAC_KEY_FILE` to the absolute path of your local key file. The presenter reads the five process-local codes from this terminal and enters each one in a separate private browser context. Keep the codes out of recordings.
+On the VM use the verified Linux checkout. Select approved installations of Python 3.12, uv 0.11.16, Node 22/npm and a browser. For a fresh checkout, prepare the repository environment and both SDK wheels once. These commands use an ephemeral key in a shell variable. Disable shell tracing. Keep this terminal open for the foreground presentation. If using an existing local key file instead, set only `EVA_STORE_MAC_KEY_FILE` to its absolute path.
 
 ```sh
-(cd studio-ui && npm ci && npm run build)
+set +x
+export LANGSMITH_TRACING=false LANGCHAIN_TRACING_V2=false
+mkdir -p .demo-tmp/tmp
+export TMPDIR="$PWD/.demo-tmp/tmp" UV_CACHE_DIR="$PWD/.demo-tmp/cache/uv" npm_config_cache="$PWD/.demo-tmp/cache/npm"
+uv sync --frozen --extra trusted --extra hosted --group dev
+export EVA_STORE_MAC_KEY="$(.venv/bin/python -c 'import secrets; print(secrets.token_hex(32))')"
+(cd studio-ui && npm ci --no-audit --no-fund && npm run build)
+.venv/bin/python scripts/build_api_docs.py --output studio-ui/dist/api-docs
+.venv/bin/python scripts/build_sdk.py --ui-directory studio-ui/dist --output .demo-tmp/sdk
 .venv/bin/python -m studio_lab.server --demo --port 8787
 ```
 
-Open `http://127.0.0.1:8787`. Select **Switch fixture identity**, enter the code for the named role and select **Use fixture identity**. In a sandbox presentation steps 2–6 use real platform sign-in and the assigned app roles.
+Read each of the five process-local codes from the terminal and enter it in a separate private browser context. Keep codes out of recordings. Open `http://127.0.0.1:8787`. Select **Switch fixture identity**, enter the code for the named role and select **Use fixture identity**. In a sandbox presentation steps 2–6 use real platform sign-in and the assigned app roles.
 
 ## 1. Run the SDK starter as developer
 
-Follow the install and test commands in [the pricing quickstart](quickstart-pricing-review.md) in a new directory containing only the prepared vendor wheels. Read the three independent reviewer outcomes aloud. The first request is approved and the other two are returned. Point out that the reviewer in this exercise is a fixture.
+In a second local terminal follow **Prepare the local wheels** in the [pricing quickstart](quickstart-pricing-review.md), then run its install and test commands in an empty directory containing only those vendor wheels. Read the three independent reviewer outcomes aloud. The first request is approved and the other two are returned. Point out that the reviewer in this exercise is a fixture.
 
 ## 2. Build the review as analyst
 
@@ -80,7 +88,7 @@ Show the same run ID on both reads. The first completed consume records one effe
 
 ## Close the presentation
 
-Read [what is simulated](demo-simulated.md) aloud. Stop the foreground Studio with Ctrl-C and verify port 8787 is closed.
+Read [what is simulated](demo-simulated.md) aloud. Stop the foreground Studio with Ctrl-C and verify port 8787 is closed. Unset the shell key with `unset EVA_STORE_MAC_KEY`.
 
 ## Repeat the local rehearsal
 

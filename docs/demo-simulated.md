@@ -8,6 +8,6 @@
 | Local identities | Short-lived fixture access codes select five role identities on loopback. The release author and activator are distinct, as are the requester and reviewer. The SDK rehearsal supplies a test reviewer. |
 | Hosted sandbox design | One Container Apps replica with an in-process worker and local SQLite. The app reseeds synthetic parts at startup. Replacing or restarting the container resets demo state. Hosted verification is recorded separately in the build report. |
 
-The SDK quickstart and exported worker always run against the local Studio. The worker reads the result that the Studio approved. The analyst and developer steps are rehearsed by team members. Ease of use by an unaided customer has not been measured.
+The SDK quickstart runs Studio in-process on the local machine. The exported worker calls the local Studio on loopback. The worker reads the result that the Studio approved. The recorded rehearsal drives the analyst and developer roles in scripted sessions operated by the build team. Ease of use by an unaided customer has not been measured.
 
 The Studio records decisions in its own store. An external trust service, a real model and live source integrations are outside this demo. The local tests and rehearsal do not constitute a customer security review or approval.

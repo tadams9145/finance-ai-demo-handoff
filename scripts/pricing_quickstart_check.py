@@ -1,4 +1,4 @@
-"""Verify the pricing quickstart with installed local wheels and cached dependencies."""
+"""Verify the pricing quickstart with installed Studio wheels and a local dependency wheelhouse."""
 
 import argparse
 import json

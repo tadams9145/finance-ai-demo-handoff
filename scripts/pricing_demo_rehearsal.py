@@ -10,13 +10,117 @@ import socket
 import subprocess
 import sys
 import threading
-from contextlib import redirect_stdout
+import time
+from contextlib import redirect_stdout, suppress
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
 from studio_lab.server import run_server  # noqa: E402
+
+
+def process_table() -> dict[int, tuple[int, str, str]]:
+    """Read parent relationships and start times without exposing command lines."""
+    result = subprocess.run(
+        ["/bin/ps", "-axo", "pid=,ppid=,stat=,lstart="],
+        capture_output=True,
+        check=True,
+        text=True,
+        timeout=2,
+        process_group=0,
+    )
+    processes = {}
+    for row in result.stdout.splitlines():
+        pid, parent, state, started = row.split(maxsplit=3)
+        processes[int(pid)] = (int(parent), state, started)
+    return processes
+
+
+def stop_step(child: subprocess.Popen[str]) -> None:
+    """Let the browser driver close Chromium, then stop any owned survivors."""
+    try:
+        try:
+            table = process_table()
+        finally:
+            child.terminate()
+            with suppress(subprocess.TimeoutExpired):
+                child.communicate(timeout=0.75)
+
+        owned = {child.pid}
+        while (
+            descendants := {pid for pid, (parent, _, _) in table.items() if parent in owned} - owned
+        ):
+            owned.update(descendants)
+        owned.remove(child.pid)
+
+        # Playwright and subprocesses can have descendants that outlive their
+        # parent. Recheck the start time before signaling each captured PID.
+        def survivors() -> set[int]:
+            return {
+                pid
+                for pid, (_, state, started) in process_table().items()
+                if pid in owned
+                and pid in table
+                and started == table[pid][2]
+                and not state.startswith("Z")
+            }
+
+        for signum in (signal.SIGTERM, signal.SIGKILL):
+            remaining = survivors()
+            for pid in remaining:
+                with suppress(ProcessLookupError):
+                    os.kill(pid, signum)
+            if remaining:
+                time.sleep(0.25)
+        if survivors():
+            raise RuntimeError("An owned rehearsal subprocess did not exit.")
+    finally:
+        if child.poll() is None:
+            child.kill()
+        child.wait(timeout=2)
+
+
+def run_command(
+    command: list[str], payload: str | None, stopped: threading.Event, *, timeout: float = 240
+) -> tuple[int, str] | None:
+    if stopped.is_set():
+        return None
+    child = subprocess.Popen(
+        command,
+        cwd=ROOT,
+        stdin=subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.STDOUT,
+        text=True,
+        # Keep the step in this session, with the foreground controller solely
+        # responsible for terminal Ctrl-C and orderly shutdown of the step.
+        process_group=0,
+    )
+    deadline = time.monotonic() + timeout
+    completed = False
+    try:
+        while not stopped.is_set():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise RuntimeError("The rehearsal step timed out.")
+            try:
+                output, _ = child.communicate(payload, timeout=min(0.1, remaining))
+            except subprocess.TimeoutExpired:
+                # communicate retains its pipe buffers while we check cancellation.
+                payload = None
+            else:
+                completed = True
+                return None if stopped.is_set() else (child.returncode, output)
+        return None
+    finally:
+        try:
+            if not completed:
+                stop_step(child)
+        finally:
+            for stream in (child.stdin, child.stdout):
+                if stream is not None:
+                    stream.close()
 
 
 class FixtureStartup(io.TextIOBase):
@@ -63,6 +167,9 @@ def main() -> None:
     evidence.mkdir(exist_ok=False, parents=True)
     startup = FixtureStartup()
     stopped = threading.Event()
+    finished = threading.Event()
+    cancelled: int | None = None
+    completed = threading.Event()
     errors: list[str] = []
     archive = str(evidence / "pricing.zip")
     origin = f"http://127.0.0.1:{args.port}"
@@ -73,29 +180,34 @@ def main() -> None:
         str(args.wheelhouse.resolve()),
     ]
 
-    def run_step(name: str, command: list[str], *, with_codes: bool = False) -> None:
-        result = subprocess.run(
-            command,
-            cwd=ROOT,
-            input=json.dumps(startup.codes) if with_codes else "",
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            timeout=240,
-        )
-        output = result.stdout
+    def run_step(name: str, command: list[str], *, with_codes: bool = False) -> bool:
+        if stopped.is_set():
+            return False
+        try:
+            result = run_command(command, json.dumps(startup.codes) if with_codes else "", stopped)
+        except RuntimeError as error:
+            raise RuntimeError(f"{name}: {error}") from error
+        except (OSError, subprocess.SubprocessError) as error:
+            raise RuntimeError(f"{name} could not run or stop its subprocess") from error
+        if result is None or stopped.is_set():
+            return False
+        returncode, output = result
         for code in startup.codes.values():
             output = output.replace(code, "[redacted]")
         (evidence / f"{name}.log").write_text(output, encoding="utf-8")
-        if result.returncode:
-            raise RuntimeError(f"{name} exited {result.returncode}")
+        if returncode:
+            raise RuntimeError(f"{name} exited {returncode}")
+        return True
 
     def exercise() -> None:
         try:
-            if not startup.ready.wait(timeout=30) or stopped.is_set():
+            if not startup.ready.wait(timeout=30):
                 raise RuntimeError("Studio did not finish fixture startup")
-            run_step("step1", [sys.executable, "scripts/pricing_quickstart_check.py", *wheels])
-            run_step(
+            if not run_step(
+                "step1", [sys.executable, "scripts/pricing_quickstart_check.py", *wheels]
+            ):
+                return
+            if not run_step(
                 "screen",
                 [
                     "node",
@@ -105,8 +217,9 @@ def main() -> None:
                     archive,
                 ],
                 with_codes=True,
-            )
-            run_step(
+            ):
+                return
+            if run_step(
                 "step7",
                 [
                     sys.executable,
@@ -118,27 +231,50 @@ def main() -> None:
                     *wheels,
                 ],
                 with_codes=True,
-            )
-        except (OSError, RuntimeError, subprocess.TimeoutExpired) as error:
+            ):
+                completed.set()
+        except (OSError, RuntimeError) as error:
             errors.append(str(error))
         finally:
+            finished.set()
             if not stopped.is_set():
                 os.kill(os.getpid(), signal.SIGINT)
 
+    def interrupt(signum: int, _frame: object) -> None:
+        nonlocal cancelled
+        if stopped.is_set():
+            return
+        if not finished.is_set():
+            cancelled = signum
+        stopped.set()
+        raise KeyboardInterrupt
+
     driver = threading.Thread(target=exercise, name="pricing-demo-driver")
-    driver.start()
+    previous_handlers = {
+        signum: signal.signal(signum, interrupt) for signum in (signal.SIGINT, signal.SIGTERM)
+    }
     try:
+        driver.start()
         with redirect_stdout(startup):
             run_server(args.port, ROOT / "studio-ui/dist", None, demo=True, new_database=True)
+    except KeyboardInterrupt:
+        pass
     finally:
         stopped.set()
         startup.ready.set()
-        driver.join()
+        if driver.ident is not None:
+            driver.join()
+        for signum, handler in previous_handlers.items():
+            signal.signal(signum, handler)
     with socket.socket() as probe:
         if probe.connect_ex(("127.0.0.1", args.port)) == 0:
             errors.append("The rehearsal port is still open")
     if errors:
         raise SystemExit(", ".join(errors))
+    if cancelled is not None:
+        raise SystemExit(128 + cancelled)
+    if not completed.is_set():
+        raise SystemExit("Studio stopped before completing the rehearsal.")
     print(f"Seven steps passed. Loopback port {args.port} closed. Evidence in {evidence}.")
 
 
