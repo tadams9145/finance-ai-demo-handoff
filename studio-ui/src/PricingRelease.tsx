@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ShieldCheck } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import {
@@ -10,7 +10,12 @@ import {
   type PricingCase,
   type PricingSummary,
 } from "./PricingCases";
-import { releaseStanding, suspensionControl } from "./version-status";
+import {
+  releaseStanding,
+  suspensionControl,
+  versionStatusWords,
+  type ListedVersion,
+} from "./version-status";
 import "./pricing-cases.css";
 
 export interface ReleaseGovernance {
@@ -18,7 +23,8 @@ export interface ReleaseGovernance {
   authors: string[];
   publisher: string;
   published_at: string;
-  status: "published" | "active" | "quarantined";
+  /** "published", "active" or "quarantined". Any other value offers no control. */
+  status: string;
   changed_by?: string | null;
   changed_at?: string | null;
 }
@@ -122,101 +128,138 @@ export function ReleaseEvidenceView({
   );
 }
 
+type Change = "activate" | "quarantine" | "restore";
+
+const changed: Record<Change, string> = {
+  activate: "",
+  quarantine: "Version suspended.",
+  restore: "Version restored.",
+};
+const notChanged: Record<Change, string> = {
+  activate: "The release could not be activated.",
+  quarantine: "The version's status could not be changed.",
+  restore: "The version's status could not be changed.",
+};
+
 /**
- * What the release owner sees before activating one exact release. Governance is read fresh on
- * open and after every action; evidence is the immutable snapshot taken when it was submitted.
- * A person who may manage releases can also suspend the version, after confirming, or restore it.
+ * One exact version: its status, who changed it, its evidence and the controls for it. The
+ * version's record and its evidence are read separately. The record alone decides the status
+ * and whether the version can be suspended or restored; activation also needs the evidence.
+ * It is mounted afresh for each version, and every answer is dropped once it has gone.
  */
-export function PricingRelease({
+function ReleaseVersion({
   api,
   releaseId,
+  version,
   canActivate,
-  canManage = false,
+  canManage,
   onActivated,
+  onStatus,
 }: {
   api: Api;
   releaseId: string;
+  version: number;
   canActivate: boolean;
-  canManage?: boolean;
+  canManage: boolean;
   onActivated?: (governance: ReleaseGovernance) => void;
+  onStatus?: (releaseId: string, status: unknown) => void;
 }) {
   const [governance, setGovernance] = useState<ReleaseGovernance | null>(null);
   const [evidence, setEvidence] = useState<ReleaseEvidence | null>(null);
+  const [evidenceFailed, setEvidenceFailed] = useState(false);
   const [error, setError] = useState("");
-  const [busy, setBusy] = useState(false);
+  // True when the status could not be read after a change, so no further change is offered.
+  const [unchecked, setUnchecked] = useState(false);
+  const [busy, setBusy] = useState<Change | "">("");
   const [confirming, setConfirming] = useState(false);
   const [outcome, setOutcome] = useState("");
-  const sequence = useRef(0);
+  const [note, setNote] = useState("");
+  const shown = useRef(true);
+  const suspendControl = useRef<HTMLButtonElement>(null);
+  const keepControl = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
   const base = `/releases/${encodeURIComponent(releaseId)}`;
-
-  const load = useCallback(async () => {
-    const current = ++sequence.current;
-    const [g, e] = await Promise.all([
-      api<ReleaseGovernance>(`${base}/governance`),
-      api<ReleaseEvidence>(`${base}/pricing-cases`),
-    ]);
-    if (current !== sequence.current) return;
-    setGovernance(g);
-    setEvidence(e);
-  }, [api, base]);
+  const show = (next: ReleaseGovernance) => {
+    setGovernance(next);
+    onStatus?.(releaseId, next.status);
+  };
 
   useEffect(() => {
-    setGovernance(null);
-    setEvidence(null);
-    setError("");
-    setConfirming(false);
-    setOutcome("");
-    load().catch((e: Error) => setError(e.message));
-  }, [load]);
+    shown.current = true;
+    api<ReleaseGovernance>(`${base}/governance`).then(
+      (read) => {
+        if (shown.current) show(read);
+      },
+      (failure: Error) => {
+        if (shown.current) setError(failure.message);
+      },
+    );
+    api<ReleaseEvidence>(`${base}/pricing-cases`).then(
+      (read) => {
+        if (shown.current) setEvidence(read);
+      },
+      () => {
+        if (shown.current) setEvidenceFailed(true);
+      },
+    );
+    return () => {
+      shown.current = false;
+    };
+  }, [api, base]);
 
-  const activate = async () => {
-    setBusy(true);
-    setError("");
-    setOutcome("");
-    try {
-      const next = await api<ReleaseGovernance>(`${base}/activate`, "POST");
-      await load();
-      onActivated?.(next);
-    } catch (e) {
-      setError(
-        e instanceof Error ? e.message : "The release could not be activated.",
-      );
-    } finally {
-      setBusy(false);
+  // The confirmation takes focus at the choice that changes nothing, and gives it back to the
+  // control that opened it.
+  useEffect(() => {
+    if (confirming) keepControl.current?.focus();
+    else if (returnFocus.current) {
+      returnFocus.current = false;
+      suspendControl.current?.focus();
     }
+  }, [confirming]);
+  const closeConfirmation = () => {
+    returnFocus.current = true;
+    setConfirming(false);
   };
 
-  const change = async (action: "quarantine" | "restore") => {
-    setBusy(true);
+  /** Sends one change and shows where the version stands afterwards. */
+  const send = async (change: Change) => {
+    setBusy(change);
     setError("");
     setOutcome("");
+    setNote("");
+    let answer: ReleaseGovernance | null = null;
+    let refusal = "";
     try {
-      await api<ReleaseGovernance>(`${base}/${action}`, "POST");
-      await load();
-      setOutcome(
-        action === "quarantine" ? "Version suspended." : "Version restored.",
-      );
-    } catch (e) {
-      setError(
-        e instanceof Error
-          ? e.message
-          : "The version's status could not be changed.",
-      );
-      // A refusal can mean someone else changed the version; show where it stands now.
-      await load().catch(() => undefined);
-    } finally {
-      setBusy(false);
-      setConfirming(false);
+      answer = await api<ReleaseGovernance>(`${base}/${change}`, "POST");
+    } catch (failure) {
+      refusal = failure instanceof Error ? failure.message : notChanged[change];
     }
+    if (!shown.current) return;
+    // The answer to a change is the version's new record. It is shown without waiting.
+    const answered = typeof answer?.status === "string" ? answer : null;
+    if (answered) show(answered);
+    if (answer) setOutcome(changed[change]);
+    else setError(refusal);
+    // Someone else may have changed the version, so its record is read again either way.
+    const latest = await api<ReleaseGovernance>(`${base}/governance`).catch(
+      () => null,
+    );
+    if (!shown.current) return;
+    if (latest) show(latest);
+    else if (answered)
+      setNote(
+        "The latest status could not be read again. Reload the page to check it.",
+      );
+    setUnchecked(!latest && !answered);
+    setBusy("");
+    if (change === "quarantine") closeConfirmation();
+    if (answer && change === "activate") onActivated?.(answer);
   };
   const control = suspensionControl(canManage, governance?.status);
+  const stopped = !!busy || unchecked;
 
   return (
-    <section
-      className="pricing-release"
-      aria-labelledby="pricing-release-title"
-    >
-      <h3 id="pricing-release-title">Release for activation</h3>
+    <>
       {error && (
         <p className="pricing-error" role="alert">
           {error}
@@ -225,17 +268,48 @@ export function PricingRelease({
       {!governance && !error && (
         <p className="pricing-meta">Loading release…</p>
       )}
-      {governance && evidence && (
+      {governance && (
         <>
-          <ReleaseEvidenceView evidence={evidence} governance={governance} />
+          {evidence ? (
+            <ReleaseEvidenceView evidence={evidence} governance={governance} />
+          ) : (
+            <div className="pricing-release-evidence">
+              <GovernanceView governance={governance} version={version} />
+              {evidenceFailed ? (
+                <p className="pricing-error" role="alert">
+                  The case evidence for this version could not be loaded. A
+                  version cannot be activated without it. Reload the page to try
+                  again.
+                </p>
+              ) : (
+                <p className="pricing-meta">Loading case evidence…</p>
+              )}
+            </div>
+          )}
+          {unchecked && (
+            <p className="pricing-error" role="alert">
+              This version's status could not be checked. Reload the page before
+              changing it.
+            </p>
+          )}
           {outcome && (
             <p className="pricing-ready" role="status">
               {outcome}
             </p>
           )}
+          {note && (
+            <p className="pricing-notice" role="status">
+              {note}
+            </p>
+          )}
           {activateVisible(canActivate, governance, evidence) && (
-            <Button type="button" disabled={busy} onClick={activate}>
-              <ShieldCheck aria-hidden /> {busy ? "Activating…" : "Activate"}
+            <Button
+              type="button"
+              disabled={stopped}
+              onClick={() => void send("activate")}
+            >
+              <ShieldCheck aria-hidden />{" "}
+              {busy === "activate" ? "Activating…" : "Activate"}
             </Button>
           )}
           {control === "restore" && (
@@ -243,10 +317,10 @@ export function PricingRelease({
               <Button
                 type="button"
                 variant="outline"
-                disabled={busy}
-                onClick={() => void change("restore")}
+                disabled={stopped}
+                onClick={() => void send("restore")}
               >
-                {busy ? "Restoring…" : "Restore version"}
+                {busy === "restore" ? "Restoring…" : "Restore version"}
               </Button>
             </div>
           )}
@@ -254,7 +328,7 @@ export function PricingRelease({
             (confirming ? (
               <div className="pricing-notice pricing-confirm" role="status">
                 <p>
-                  <strong>Suspend version {evidence.version}?</strong>
+                  <strong>Suspend version {version}?</strong>
                 </p>
                 <p>
                   New requests will be refused and waiting requests cannot be
@@ -262,32 +336,35 @@ export function PricingRelease({
                 </p>
                 <div className="pricing-actions">
                   <Button
+                    ref={keepControl}
                     type="button"
                     variant="outline"
-                    disabled={busy}
-                    onClick={() => setConfirming(false)}
+                    disabled={!!busy}
+                    onClick={closeConfirmation}
                   >
                     Keep version
                   </Button>
                   <Button
                     type="button"
                     variant="destructive"
-                    disabled={busy}
-                    onClick={() => void change("quarantine")}
+                    disabled={!!busy}
+                    onClick={() => void send("quarantine")}
                   >
-                    {busy ? "Suspending…" : "Suspend now"}
+                    {busy === "quarantine" ? "Suspending…" : "Suspend now"}
                   </Button>
                 </div>
               </div>
             ) : (
               <div className="pricing-actions">
                 <Button
+                  ref={suspendControl}
                   type="button"
                   variant="outline"
-                  disabled={busy}
+                  disabled={stopped}
                   onClick={() => {
                     setError("");
                     setOutcome("");
+                    setNote("");
                     setConfirming(true);
                   }}
                 >
@@ -297,6 +374,77 @@ export function PricingRelease({
             ))}
         </>
       )}
+    </>
+  );
+}
+
+/**
+ * What the release owner sees before activating one exact release, for the version chosen
+ * among every version of the workflow. Governance is read fresh when a version is shown and
+ * after every action; evidence is the immutable snapshot taken when it was submitted. A person
+ * who may manage releases can also suspend the version, after confirming, or restore it.
+ */
+export function PricingRelease({
+  api,
+  versions,
+  selected,
+  onSelect,
+  canActivate,
+  canManage = false,
+  onActivated,
+  onStatus,
+}: {
+  api: Api;
+  /** Every version of the workflow, newest first. */
+  versions: readonly ListedVersion[];
+  /** The version shown. */
+  selected: ListedVersion;
+  onSelect: (releaseId: string) => void;
+  canActivate: boolean;
+  canManage?: boolean;
+  onActivated?: (governance: ReleaseGovernance) => void;
+  /** Told the shown version's status each time it is read or changed. */
+  onStatus?: (releaseId: string, status: unknown) => void;
+}) {
+  return (
+    <section
+      className="pricing-release"
+      aria-labelledby="pricing-release-title"
+    >
+      <h3 id="pricing-release-title">Release for activation</h3>
+      {versions.length > 1 && (
+        <div className="pricing-version-choice">
+          <label className="field-label" htmlFor="pricing-release-version">
+            Version
+          </label>
+          <select
+            className="input"
+            id="pricing-release-version"
+            value={selected.id}
+            onChange={(event) => onSelect(event.target.value)}
+          >
+            {versions.map((item) => {
+              const status = versionStatusWords(item.status);
+              return (
+                <option key={item.id} value={item.id}>
+                  Version {item.version}
+                  {status ? ` · ${status}` : ""}
+                </option>
+              );
+            })}
+          </select>
+        </div>
+      )}
+      <ReleaseVersion
+        key={selected.id}
+        api={api}
+        releaseId={selected.id}
+        version={selected.version}
+        canActivate={canActivate}
+        canManage={canManage}
+        onActivated={onActivated}
+        onStatus={onStatus}
+      />
     </section>
   );
 }

@@ -18,6 +18,11 @@
   display: grid;
   gap: 0.5rem;
 }
+.pricing-version-choice {
+  display: grid;
+  gap: 0.25rem;
+  max-width: 24rem;
+}
 .pricing-error {
   border: 1px solid var(--danger);
   background: var(--danger-surface);

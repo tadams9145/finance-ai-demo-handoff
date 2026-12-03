@@ -6,6 +6,7 @@ import { PricingRunDetails } from "./PricingRunDetails";
 import { PricingRequester } from "./PricingRequester";
 import { findActiveRelease } from "./active-release";
 import { VersionBadge } from "./VersionBadge";
+import { useReleaseVersions } from "./pricing-versions";
 import { authoringRights } from "./authoring-rights";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
@@ -478,7 +479,6 @@ function StudioApp() {
     spec ? { certified: isPricing } : null,
   );
   const { canAuthor, certifiedOnly } = rights;
-  const [pricingCandidate, setPricingCandidate] = useState<Release | null>(null);
   const [activePricingRelease, setActivePricingRelease] = useState<Release | null>(null);
   const nodeCount = spec?.nodes.length;
   useEffect(() => {
@@ -644,23 +644,11 @@ function StudioApp() {
     }
     return () => { current = false; };
   }, [api, canSubmit, identity.subject, isPricing, release?.id, view]);
-  useEffect(() => {
-    let current = true;
-    setPricingCandidate(null);
-    if (isPricing && !loading && view === "build" &&
-      (canAuthor || canActivate || canManageReleases)) {
-      if (release?.workflow_id === pricingWorkflowId) {
-        setPricingCandidate(release);
-        return () => { current = false; };
-      }
-      void api<Release[]>("/releases").then((versions) => {
-        if (current) setPricingCandidate(versions
-          .filter((version) => version.workflow_id === pricingWorkflowId)
-          .sort((a, b) => b.version - a.version)[0] ?? null);
-      }, () => { if (current) setError("Unable to load submitted pricing reviews."); });
-    }
-    return () => { current = false; };
-  }, [api, canAuthor, canActivate, canManageReleases, identity, isPricing, loading, release, view]);
+  // The release panel's versions. The heading describes the one the panel shows.
+  const pricingVersions = useReleaseVersions(api, pricingWorkflowId,
+    isPricing && !loading && view === "build" &&
+      (canAuthor || canActivate || canManageReleases),
+    release, setError);
   const [pricingHistoryRelease, setPricingHistoryRelease] = useState<string>();
   useEffect(() => {
     let current = true;
@@ -1489,7 +1477,8 @@ function StudioApp() {
                 </h1>
               )}
               {showWorkflowContext && (
-                <VersionBadge api={api} release={release} dirty={dirty} />
+                <VersionBadge api={api} release={release} dirty={dirty}
+                  panel={pricingVersions.heading} />
               )}
             </div>
           </div>
@@ -1975,15 +1964,13 @@ function StudioApp() {
                 canPublish={identity.permissions.includes("publish")}
                 onSubmit={async () => { await publish(); }} />
             )}
-            {pricingCandidate && <PricingRelease api={api} releaseId={pricingCandidate.id}
+            {pricingVersions.panel && <PricingRelease api={api} {...pricingVersions.panel}
               canActivate={canActivate} canManage={canManageReleases} />}
             </>
-          ) : view === "build" && isPricing && (canActivate || canManageReleases) ? (
-            pricingCandidate ? <PricingRelease key={pricingCandidate.id}
-              api={api} releaseId={pricingCandidate.id}
-              canActivate={canActivate} canManage={canManageReleases} /> :
-              <p className="section-description">No pricing review has been submitted for activation.</p>
-          ) : view === "build" && isPricing && canSubmit && !canAuthor ? (
+          ) : view === "build" && isPricing && (canSubmit || canActivate || canManageReleases) ? (
+            // Each part a person is permitted is shown; one does not take the place of another.
+            <>
+            {canSubmit && (
             <PricingRequester
               key={identity.subject}
               api={api}
@@ -1991,6 +1978,12 @@ function StudioApp() {
               activeReleaseId={activePricingRelease?.id}
               openRun={openRunHistory}
             />
+            )}
+            {(canActivate || canManageReleases) && (pricingVersions.panel ?
+              <PricingRelease api={api} {...pricingVersions.panel}
+                canActivate={canActivate} canManage={canManageReleases} /> :
+              <p className="section-description">No pricing review has been submitted for activation.</p>)}
+            </>
           ) : view === "build" ? (
             <>
               <div

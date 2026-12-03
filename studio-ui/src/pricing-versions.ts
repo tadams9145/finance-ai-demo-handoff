@@ -1,0 +1,61 @@
+import { useCallback, useEffect, useState } from "react";
+import type { Release } from "./types";
+import { orderVersions, shownVersion } from "./version-status";
+
+type Listed = Release & { status?: string };
+
+/**
+ * The versions of one workflow for its release panel, and the one the panel shows. The
+ * builder heading describes that same version, with the status the panel last read for it.
+ */
+export function useReleaseVersions(
+  api: <T>(path: string) => Promise<T>,
+  workflowId: string,
+  /** False while the panel is not on screen: nothing is read and nothing is held. */
+  enabled: boolean,
+  /** The version submitted in this session, if any. It is shown until another is chosen. */
+  submitted: Release | null,
+  report: (message: string) => void,
+) {
+  const [versions, setVersions] = useState<Listed[]>([]);
+  const [chosen, setChosen] = useState<string>();
+  const [read, setRead] = useState<{ id: string; status: unknown }>();
+  useEffect(() => {
+    let current = true;
+    if (submitted) setChosen(undefined);
+    // What is already held stays on screen while the list is read again.
+    setVersions((held) =>
+      enabled ? orderVersions(held, workflowId, submitted) : [],
+    );
+    if (enabled)
+      api<Listed[]>("/releases").then(
+        (listed) => {
+          if (current)
+            setVersions(orderVersions(listed, workflowId, submitted));
+        },
+        () => {
+          if (current) report("Unable to load submitted pricing reviews.");
+        },
+      );
+    return () => {
+      current = false;
+    };
+  }, [api, enabled, workflowId, submitted, report]);
+  const onStatus = useCallback((id: string, status: unknown) => {
+    setRead({ id, status });
+    if (typeof status === "string")
+      setVersions((held) =>
+        held.map((item) => (item.id === id ? { ...item, status } : item)),
+      );
+  }, []);
+  const selected = shownVersion(versions, chosen, submitted);
+  return {
+    /** What the release panel is given, or null when there is no version to show. */
+    panel: selected && { versions, selected, onSelect: setChosen, onStatus },
+    /** What the builder heading describes while the panel is on screen. */
+    heading: selected && {
+      release: selected,
+      status: read?.id === selected.id ? read.status : undefined,
+    },
+  };
+}
