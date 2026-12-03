@@ -761,16 +761,21 @@ def create_app(
     def release_governance(release_id: ReleaseId, team: Team) -> dict[str, Any]:
         return governance.state(service, team, release_id)
 
-    @app.get("/api/releases", response_model=list[ReleaseSummary])
+    @app.get(
+        "/api/releases", response_model=list[ReleaseSummary], response_model_exclude_unset=True
+    )
     def releases(team: Team) -> list[dict[str, Any]]:
+        def summary(r: dict[str, Any]) -> dict[str, Any]:
+            item = {k: v for k, v in r.items() if k != "material"}
+            try:
+                item["status"] = governance.state(service, team, r["id"])["status"]
+            except Denied:
+                # Listed without a status; every route that uses the version still refuses it.
+                pass
+            return item
+
         with service.lock:
-            return [
-                {
-                    **{k: v for k, v in r.items() if k != "material"},
-                    "status": governance.state(service, team, r["id"])["status"],
-                }
-                for r in service.items("release", team)
-            ]
+            return [summary(r) for r in service.items("release", team)]
 
     def read_release_contract(release_id: str, request: Request, team: str) -> ReleaseContract:
         with service.lock:

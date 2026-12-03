@@ -445,3 +445,30 @@ def test_role_records_changed_by_hand_are_left_alone(tmp_path):
                 "enabled": True,
                 "permissions": rights,
             }
+
+
+def test_a_release_without_verifiable_governance_is_listed_without_a_status(tmp_path):
+    from studio_tests.test_review_status import pricing_release
+
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "listed")
+        broken, _ = supplier_release(space)
+        intact = pricing_release(space)
+        with space.studio.lock, space.studio.db:
+            space.studio.db.execute(
+                "DELETE FROM documents WHERE kind='release_governance' AND id=? AND team='lab'",
+                (broken,),
+            )
+
+        listed = space["requester"].get("/api/releases")
+        assert listed.status_code == 200, listed.text
+        items = {item["id"]: item for item in listed.json()}
+        assert set(items) == {broken, intact}
+        assert "status" not in items[broken]
+        assert set(items[broken]) == {"id", "workflow_id", "version", "digest", "created_at"}
+        assert items[intact]["status"] == "active"
+        # Every route that reads or changes the version still refuses it.
+        governance = space["requester"].get(f"/api/releases/{broken}/governance")
+        assert refusal(governance) == (409, "release_inactive")
+        quarantine = space["release-owner"].post(f"/api/releases/{broken}/quarantine")
+        assert refusal(quarantine) == (409, "release_inactive")

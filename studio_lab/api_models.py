@@ -115,7 +115,8 @@ class ReleaseSummary(Wire):
     version: ReleaseVersion
     digest: ReleaseDigest
     created_at: str
-    status: Literal["published", "active", "quarantined"]
+    # Omitted when the version's governance record cannot be verified.
+    status: Literal["published", "active", "quarantined"] | None = None
 
 
 class RunSummary(Wire):
