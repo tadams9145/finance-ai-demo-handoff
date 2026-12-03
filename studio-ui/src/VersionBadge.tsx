@@ -20,7 +20,9 @@ export function VersionBadge({
   useEffect(() => {
     if (!id) return;
     let current = true;
-    api<{ status: string }>(`/releases/${encodeURIComponent(id)}/governance`).then(
+    api<{ status: string }>(
+      `/releases/${encodeURIComponent(id)}/governance`,
+    ).then(
       (record) => {
         if (current) setKnown({ id, status: record?.status });
       },

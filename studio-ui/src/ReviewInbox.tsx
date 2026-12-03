@@ -26,6 +26,13 @@ import { badgeVariants } from "@/components/ui/badge";
 import { ReviewPacketField } from "./ReviewPacketField";
 import { pricingWorkflowId } from "./pricing-request";
 import { ReviewPacketPreview } from "./ReviewPacketPreview";
+import {
+  readReviewStatus,
+  readReviewStatuses,
+  refusalWords,
+  reviewerStatus,
+  type ReviewStatusEntry,
+} from "./review-status";
 import type { ReviewRecord, Receipt, DecisionRequest } from "./types";
 
 type Api = <T>(path: string, method?: string, body?: unknown) => Promise<T>;
@@ -95,6 +102,9 @@ export function ReviewInbox({
   openRun: (id: string) => void;
 }) {
   const [items, setItems] = useState<ReviewRecord[]>([]);
+  const [statuses, setStatuses] = useState(
+    new Map<string, ReviewStatusEntry>(),
+  );
   const selected = reviewId ?? items[0]?.packet.id ?? "";
   const [detail, setDetail] = useState<{
     id: string;
@@ -145,15 +155,29 @@ export function ReviewInbox({
     setFailure("");
     setFresh(false);
     try {
-      const [list, packet] = await Promise.allSettled([
+      const [list, packet, status] = await Promise.allSettled([
         api<ReviewRecord[]>("/reviews"),
         reviewId
           ? api<ReviewRecord>(`/reviews/${reviewId}`)
           : Promise.resolve(null),
+        api<unknown>("/review-status"),
       ]);
       if (generation !== sequence.current) return;
       if (list.status === "rejected") throw list.reason;
       const results = list.value;
+      // A server that does not report review status leaves this empty: no deadline, no block.
+      const entries =
+        status.status === "fulfilled"
+          ? readReviewStatuses(status.value)
+          : new Map<string, ReviewStatusEntry>();
+      if (reviewId && status.status === "fulfilled" && !entries.has(reviewId)) {
+        const entry = readReviewStatus(
+          await api<unknown>(`/review-status/${reviewId}`).catch(() => null),
+        );
+        if (generation !== sequence.current) return;
+        if (entry) entries.set(entry.review_id, entry);
+      }
+      setStatuses(entries);
       if (reviewId) {
         if (
           packet.status === "fulfilled" &&
@@ -206,23 +230,35 @@ export function ReviewInbox({
     if (activeView) recordedDecisionRef.current?.focus();
   }, [activeView, decisionId]);
 
+  const checkedStatus = (item?: ReviewRecord) =>
+    item?.status === "pending"
+      ? reviewerStatus(statuses.get(item.packet.id), new Date())
+      : null;
+  const checked = checkedStatus(active);
+  /** The list shows a deadline only for a review that can still be decided. */
+  const openDeadline = (item: ReviewRecord) => {
+    const status = checkedStatus(item);
+    return status && !status.blocked ? status.deadline : null;
+  };
   const blockedReason = !canReview
     ? "This identity can read packets but cannot decide. Use an authorized reviewer fixture."
     : active?.packet.submitter === subject
       ? "The submitter cannot approve or reject their own proposal. Use a different reviewer."
-      : active && Date.parse(active.packet.expires_at) <= Date.now()
-        ? "This packet has expired. Start a new run with current evidence."
-        : !fresh
-          ? "Refresh this inbox before deciding."
-          : guardedDecision && !businessCase.snapshot
-            ? "Refresh the case to verify current eligibility."
-            : guardedDecision &&
-                businessCase.snapshot?.current_run?.run_id !==
-                  active.packet.run_id
-              ? "This assessment is historical. Open the current assessment to record a decision."
-              : guardedDecision && !businessCase.snapshot?.source_fresh
-                ? "The case source is stale or incomplete. Review requires a current source dossier."
-                : "";
+      : checked?.blocked
+        ? checked.blocked
+        : active && Date.parse(active.packet.expires_at) <= Date.now()
+          ? "This packet has expired. Start a new run with current evidence."
+          : !fresh
+            ? "Refresh this inbox before deciding."
+            : guardedDecision && !businessCase.snapshot
+              ? "Refresh the case to verify current eligibility."
+              : guardedDecision &&
+                  businessCase.snapshot?.current_run?.run_id !==
+                    active.packet.run_id
+                ? "This assessment is historical. Open the current assessment to record a decision."
+                : guardedDecision && !businessCase.snapshot?.source_fresh
+                  ? "The case source is stale or incomplete. Review requires a current source dossier."
+                  : "";
 
   const decide = async (
     decision: "approve" | "reject",
@@ -266,6 +302,10 @@ export function ReviewInbox({
           body,
         );
       } catch (error) {
+        // A refusal for a suspended version, old evidence or an expired review is explained
+        // in plain words, and the status is read again. The typed reason is kept.
+        const explained =
+          error instanceof StudioRequestError ? refusalWords(error.code) : null;
         if (
           guardedDecision &&
           (!(error instanceof StudioRequestError) ||
@@ -284,8 +324,10 @@ export function ReviewInbox({
             ),
           );
           void reload();
+        } else if (explained) {
+          void reload();
         }
-        throw error;
+        throw explained ? new Error(explained) : error;
       }
       acknowledgedDecision.current = result.decision?.id ?? null;
       setItems((old) =>
@@ -382,6 +424,11 @@ export function ReviewInbox({
                     {reviewTime.format(new Date(item.packet.created_at))} UTC
                   </time>
                 </span>
+                {openDeadline(item) && (
+                  <span className="review-list-item-meta">
+                    {openDeadline(item)}
+                  </span>
+                )}
                 <code title={item.packet.id}>{item.packet.id}</code>
               </button>
             ))}
@@ -413,6 +460,16 @@ export function ReviewInbox({
                     </dd>
                   </div>
                 </dl>
+                {checked?.deadline && (
+                  <p className="review-packet-context">
+                    <time
+                      dateTime={statuses.get(active.packet.id)?.decide_by ?? ""}
+                      title={statuses.get(active.packet.id)?.decide_by ?? ""}
+                    >
+                      {checked.deadline}
+                    </time>
+                  </p>
+                )}
               </header>
               {guardedDecision && (
                 <AcrCaseState {...businessCase} runId={active.packet.run_id} />

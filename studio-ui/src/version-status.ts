@@ -32,7 +32,8 @@ export function headingVersion(
   status?: unknown,
 ): {
   label: string;
-  state: "unsaved" | "draft" | "published" | "submitted" | "active" | "suspended";
+  state:
+    "unsaved" | "draft" | "published" | "submitted" | "active" | "suspended";
 } {
   if (dirty) return { label: "Unsaved draft", state: "unsaved" };
   if (!release) return { label: "Draft", state: "draft" };

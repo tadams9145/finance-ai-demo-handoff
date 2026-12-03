@@ -173,7 +173,8 @@ await browserTest(async (newPage) => {
     ["read", "author", "author_uncertified", "publish", "submit"],
     (request, path) => {
       if (path === "/api/workflows") return { json: [draft, otherDraft] };
-      if (path === "/api/validate") return { json: { valid: true, issues: [] } };
+      if (path === "/api/validate")
+        return { json: { valid: true, issues: [] } };
       if (path === `/api/workflows/${otherDraft.spec.id}/publish`) {
         published.push(request.postDataJSON());
         return {
@@ -185,7 +186,9 @@ await browserTest(async (newPage) => {
           },
         };
       }
-      const read = /^\/api\/releases\/rel_([5-7])\1{23}\/governance$/.exec(path);
+      const read = /^\/api\/releases\/rel_([5-7])\1{23}\/governance$/.exec(
+        path,
+      );
       if (read && statusKnown)
         return {
           json: {

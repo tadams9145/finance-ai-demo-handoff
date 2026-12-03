@@ -36,7 +36,11 @@ test("only a person who may manage releases is offered suspend or restore", () =
 
 test("the release panel keeps its wording for a version that was submitted and never changed", () => {
   assert.deepEqual(
-    releaseStanding({ status: "published", changed_by: null, changed_at: null }),
+    releaseStanding({
+      status: "published",
+      changed_by: null,
+      changed_at: null,
+    }),
     {
       status: "Submitted, waiting for activation",
       changeLabel: "Activated by",

@@ -159,9 +159,10 @@ export async function browserTest(run) {
     ],
   });
   try {
-    await run(async (subject, permissions, read) => {
+    await run(async (subject, permissions, read, contextOptions = {}) => {
       const context = await browser.newContext({
         viewport: { width: 1440, height: 1000 },
+        ...contextOptions,
       });
       const page = await context.newPage();
       const errors = [];
