@@ -799,6 +799,16 @@ class Studio:
             raise Denied("idempotency_conflict", "Use a new request key for changed inputs.", 409)
         # Digest, workspace, Finance pin and attributed publication; any status.
         governance.state(self, team, release_id)
+        # The verified release must be the one the saved run was accepted against.
+        release = self.release(team, release_id)
+        if release["digest"] != raw["release_digest"]:
+            raise Denied(
+                "release_integrity", "The run's published version failed verification.", 409
+            )
+        if raw.get("_finance") and (
+            finance.verify_release(self, team, release) != finance.bound(raw)["pin"]
+        ):
+            raise finance.release_error()
         return original
 
     def _admit(

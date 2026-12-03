@@ -569,3 +569,58 @@ def test_a_malformed_governance_record_is_refused_everywhere(tmp_path):
             response = space["release-owner"].post(f"/api/releases/{release_id}/{action}")
             assert (response.status_code, response.json()["code"]) == (409, "release_inactive")
         assert space.studio.get("release_governance", release_id, "lab")["status"] == "retired"
+
+
+def test_an_exact_retry_must_match_the_release_its_run_was_accepted_against(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "replay-digest")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        submit = space["requester"].client.submit_run
+        accepted = submit(release_id, inputs, key="replay-digest-01")
+        assert submit(release_id, inputs, key="replay-digest-01").id == accepted.id
+        run = space.studio.get("run", accepted.id, "lab")
+        assert run["status"] == "queued"
+        space.studio.put("run", accepted.id, "lab", {**run, "release_digest": "0" * 64})
+
+        with pytest.raises(StudioRequestError) as refused:
+            submit(release_id, inputs, key="replay-digest-01")
+        assert (refused.value.code, refused.value.status_code) == ("release_integrity", 409)
+
+
+@pytest.mark.parametrize("replaced", ["stored", "bound"])
+def test_an_exact_finance_retry_requires_the_pin_its_run_was_bound_to(tmp_path, replaced):
+    from studio_lab import finance, pricing_demo
+    from studio_lab.finance_models import CaseUpdate
+    from studio_tests.test_review_status import pricing_release
+
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, f"replay-pin-{replaced}")
+        release_id = pricing_release(space)
+        inputs = pricing_demo.fresh_input(space.clock(), acr_id="ACR-0400")
+        update = CaseUpdate(
+            dossier=inputs["dossier"], expected_generation=0, request_key="src-ACR-0400"
+        )
+        finance.update_case(space.studio, "lab", "requester", "ACR-0400", update)
+        submit = space["requester"].client.submit_run
+        accepted = submit(release_id, inputs, key="replay-pin-01")
+        assert submit(release_id, inputs, key="replay-pin-01").id == accepted.id
+
+        studio = space.studio
+        if replaced == "stored":
+            saved = studio.get("finance_release", release_id, "lab")
+            pin = {**saved["pin"], "evaluator_digest": "0" * 64}
+            studio.put("finance_release", release_id, "lab", {**saved, "pin": pin})
+        else:
+            run = studio.get("run", accepted.id, "lab")
+            pin = {**run["_finance"]["pin"], "evaluator_digest": "0" * 64}
+            studio.put(
+                "run", accepted.id, "lab", {**run, "_finance": {**run["_finance"], "pin": pin}}
+            )
+
+        with pytest.raises(StudioRequestError) as refused:
+            submit(release_id, inputs, key="replay-pin-01")
+        assert (refused.value.code, refused.value.status_code) == (
+            "finance_release_untrusted",
+            409,
+        )
