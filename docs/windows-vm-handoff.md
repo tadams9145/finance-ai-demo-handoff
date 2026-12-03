@@ -349,6 +349,10 @@ Confirm a signed-in approved test identity can reach only their role's permitted
 Obtain the operator's authorization and reconcile the identifiers below to the preflight and deployment outputs. Remove only resources demonstrably created for this run, including the exact pull assignment at the approved registry. Skip environment deletion when `createdEnvironmentId` is empty. If other resources now use the dedicated environment, stop and have the operator resolve ownership before removal. Delete the image only after the operator confirms the entire digest/tag set in the dedicated repository belongs to this run. The operator administers the tenant credential and callback according to the approved app registration's ownership.
 
 ```powershell
+# In a new PowerShell 7.4+ session, authenticate to the approved tenant and set this path.
+$ErrorActionPreference = 'Stop'
+$PSNativeCommandUseErrorActionPreference = $true
+$evidencePath = '<existing operator-owned deployment evidence file>'
 $owned = Get-Content -LiteralPath $evidencePath -Raw | ConvertFrom-Json
 $subscription = $owned.subscription
 $registry = $owned.registryName

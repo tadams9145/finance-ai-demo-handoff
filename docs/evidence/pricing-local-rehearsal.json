@@ -102,7 +102,7 @@
       "local_intents": 1,
       "passed": true,
       "paused_for_review": true,
-      "release_id": "rel_abb78d2da9ea4971a58f4e8a",
+      "release_id": "rel_7b0023354a054251adab488a",
       "repeat_consumed": [
         false,
         false,
@@ -115,5 +115,17 @@
       "state": "completed",
       "version": 1
     }
+  },
+  "installed_host_smoke": {
+    "mode": "real Uvicorn on loopback; synthetic Entra headers",
+    "checks": {
+      "healthz": 200,
+      "anonymous /": 401,
+      "anonymous /api/session": 401,
+      "anonymous /api/catalog": 401,
+      "authenticated HTML and secure session": 200,
+      "synthetic analyst session": 200
+    },
+    "port_closed": 8794
   }
 }
