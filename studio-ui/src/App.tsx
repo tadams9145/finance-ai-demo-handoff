@@ -3361,8 +3361,10 @@ function StudioApp() {
               <div>
                 <h2 id="contract-heading">API &amp; SDK</h2>
                 <p>
-                  The editor and SDK use the same workflow definition. Run the
-                  exported project against your local Studio.
+                  The editor and SDK use the same workflow definition.{" "}
+                  {hostedIdentity
+                    ? "The exported project runs against a Studio on the same machine, not this hosted Studio."
+                    : "Run the exported project against your local Studio."}
                 </p>
               </div>
             </div>

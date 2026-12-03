@@ -358,10 +358,32 @@ await browserTest(async (newPage) => {
     const hosted = await integrationFor("entra");
     await hosted.page.getByText("Entra · synthetic", { exact: true }).waitFor();
     await hosted.integration.getByText(hostedNotice, { exact: true }).waitFor();
+    // The line above the panel agrees with the notice inside it.
+    const page = (opened) =>
+      opened.page.getByRole("region", { name: "API & SDK", exact: true });
+    assert.equal(
+      await page(hosted)
+        .getByText(/your local Studio/)
+        .count(),
+      0,
+      "a hosted Studio is not called a local one",
+    );
+    await page(hosted)
+      .getByText(
+        "The editor and SDK use the same workflow definition. The exported project runs against a Studio on the same machine, not this hosted Studio.",
+        { exact: true },
+      )
+      .waitFor();
     for (const mode of ["local", undefined]) {
       const local = await integrationFor(mode);
       await local.page
         .getByText("Local · synthetic", { exact: true })
+        .waitFor();
+      await page(local)
+        .getByText(
+          "The editor and SDK use the same workflow definition. Run the exported project against your local Studio.",
+          { exact: true },
+        )
         .waitFor();
       assert.equal(
         await local.page.getByText(/hosted Studio/).count(),
