@@ -1,11 +1,13 @@
-// Review deadlines and blocked reviews, as the reviewer sees them.
+// Review deadlines and blocked reviews, as the reviewer and the requester see them.
 import assert from "node:assert/strict";
 import {
   browserTest,
   origin,
+  workflowId,
   runId,
   reviewId,
   packetFor,
+  runFor,
 } from "./pricing-request-fixtures.mjs";
 
 // The viewer is five hours behind UTC, at 07:00 on 3 December.
@@ -192,8 +194,96 @@ await browserTest(async (newPage) => {
     for (const text of Object.values(words))
       assert.equal(await legacy.page.getByText(text).count(), 0);
   }
-  assert.deepEqual([...errors, ...legacy.errors], []);
+
+  // The requester follows the same deadline on the request they submitted.
+  statusAvailable = true;
+  let requested = entry(6);
+  const requester = await newPage(
+    "requester",
+    ["read", "submit"],
+    (request, path) => {
+      if (path === "/api/pricing-review/example-input")
+        return {
+          json: {
+            dossier: { acr_id: packetFor(6).packet.fields.acr_id },
+            generation: 1,
+          },
+        };
+      if (path.startsWith("/api/finance/cases/") && request.method() === "PUT")
+        return { json: { generation: 1 } };
+      if (path === "/api/submissions") return { status: 202, json: runFor(6) };
+      if (path === `/api/runs/${runId(6)}`) return { json: runFor(6) };
+      if (path === `/api/reviews/${reviewId(6)}`) return { json: packetFor(6) };
+      if (path === `/api/review-status/${reviewId(6)}`)
+        return statusAvailable ? { json: requested } : undefined;
+      return undefined;
+    },
+    viewer,
+  );
+  await requester.page.clock.setFixedTime(now);
+  await requester.page.goto(`${origin}/#/workflows/${workflowId}`);
+  const form = requester.page.getByRole("region", {
+    name: "Pricing request",
+    exact: true,
+  });
+  await form.getByRole("button", { name: "Submit pricing request" }).click();
+  await form.getByRole("heading", { name: "Awaiting review" }).waitFor();
+  const refreshed = async (next, available = true) => {
+    requested = next;
+    statusAvailable = available;
+    await form.getByRole("button", { name: "Refresh status" }).click();
+  };
+  const startNew = form.getByRole("button", { name: "Start a new request" });
+  const deadline = form.getByText(/A reviewer must decide by/);
+
+  await form
+    .getByText("A reviewer must decide by 14:30.", { exact: true })
+    .waitFor();
+  await refreshed(entry(6, { decide_by: tomorrow }));
+  await form
+    .getByText("A reviewer must decide by 14:30 on Dec 4.", { exact: true })
+    .waitFor();
+
+  await refreshed(blocked(6, "release_inactive"));
+  await form
+    .getByText(
+      "This version was suspended. Your request is on hold until a release owner restores and activates the version.",
+      { exact: true },
+    )
+    .waitFor();
+  await form
+    .getByText("A reviewer must decide by 14:30.", { exact: true })
+    .waitFor();
+
+  await refreshed(blocked(6, "evidence_stale"));
+  await form
+    .getByText(
+      "The evidence for this request is now too old, so it can no longer be approved. Start a new request.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(await deadline.count(), 0);
+  assert.equal(await startNew.isEnabled(), true);
+
+  await refreshed(blocked(6, "review_expired", { status: "expired" }));
+  await form
+    .getByText(
+      "This review expired before a reviewer decided, so the request can no longer be approved. Start a new request.",
+      { exact: true },
+    )
+    .waitFor();
+  assert.equal(await deadline.count(), 0);
+  assert.equal(await startNew.isEnabled(), true);
+
+  // Without review status the request screen is as it was.
+  await refreshed(entry(6), false);
+  await form.getByText(/review expired/).waitFor({ state: "detached" });
+  await form.getByRole("heading", { name: "Awaiting review" }).waitFor();
+  assert.equal(await deadline.count(), 0);
+  assert.equal(await form.getByText(/on hold|too old/).count(), 0);
+
+  assert.deepEqual([...errors, ...legacy.errors, ...requester.errors], []);
   console.log(
-    "PASS reviewer sees deadlines and blocked reviews; a server without review status changes nothing",
+    "PASS reviewer and requester see deadlines and blocked reviews; a server without review status changes nothing",
   );
 });

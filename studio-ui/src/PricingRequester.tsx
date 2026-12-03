@@ -8,6 +8,11 @@ import {
   type OpaStatus,
   type PricingApi,
 } from "./pricing-request";
+import {
+  readReviewStatus,
+  requesterStatus,
+  type ReviewStatusEntry,
+} from "./review-status";
 import type { ReviewRecord, Run } from "./types";
 
 const statusLabels: Record<Run["status"], string> = {
@@ -38,6 +43,9 @@ export function PricingRequester({
   > | null>(null);
   const [run, setRun] = useState<Run | null>(null);
   const [review, setReview] = useState<ReviewRecord | null>(null);
+  const [reviewStatus, setReviewStatus] = useState<ReviewStatusEntry | null>(
+    null,
+  );
   const [progress, setProgress] = useState("");
   const [error, setError] = useState("");
   const [readError, setReadError] = useState("");
@@ -50,6 +58,9 @@ export function PricingRequester({
     if (!runId) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
+    // Review status is optional. After one failed read it is not asked for again until the
+    // requester refreshes, so a server without it is not polled for it.
+    let statusOffered = true;
     const read = async () => {
       try {
         const next = await api<Run>(`/runs/${runId}`);
@@ -62,6 +73,19 @@ export function PricingRequester({
           if (!current) return;
           setReview(packet);
         }
+        const waiting = next.status === "awaiting_review" && next.approval;
+        const entry =
+          waiting && statusOffered
+            ? await api<unknown>(`/review-status/${waiting.review_id}`).then(
+                readReviewStatus,
+                () => {
+                  statusOffered = false;
+                  return null;
+                },
+              )
+            : null;
+        if (!current) return;
+        setReviewStatus(entry);
         setReadError("");
         if (
           ["queued", "running", "recovering", "awaiting_review"].includes(
@@ -128,10 +152,16 @@ export function PricingRequester({
     setIntent(null);
     setRun(null);
     setReview(null);
+    setReviewStatus(null);
     setReadError("");
     setError("");
     setCanRestart(false);
   };
+
+  const waiting =
+    run?.status === "awaiting_review"
+      ? requesterStatus(reviewStatus, new Date())
+      : null;
 
   return (
     <section
@@ -225,6 +255,15 @@ export function PricingRequester({
               Case {intent?.example?.dossier.acr_id} · Run {run.id}
             </p>
             {run.reason && <p>{run.reason.message}</p>}
+            {waiting?.deadline && <p>{waiting.deadline}</p>}
+            {waiting?.blocked && (
+              <p
+                className={waiting.startNew ? "review-error" : undefined}
+                role="status"
+              >
+                {waiting.blocked}
+              </p>
+            )}
             {review?.status === "rejected" && review.decision && (
               <p>
                 <strong>Return reason</strong> {review.decision.reason}
