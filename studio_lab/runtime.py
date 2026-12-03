@@ -718,7 +718,6 @@ class Studio:
     ) -> dict[str, Any]:
         with self.lock:
             reviews.authorize_submitter(self, team, actor)
-            governance.require_active(self, team, release_id)
             request_hash = digest({"release": release_id, "inputs": inputs})
             scoped_key = self.request_key(actor, key)
             key_digest = digest(["eva.request.owner.v1", key])
@@ -756,6 +755,8 @@ class Studio:
                         "idempotency_conflict", "Use a new request key for changed inputs.", 409
                     )
                 return original
+            # A retry above returns its saved run; only a new request needs an active version.
+            governance.require_active(self, team, release_id)
             release = self.release(team, release_id)
             spec = Workflow.model_validate(release["material"]["spec"])
             is_finance = finance.protected(spec)

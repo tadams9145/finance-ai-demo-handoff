@@ -141,6 +141,7 @@ _REJECTED = {
     "review_expired",
     "review_conflict",
     "review_not_waiting",
+    "release_inactive",
 }
 
 _REJECTED.update(
@@ -215,8 +216,8 @@ _MESSAGES = {
     "invalid_inputs": "Check the inputs against the release schema.",
     "invalid_projection": "The mapped result exceeds its schema or payload bounds.",
     "invalid_workflow": "Validate the workflow and resolve its reported issues.",
-    # Not in _REJECTED: admission checks the version before it looks up an accepted key,
-    # so a retry of an accepted submission can receive this code while its run exists.
+    # Rejected: a retry of an accepted request returns its saved run, so this code means
+    # nothing was written for the refused request.
     "release_inactive": (
         "This version, or a version it uses, is not active. Ask a release owner to check it."
     ),

@@ -78,26 +78,29 @@ def test_inactive_release_submission_names_the_problem_and_creates_no_run(tmp_pa
 
         assert studio.items("run", "lab") == []
         assert (refused.value.code, refused.value.status_code) == ("release_inactive", 409)
+        assert refused.value.outcome == "rejected"
         assert str(refused.value).startswith(INACTIVE)
     finally:
         studio.close()
 
 
-def test_retry_after_suspension_is_never_reported_as_rejected(tmp_path):
-    """Admission checks the version before it looks up an accepted key, so this stays unknown."""
+def test_retry_after_suspension_returns_the_saved_run(tmp_path):
+    """An accepted request key names its run even after the version is suspended."""
     studio = Studio(tmp_path / "suspended.sqlite")
     try:
         with ExitStack() as stack:
             clients, release_id, inputs = _supplier_release(studio, stack)
             clients["release-owner"].activate(release_id)
             accepted = clients["requester"].submit_run(release_id, inputs, key="accepted-key-0001")
-            studio.quarantine("lab", release_id, actor="publisher")
+            clients["release-owner"].quarantine(release_id)
 
+            retried = clients["requester"].submit_run(release_id, inputs, key="accepted-key-0001")
             with pytest.raises(StudioRequestError) as refused:
-                clients["requester"].submit_run(release_id, inputs, key="accepted-key-0001")
+                clients["requester"].submit_run(release_id, inputs, key="new-key-after-0001")
 
+        assert retried.id == accepted.id
         assert [run["id"] for run in studio.items("run", "lab")] == [accepted.id]
         assert refused.value.code == "release_inactive"
-        assert refused.value.outcome == "unknown"
+        assert refused.value.outcome == "rejected"
     finally:
         studio.close()
