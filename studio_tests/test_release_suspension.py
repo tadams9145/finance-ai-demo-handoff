@@ -624,3 +624,46 @@ def test_an_exact_finance_retry_requires_the_pin_its_run_was_bound_to(tmp_path, 
             "finance_release_untrusted",
             409,
         )
+
+
+def test_a_finance_run_that_lost_its_binding_is_not_returned_on_a_retry(tmp_path):
+    from studio_lab import finance, pricing_demo
+    from studio_lab.finance_models import CaseUpdate
+    from studio_tests.test_review_status import pricing_release
+
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "replay-unbound")
+        release_id = pricing_release(space)
+        inputs = pricing_demo.fresh_input(space.clock(), acr_id="ACR-0410")
+        update = CaseUpdate(
+            dossier=inputs["dossier"], expected_generation=0, request_key="src-ACR-0410"
+        )
+        finance.update_case(space.studio, "lab", "requester", "ACR-0410", update)
+        submit = space["requester"].client.submit_run
+        accepted = submit(release_id, inputs, key="replay-unbound-01")
+        run = space.studio.get("run", accepted.id, "lab")
+        # The run no longer says it is a Finance run; its verified release still does.
+        space.studio.put(
+            "run", accepted.id, "lab", {k: v for k, v in run.items() if k != "_finance"}
+        )
+
+        with pytest.raises(StudioRequestError) as refused:
+            submit(release_id, inputs, key="replay-unbound-01")
+        assert refused.value.status_code == 409
+        assert refused.value.code.startswith("finance_")
+
+
+def test_a_role_table_record_no_version_wrote_is_refused(tmp_path):
+    from studio_lab.contracts import Denied
+    from studio_lab.demo_identities import seed_local_roles
+
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "role-table-zero")
+        studio = space.studio
+        studio.revoke("lab", "developer", "author_uncertified", actor="grant_admin")
+        before = permissions(studio, "developer")
+        studio.put("role_table", "demo", "lab", {"version": 0})
+        with pytest.raises(Denied) as refused:
+            seed_local_roles(studio, "lab")
+        assert refused.value.code == "integrity_failed"
+        assert permissions(studio, "developer") == before

@@ -44,7 +44,8 @@ def seed_roles(
         }
         if applied is not None:
             version = applied.get("version")
-            if not isinstance(version, int) or isinstance(version, bool):
+            # No version of the Studio wrote any other value, so any other is not ours.
+            if type(version) is not int or version != ROLE_TABLE_VERSION:
                 raise Denied("integrity_failed", "The role-table record is malformed.", 409)
         else:
             # A workspace with none of these principals is new and starts at the current table.

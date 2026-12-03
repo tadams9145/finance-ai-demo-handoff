@@ -805,9 +805,11 @@ class Studio:
             raise Denied(
                 "release_integrity", "The run's published version failed verification.", 409
             )
-        if raw.get("_finance") and (
+        protected = finance.protected(Workflow.model_validate(release["material"]["spec"]))
+        if (protected or raw.get("_finance")) and (
             finance.verify_release(self, team, release) != finance.bound(raw)["pin"]
         ):
+            # `bound` refuses a Finance run that has lost its binding.
             raise finance.release_error()
         return original
 
