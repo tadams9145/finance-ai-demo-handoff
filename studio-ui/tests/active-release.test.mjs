@@ -73,3 +73,46 @@ test("a release listed without a status falls back to its own governance read", 
     "/releases/no-status-active/governance",
   ]);
 });
+
+test("a release whose governance cannot be read is skipped, and an older active version is still found", async () => {
+  const versions = [
+    { id: "unverified-newest", workflow_id: "pricing", version: 4 },
+    { id: "unverified-older", workflow_id: "pricing", version: 3 },
+    { id: "listed-active", workflow_id: "pricing", version: 2, status: "active" },
+  ];
+  const calls = [];
+  const api = async (path) => {
+    calls.push(path);
+    if (path === "/releases") return versions;
+    throw new Error("The governance record could not be verified.");
+  };
+  assert.equal((await findActiveRelease(api, "pricing")).id, "listed-active");
+  assert.deepEqual(calls, [
+    "/releases",
+    "/releases/unverified-newest/governance",
+    "/releases/unverified-older/governance",
+  ]);
+});
+
+test("after a failed governance read the search goes on to releases that must be read themselves", async () => {
+  const versions = [
+    { id: "unreadable", workflow_id: "pricing", version: 3 },
+    { id: "readable-submitted", workflow_id: "pricing", version: 2 },
+    { id: "readable-active", workflow_id: "pricing", version: 1 },
+  ];
+  const api = async (path) => {
+    if (path === "/releases") return versions;
+    if (path.includes("unreadable")) throw new Error("unavailable");
+    return { status: path.includes("submitted") ? "published" : "active" };
+  };
+  assert.equal((await findActiveRelease(api, "pricing")).id, "readable-active");
+});
+
+test("no version is active when none can be verified", async () => {
+  const api = async (path) => {
+    if (path === "/releases")
+      return [{ id: "unverified", workflow_id: "pricing", version: 1 }];
+    throw new Error("unavailable");
+  };
+  assert.equal(await findActiveRelease(api, "pricing"), null);
+});
