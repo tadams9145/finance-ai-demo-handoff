@@ -152,6 +152,14 @@ def build(pack: TypePack, case: ExampleCase, now: str) -> dict[str, Any]:
 def check(pack: TypePack) -> None:
     """Refuse a pack whose operations, rules, form or cases do not fit its type."""
     kind = pack.descriptor
+    try:
+        # A copy made with changed fields skips validation; what is shipped must still hold.
+        for item in (*pack.operations, *pack.rules, *pack.cases, *pack.form, *pack.observed):
+            type(item).model_validate(item.model_dump(mode="json"))
+    except ValueError:
+        raise ValueError(
+            f"The {kind.id} pack ships an operation, rule or case that is not valid."
+        ) from None
     parts = {operation.id: operation for operation in pack.operations}
     used = {role.operation for role in kind.roles if role.kind == "operation"}
     pinned_rules = {
@@ -176,6 +184,9 @@ def check(pack: TypePack) -> None:
         raise ValueError(f"The {kind.id} pack repeats a form field or an observed value.")
     if not _unique([case.name for case in pack.cases]) or not 3 <= len(pack.cases) <= 12:
         raise ValueError(f"The {kind.id} pack needs three to twelve differently named cases.")
+    agrees = {"approve": "approved", "reject": "returned"}
+    if any(agrees[case.action] != case.expected_outcome for case in pack.cases):
+        raise ValueError(f"The {kind.id} pack has a case whose outcome its action cannot give.")
     if {case.expected_outcome for case in pack.cases} != {"approved", "returned"}:
         # The starting cases must be able to pass the gate: one approved, one returned.
         raise ValueError(f"The {kind.id} pack needs a case that is approved and one returned.")

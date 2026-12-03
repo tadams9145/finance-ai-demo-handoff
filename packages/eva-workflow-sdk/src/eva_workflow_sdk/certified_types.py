@@ -24,7 +24,18 @@ from typing import Annotated, Any, Literal, Self
 
 from pydantic import ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
-from .contracts import Issue, Name, Node, Operation, TypePin, Wire, Workflow, digest, encoded
+from .contracts import (
+    Issue,
+    Name,
+    Node,
+    Operation,
+    TypePin,
+    Wire,
+    Workflow,
+    digest,
+    encoded,
+    safe_field,
+)
 from .logic_contract import ReleaseNumber
 from .origins import classify_origin
 
@@ -95,6 +106,12 @@ class CertifiedType(Wire):
     _snapshot: str = PrivateAttr(default="")
     _pin: TypePin | None = PrivateAttr(default=None)
     _templates: tuple[Workflow, ...] = PrivateAttr(default=())
+
+    @model_validator(mode="wrap")
+    @classmethod
+    def from_the_definition(cls, value: Any, handler: Any) -> Any:
+        """Read an existing type from its definition as validated, never from its fields."""
+        return handler(value.document() if isinstance(value, CertifiedType) else value)
 
     @field_validator("roles", "variants", mode="before")
     @classmethod
@@ -176,8 +193,10 @@ class CertifiedType(Wire):
         return self._pin
 
     def templates(self) -> tuple[Workflow, ...]:
-        """The accepted graphs exactly as they were validated, for checks to compare against."""
-        return self._templates
+        """Fresh copies of the accepted graphs exactly as they were validated."""
+        return tuple(
+            Workflow.model_validate(item) for item in json.loads(self._snapshot)["variants"]
+        )
 
     def document(self) -> dict[str, Any]:
         """The definition exactly as it was validated, to carry with a pinned workflow."""
@@ -185,8 +204,10 @@ class CertifiedType(Wire):
         return document
 
     def model_copy(self, *, update: Any = None, deep: bool = False) -> Self:
-        """A changed copy is validated again, so it gets its own pin."""
-        return self if not update else type(self).model_validate({**self.document(), **update})
+        """A copy is validated again from the definition, so a changed one gets its own pin."""
+        if not update and not deep:
+            return self
+        return type(self).model_validate({**self.document(), **(update or {})})
 
 
 def _graph_faults(variant: Workflow) -> list[str]:
@@ -196,6 +217,11 @@ def _graph_faults(variant: Workflow) -> list[str]:
     operations = {node.id for node in variant.nodes if node.kind == "operation"}
     nodes = {node.id: node for node in variant.nodes}
     faults = set()
+    for node in variant.nodes:
+        for name, binding in node.bindings.items():
+            # No operation can declare such a field, whatever the catalog says.
+            if not all(safe_field(part) for part in (name, binding.field, *binding.path)):
+                faults.add("field_name")
     for issue in validate_graph(variant, {}):
         node = nodes.get(issue.node_id or "")
         binding = node.bindings.get(issue.field or "") if node is not None else None
@@ -419,10 +445,20 @@ def _variant(kind: CertifiedType, roles: dict[str, Node]) -> tuple[Workflow, boo
     """The accepted graph with the same optional blocks; failing that, the fullest one."""
     optional = {role.node for role in kind.roles if not role.required}
     present = {role.node for role in kind.roles if role.role in roles} & optional
-    for variant in kind.templates():
+    for variant in kind._templates:
         if {node.id for node in variant.nodes} & optional == present:
             return variant, True
-    return max(kind.templates(), key=lambda variant: len(variant.nodes)), False
+    return max(kind._templates, key=lambda variant: len(variant.nodes)), False
+
+
+def _combinations(kind: CertifiedType) -> str:
+    """The sets of optional blocks the type accepts, in words."""
+    labels = {role.node: role.label for role in kind.roles if not role.required}
+    described = []
+    for variant in kind._templates:
+        present = [f"the {labels[node.id]}" for node in variant.nodes if node.id in labels]
+        described.append(_listed(present, "with") if present else "no optional block")
+    return _listed(described, "or")
 
 
 def canonical(spec: Workflow, kind: CertifiedType) -> dict[str, Any]:
@@ -461,15 +497,14 @@ def structure(spec: Workflow, kind: CertifiedType) -> list[Issue]:
     by_role = {role.role: role for role in kind.roles}
     expected, offered = _variant(kind, roles)
     if not offered:
-        together = [f"the {by_role[name].label}" for name in roles if not by_role[name].required]
-        choices = [f"the {role.label}" for role in kind.roles if not role.required]
-        if len(together) > 1:
-            fault = f"cannot use {_listed(together, 'and')} together. Remove one of these blocks."
-        else:
-            also = "instead" if together else "as well"
-            fault = f"needs {_listed(choices, 'or')} {also}. Add one of these blocks."
         issues.append(
-            Issue(code=f"{prefix}_block_combination", message=f"{_capital(_a(noun))} {fault}")
+            Issue(
+                code=f"{prefix}_block_combination",
+                message=(
+                    f"{_capital(_a(noun))} cannot use this combination of optional blocks. "
+                    f"It accepts {_combinations(kind)}. Add or remove a block to match one."
+                ),
+            )
         )
     blueprint = {node.id: node for node in expected.nodes}
     names = {node.id: by_role[role].node for role, node in roles.items()}

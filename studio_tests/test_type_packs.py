@@ -192,3 +192,21 @@ def test_a_case_written_as_a_complete_request_keeps_every_line_of_it():
             type_packs.ExampleCase(
                 name="odd", action="approve", expected_outcome="approved", **both_or_neither
             )
+
+
+def test_a_pack_is_checked_as_shipped_even_when_its_parts_were_copied_past_validation():
+    pack = type_packs.get("pricing-review")
+    both = pack.cases[0].model_copy(update={"inputs": {"generation": 1}})
+    neither = pack.cases[0].model_copy(update={"form": None})
+    for case in (both, neither):
+        with pytest.raises(ValueError, match="not valid"):
+            type_packs.check(replace(pack, cases=(case, *pack.cases[1:])))
+
+    disagrees = pack.cases[0].model_copy(update={"expected_outcome": "returned"})
+    with pytest.raises(ValueError, match="its action cannot give"):
+        type_packs.check(replace(pack, cases=(disagrees, *pack.cases[1:])))
+
+    altered = sample_type.rule(1)
+    altered.definition["label"] = "A different rule under the same digest"
+    with pytest.raises(ValueError, match="not valid"):
+        type_packs.check(replace(sample_type.PACK, rules=(altered,)))

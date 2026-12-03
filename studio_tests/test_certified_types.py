@@ -1,6 +1,9 @@
 """A certified type is portable data, and one generic check enforces every type."""
 
+import copy
 import json
+import pickle
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -9,7 +12,7 @@ from eva_workflow_sdk import certified_types as types
 from eva_workflow_sdk import validation as sdk_validation
 from eva_workflow_sdk.bundles import BundleContent, WorkflowBundle
 from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable
-from eva_workflow_sdk.contracts import ReleaseMaterial, TypePin, Workflow, digest
+from eva_workflow_sdk.contracts import ReleaseMaterial, TypePin, Wire, Workflow, digest
 
 from examples.supplier_approval.build_bundle import make_bundle
 from studio_lab import fixtures, pricing_demo, pricing_validation, type_packs
@@ -247,7 +250,8 @@ def test_optional_blocks_no_variant_combines_are_refused_by_name():
     ]
     found = types.structure(Workflow.model_validate(both), kind)
     (refused,) = [issue for issue in found if issue.code == "type_block_combination"]
-    assert "the Case lookup and the AI summary together" in refused.message
+    assert "cannot use this combination of optional blocks" in refused.message
+    assert "accepts the AI summary, no optional block or the Case lookup" in refused.message
     for variant in kind.variants:
         assert types.structure(variant, kind) == []
 
@@ -443,20 +447,62 @@ def test_the_server_check_still_answers_each_refused_change_in_the_recorded_word
     assert recorded and _dumped(server_validate(spec, pricing_tests.CATALOG)) == recorded
 
 
+class _Carrier(Wire):
+    """Any model that holds a type as a field, as a bundle or a release will."""
+
+    kind: CertifiedType
+
+
 def test_nothing_done_to_a_type_after_it_is_defined_changes_what_it_accepts():
     kind = CertifiedType.model_validate(_pricing_data())
     before = kind.pin()
-    kind.variants[0].nodes[0].equals = "something else"  # the field, not the definition
+    original = pricing_demo.workflow()
+    # Neither the fields nor a copy of the accepted graphs is the definition.
+    kind.variants[0].nodes[0].equals = "something else"
+    kind.templates()[0].nodes[0].equals = "something else"
     assert kind.pin() == before == PRICING.pin()
-    assert types.structure(kind.templates()[0], kind) == []
+    assert types.structure(original, kind) == []
     assert [issue.code for issue in types.structure(kind.variants[0], kind)] == [
         "pricing_block_settings"
     ]
-    assert CertifiedType.model_validate(kind.document()).pin() == before
+    # Every way of carrying the type on carries the definition as it was validated.
+    carried = [
+        CertifiedType.model_validate(kind),
+        CertifiedType.model_validate(kind.document()),
+        _Carrier(kind=kind).kind,
+        _Carrier.model_validate({"kind": kind}).kind,
+        kind.model_copy(deep=True),
+        copy.deepcopy(kind),
+        pickle.loads(pickle.dumps(kind)),
+    ]
+    for other in carried:
+        assert other.pin() == before and types.structure(original, other) == []
+    assert kind.model_copy(deep=True) is not kind and kind.model_copy() is kind
 
     renamed = PRICING.model_copy(update={"noun": "price review"})
     assert renamed.pin() != PRICING.pin() and renamed.pin().digest == digest(renamed)
-    assert PRICING.model_copy() is PRICING
+
+
+def _named(data: dict[str, Any], node: str, old: str, new: str, *, source: bool) -> None:
+    for item in data["variants"][1]["nodes"]:
+        if item["id"] == node and source:
+            item["bindings"][old]["field"] = new
+        elif item["id"] == node:
+            item["bindings"][new] = item["bindings"].pop(old)
+
+
+def test_a_variant_cannot_map_a_name_no_operation_could_declare():
+    reserved = _pricing_data()
+    _named(reserved, "review", "route", "route", source=True)
+    review = next(n for n in reserved["variants"][1]["nodes"] if n["id"] == "review")
+    review["bindings"]["route"]["field"] = "constructor"
+    with pytest.raises(ValueError):
+        CertifiedType.model_validate(reserved)
+
+    malformed = _pricing_data()
+    _named(malformed, "assess", "dossier", "not a field", source=False)
+    with pytest.raises(ValueError):
+        CertifiedType.model_validate(malformed)
 
 
 def test_one_definition_given_twice_is_still_one_type():
@@ -473,7 +519,7 @@ def test_a_workflow_that_lacks_every_optional_block_a_type_needs_is_told_what_to
     (refused,) = [
         issue for issue in types.structure(neither, kind) if issue.code.endswith("combination")
     ]
-    assert "needs the Case lookup or the AI summary as well" in refused.message
+    assert "It accepts the AI summary or the Case lookup." in refused.message
 
 
 def test_an_ai_draft_operation_always_returns_exactly_one_text_field():
@@ -534,15 +580,21 @@ def test_the_sdk_check_refuses_each_certified_workflow_in_the_recorded_words():
 
 
 @pytest.mark.xfail(strict=True, reason="The SDK does not ship the reserved types yet.")
-def test_the_sdk_ships_every_type_that_reserves_a_workflow_id_without_the_studio():
-    shipped = {kind.workflow_id: kind.pin() for kind in types.builtin()}  # type: ignore[attr-defined]
+def test_the_sdk_ships_every_type_that_reserves_a_workflow_id_without_the_studio(monkeypatch):
     offered = {
         pack.descriptor.workflow_id: pack.descriptor.pin()
         for pack in type_packs.packs()
         if pack.descriptor.workflow_id
     }
-    assert shipped == offered and pricing_demo.WORKFLOW_ID in shipped
-    assert "studio_lab" not in Path(types.__file__ or "").read_text(encoding="utf-8")
+    assert pricing_demo.WORKFLOW_ID in offered
+    builtin = types.builtin  # type: ignore[attr-defined]
+    getattr(builtin, "cache_clear", lambda: None)()
+    with monkeypatch.context() as without_studio:
+        # An SDK installed on its own has no Studio to read the definitions from.
+        for name in [name for name in sys.modules if name.split(".")[0] == "studio_lab"]:
+            without_studio.setitem(sys.modules, name, None)
+        shipped = {kind.workflow_id: kind.pin() for kind in builtin()}
+    assert shipped == offered
 
 
 @pytest.mark.xfail(strict=True, reason="Bundles and releases cannot carry a certified type yet.")
