@@ -165,7 +165,7 @@ def test_dev_preloads_draft_and_removes_temporary_workspace(tmp_path, monkeypatc
     def track_app(service, *, fixture_access):
         nonlocal app
         expected = {
-            "developer": {"read", "submit"},
+            "developer": {"read", "submit", "author", "author_uncertified", "publish"},
             "analyst": {"read", "author", "publish"},
             "release-owner": {"read", "approve_tool", "activate", "manage_releases"},
             "requester": {"read", "submit"},

@@ -232,11 +232,17 @@ def test_origin_and_host_are_checked_against_the_public_address(studio):
     assert analyst.put(path, json=body, headers={"origin": PUBLIC}).is_success
 
 
-def test_developer_role_reads_and_submits_only(studio):
+def test_developer_role_reads_submits_and_builds_but_cannot_release(studio):
     _service, _app, sign_in = studio
     developer = sign_in(DEVELOPER, "Developer")
     session = developer.get("/api/session").json()
-    assert session["roles"] == ["Developer"] and set(session["permissions"]) == {"read", "submit"}
+    assert session["roles"] == ["Developer"] and set(session["permissions"]) == {
+        "read",
+        "submit",
+        "author",
+        "author_uncertified",
+        "publish",
+    }
 
 
 def test_the_seven_step_choreography_runs_with_object_id_subjects(studio):

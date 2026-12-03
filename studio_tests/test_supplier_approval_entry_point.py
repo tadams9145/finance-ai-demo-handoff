@@ -38,7 +38,7 @@ def test_supplier_entry_point_runs_with_demo_identities(tmp_path, forbid_network
                 clients[role] = client
             report = consumer.run_demo(
                 make_bundle(),
-                analyst=clients["analyst"],
+                developer=clients["developer"],
                 release_owner=clients["release-owner"],
                 requester=clients["requester"],
                 reviewer=clients["reviewer"],

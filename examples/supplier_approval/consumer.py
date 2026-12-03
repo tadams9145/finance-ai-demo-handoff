@@ -1,8 +1,9 @@
 """Run the supplier approval example against a local Studio started with --demo.
 
-Supply the analyst, release-owner, requester and reviewer fixture access codes
+Supply the developer, release-owner, requester and reviewer fixture access codes
 in that order on standard input. Studio prints the codes in the server terminal.
-It also prints a developer code, which this example does not use.
+It also prints an analyst code, which this example does not use: the supplier
+workflow is not a certified workflow type, so a developer builds it.
 """
 
 import argparse
@@ -132,14 +133,14 @@ class SupplierApproval:
 def run_demo(
     bundle: WorkflowBundle,
     *,
-    analyst: Client,
+    developer: Client,
     release_owner: Client,
     requester: Client,
     reviewer: Client,
     forbidden_attempts: Sequence[str] = (),
 ) -> dict[str, Any]:
     """Install and run the synthetic scenarios with separate signed-in roles."""
-    release = SupplierApproval(analyst).install_demo(
+    release = SupplierApproval(developer).install_demo(
         bundle, approver=release_owner, activator=release_owner
     )
     submission = SupplierApproval(requester)
@@ -230,7 +231,7 @@ def main() -> None:
 
         report = run_demo(
             bundle,
-            analyst=sign_in("Analyst"),
+            developer=sign_in("Developer"),
             release_owner=sign_in("Release owner"),
             requester=sign_in("Requester"),
             reviewer=sign_in("Reviewer"),

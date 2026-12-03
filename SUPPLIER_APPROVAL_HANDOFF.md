@@ -63,7 +63,7 @@ crash rehearsal covers actual process-exit failure windows.
 ## Use the application against a foreground Studio
 
 Start a **fresh, isolated** foreground server with `--demo`, as the demo script
-describes. Keep its terminal open and use its displayed analyst, release-owner,
+describes. Keep its terminal open and use its displayed developer, release-owner,
 requester and reviewer fixture codes. The application only accepts an explicit
 loopback URL:
 
@@ -71,9 +71,10 @@ loopback URL:
 .venv/bin/python examples/supplier_approval/consumer.py http://127.0.0.1:8788 examples/supplier_approval/workflow.bundle.json
 ```
 
-The four codes are entered at masked prompts in this order: analyst, release owner,
-requester, reviewer. The server also prints a developer code, which is not used.
-They are never command-line arguments or output fields. The analyst imports and
+The four codes are entered at masked prompts in this order: developer, release owner,
+requester, reviewer. The server also prints an analyst code, which is not used: the
+supplier workflow is not a certified workflow type, so only a developer may build it.
+The codes are never command-line arguments or output fields. The developer imports and
 publishes the workflow. The release owner approves the data-only fixture operations
 and activates the version; that approval is separate from the later independent
 review of a supplier request. The requester submits and the reviewer decides.
