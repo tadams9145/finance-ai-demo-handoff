@@ -12,6 +12,7 @@ from uuid import uuid4
 from eva_workflow_sdk import (
     Client,
     DecisionRequest,
+    FinanceClient,
     ReviewRecord,
     StudioRequestError,
     WorkflowBundle,
@@ -22,6 +23,7 @@ from eva_workflow_sdk.models import RunView
 from eva_workflow_sdk.testkit import ReviewCase, ReviewSuite
 from fastapi.testclient import TestClient
 
+from . import pricing_demo
 from .api import create_app
 from .developer import publish_test_bundle, run_bundle_tests
 from .row_auth import disposable_store_key
@@ -147,7 +149,14 @@ def _final_outcome(client: Client, run: RunView, packet: ReviewRecord, case: Rev
         return False
     fields = run.result.fields
     receipt = client.get_evidence(run.id, run.result.receipt_id)
-    return digest(receipt.payload) == digest(fields) == digest(packet.packet.fields) and all(
+    proposal = packet.packet.fields
+    if packet.packet.workflow_id == pricing_demo.WORKFLOW_ID:
+        proposal = {
+            name: value
+            for name, value in proposal.items()
+            if packet.packet.origins.get(name) != "ai_draft"
+        }
+    return digest(receipt.payload) == digest(fields) == digest(proposal) and all(
         field in fields and comparison_key(fields[field]) == comparison_key(value)
         for field, value in case.expected_fields.items()
     )
@@ -163,6 +172,17 @@ def _exercise(
             approver.sign_in_fixture("explicit-offline-test-approver")
             activator.sign_in_fixture("explicit-offline-test-publisher")
             release = publish_test_bundle(author, bundle, approver=approver, activator=activator)
+        pricing = bundle.content.workflow.id == pricing_demo.WORKFLOW_ID
+        if pricing:
+            case = case.model_copy(
+                update={"inputs": pricing_demo.refresh_test_input(case.inputs, studio.clock())}
+            )
+            dossier = case.inputs["dossier"]
+            if case.inputs["generation"] != 1:
+                return False, "invalid_starter_generation"
+            FinanceClient(author).update_case(
+                dossier["acr_id"], dossier, expected_generation=0, request_key=uuid4().hex
+            )
         run_key = uuid4().hex
         run = _submit(studio, author, release, run_key, case, details)
         if run is None:
@@ -190,6 +210,19 @@ def _exercise(
         packet = reviewer.get_review(run.approval.review_id)
         if packet.status != "pending" or packet.packet.run_id != run.id:
             return False, "invalid_review_packet"
+        if pricing:
+            route = packet.packet.fields.get("route")
+            if not isinstance(route, dict) or route.get("action") not in {"route", "return"}:
+                return False, "invalid_pricing_route"
+            details["route"] = route["action"]
+            if (
+                any(
+                    node.operation == pricing_demo.MODEL_OPERATION
+                    for node in bundle.content.workflow.nodes
+                )
+                and packet.packet.origins.get("ai_summary") != "ai_draft"
+            ):
+                return False, "missing_pricing_draft"
         if case.exercise == "expired_review":
             studio.clock = lambda: packet.packet.expires_at
             studio.work_next()
@@ -224,7 +257,11 @@ def _exercise(
             if observed.status != "approved" or observed.decision is None:
                 return False, "decision_not_durable"
         recorded = reviewer.decide_review(packet.packet.id, decision)
-        if recorded.decision is None or (case.exercise == "lost_response" and recorded != observed):
+        if (
+            recorded.decision is None
+            or recorded.decision.decision != decision.decision
+            or (case.exercise == "lost_response" and recorded != observed)
+        ):
             return False, "decision_replay_mismatch"
         if case.exercise == "stale_evidence":
             if not packet.packet.receipt_digests:
@@ -236,7 +273,10 @@ def _exercise(
         if case.exercise != "restart":
             studio.work_next()
             final = author.get_run(run.id)
-            return _final_outcome(author, final, packet, case), final.status
+            passed = _final_outcome(author, final, packet, case)
+            if pricing and passed and final.status in {"completed", "rejected"}:
+                details["outcome"] = "approved" if final.status == "completed" else "returned"
+            return passed, final.status
     with _workspace(path, key_provider) as (restarted, author, reviewer, _):
         replay = author.submit_run(release, case.inputs, run_key)
         if replay.id != run.id or reviewer.get_review(packet.packet.id) != recorded:

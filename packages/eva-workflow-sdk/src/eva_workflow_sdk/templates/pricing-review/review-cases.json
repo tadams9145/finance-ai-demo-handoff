@@ -1,0 +1,119 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "above-reference",
+      "inputs": {
+        "generation": 1,
+        "dossier": {
+          "acr_id": "ACR-6101",
+          "revision": 1,
+          "agreement_id": "AGR-8101",
+          "division": "DEMO",
+          "source_as_of": "2026-11-16T12:00:00Z",
+          "effective_on": "2026-11-16",
+          "opa_status": "none",
+          "policy_id": "demo-machine-v1",
+          "documents": [
+            {
+              "id": "DOC-1",
+              "text": "ACR|ACR-6101|1|AGR-8101|DEMO|2026-11-16T12:00:00Z|2026-11-16|none\nCHANGE|LINE-1|machine_price|100.00|120.00|110.00|115.00|USD|each"
+            }
+          ],
+          "changes": [
+            {
+              "id": "LINE-1",
+              "kind": "machine_price",
+              "current": "100.00",
+              "requested": "120.00",
+              "pc1": "110.00",
+              "preferred": "115.00",
+              "currency": "USD",
+              "unit": "each",
+              "document_id": "DOC-1"
+            }
+          ],
+          "coverage_complete": true
+        }
+      },
+      "exercise": "approve",
+      "expected_fields": {}
+    },
+    {
+      "name": "below-reference",
+      "inputs": {
+        "generation": 1,
+        "dossier": {
+          "acr_id": "ACR-6102",
+          "revision": 1,
+          "agreement_id": "AGR-8101",
+          "division": "DEMO",
+          "source_as_of": "2026-11-16T12:00:00Z",
+          "effective_on": "2026-11-16",
+          "opa_status": "none",
+          "policy_id": "demo-machine-v1",
+          "documents": [
+            {
+              "id": "DOC-1",
+              "text": "ACR|ACR-6102|1|AGR-8101|DEMO|2026-11-16T12:00:00Z|2026-11-16|none\nCHANGE|LINE-1|machine_price|100.00|105.00|110.00|115.00|USD|each"
+            }
+          ],
+          "changes": [
+            {
+              "id": "LINE-1",
+              "kind": "machine_price",
+              "current": "100.00",
+              "requested": "105.00",
+              "pc1": "110.00",
+              "preferred": "115.00",
+              "currency": "USD",
+              "unit": "each",
+              "document_id": "DOC-1"
+            }
+          ],
+          "coverage_complete": true
+        }
+      },
+      "exercise": "reject",
+      "expected_fields": {}
+    },
+    {
+      "name": "in-flight-opa",
+      "inputs": {
+        "generation": 1,
+        "dossier": {
+          "acr_id": "ACR-6103",
+          "revision": 1,
+          "agreement_id": "AGR-8101",
+          "division": "DEMO",
+          "source_as_of": "2026-11-16T12:00:00Z",
+          "effective_on": "2026-11-16",
+          "opa_status": "in_flight",
+          "policy_id": "demo-machine-v1",
+          "documents": [
+            {
+              "id": "DOC-1",
+              "text": "ACR|ACR-6103|1|AGR-8101|DEMO|2026-11-16T12:00:00Z|2026-11-16|in_flight\nCHANGE|LINE-1|machine_price|100.00|120.00|110.00|115.00|USD|each"
+            }
+          ],
+          "changes": [
+            {
+              "id": "LINE-1",
+              "kind": "machine_price",
+              "current": "100.00",
+              "requested": "120.00",
+              "pc1": "110.00",
+              "preferred": "115.00",
+              "currency": "USD",
+              "unit": "each",
+              "document_id": "DOC-1"
+            }
+          ],
+          "coverage_complete": true
+        }
+      },
+      "exercise": "reject",
+      "expected_fields": {}
+    }
+  ]
+}

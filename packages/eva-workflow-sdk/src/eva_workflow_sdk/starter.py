@@ -7,7 +7,7 @@ from .bundles import WorkflowBundle
 
 STARTER_BUNDLE = "workflow.bundle.json"
 STARTER_REVIEW_CASES = "review-cases.json"
-TEMPLATES = ("human-review",)
+TEMPLATES = ("human-review", "pricing-review")
 
 
 def init_project(destination: Path, template: str) -> WorkflowBundle:
