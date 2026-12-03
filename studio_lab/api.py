@@ -319,6 +319,9 @@ def create_app(
                     else "activate"
                     if request.url.path.startswith("/api/releases/")
                     and request.url.path.endswith("/activate")
+                    else "manage_releases"
+                    if request.url.path.startswith("/api/releases/")
+                    and request.url.path.endswith(("/quarantine", "/restore"))
                     else "publish"
                     if request.url.path.endswith("/publish")
                     else "review"
@@ -718,15 +721,28 @@ def create_app(
     def activate(release_id: ReleaseId, request: Request, team: Team) -> dict[str, Any]:
         return service.activate(team, release_id, actor=subject(request))
 
+    @app.post("/api/releases/{release_id}/quarantine", response_model=governance.ReleaseGovernance)
+    def quarantine(release_id: ReleaseId, request: Request, team: Team) -> dict[str, Any]:
+        return service.quarantine(team, release_id, actor=subject(request))
+
+    @app.post("/api/releases/{release_id}/restore", response_model=governance.ReleaseGovernance)
+    def restore(release_id: ReleaseId, request: Request, team: Team) -> dict[str, Any]:
+        return service.restore(team, release_id, actor=subject(request))
+
     @app.get("/api/releases/{release_id}/governance", response_model=governance.ReleaseGovernance)
     def release_governance(release_id: ReleaseId, team: Team) -> dict[str, Any]:
         return governance.state(service, team, release_id)
 
     @app.get("/api/releases", response_model=list[ReleaseSummary])
     def releases(team: Team) -> list[dict[str, Any]]:
-        return [
-            {k: v for k, v in r.items() if k != "material"} for r in service.items("release", team)
-        ]
+        with service.lock:
+            return [
+                {
+                    **{k: v for k, v in r.items() if k != "material"},
+                    "status": governance.state(service, team, r["id"])["status"],
+                }
+                for r in service.items("release", team)
+            ]
 
     def read_release_contract(release_id: str, request: Request, team: str) -> ReleaseContract:
         with service.lock:

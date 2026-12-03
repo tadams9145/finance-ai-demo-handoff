@@ -307,6 +307,12 @@ class AsyncClient:
     async def activate(self, release_id: str) -> dict[str, Any]:
         return await self._execute(partial(self._client.activate, release_id), write=True)
 
+    async def quarantine(self, release_id: str) -> dict[str, Any]:
+        return await self._execute(partial(self._client.quarantine, release_id), write=True)
+
+    async def restore(self, release_id: str) -> dict[str, Any]:
+        return await self._execute(partial(self._client.restore, release_id), write=True)
+
     async def get_release_contract(self, release_id: str) -> ReleaseContract:
         return await self._execute(partial(self._client.get_release_contract, release_id))
 

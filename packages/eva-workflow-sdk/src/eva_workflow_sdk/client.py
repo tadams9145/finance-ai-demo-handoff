@@ -696,6 +696,28 @@ class Client:
             {},
         )
 
+    @_mutation
+    def quarantine(self, release_id: str) -> dict[str, Any]:
+        """Suspend a version: new requests and review decisions are refused until restored."""
+        release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
+        return self._object(
+            "POST",
+            f"/api/releases/{release_id}/quarantine",
+            {"status": str, "release_digest": str},
+            {},
+        )
+
+    @_mutation
+    def restore(self, release_id: str) -> dict[str, Any]:
+        """Return a suspended version to published; it runs again only after activation."""
+        release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
+        return self._object(
+            "POST",
+            f"/api/releases/{release_id}/restore",
+            {"status": str, "release_digest": str},
+            {},
+        )
+
     def get_release_contract(self, release_id: str) -> ReleaseContract:
         release_id = _identifier(release_id, r"rel_[a-f0-9]{24}")
         value = self._call("GET", f"/api/releases/{release_id}/contract")

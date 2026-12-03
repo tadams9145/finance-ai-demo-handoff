@@ -44,7 +44,7 @@ ROLE_LABELS = {
 # Rights that may never be held together: whoever builds a release may not approve
 # its tools or activate it.
 _AUTHORING = frozenset({"author", "publish"})
-_RELEASING = frozenset({"approve_tool", "activate"})
+_RELEASING = frozenset({"approve_tool", "activate", "manage_releases"})
 # Hosted responses keep each code but describe it without local-fixture wording.
 HOSTED_MESSAGES = {
     "permission_denied": "Your current role does not permit this.",

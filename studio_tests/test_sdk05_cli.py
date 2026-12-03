@@ -167,7 +167,7 @@ def test_dev_preloads_draft_and_removes_temporary_workspace(tmp_path, monkeypatc
         expected = {
             "developer": {"read", "submit"},
             "analyst": {"read", "author", "publish"},
-            "release-owner": {"read", "approve_tool", "activate"},
+            "release-owner": {"read", "approve_tool", "activate", "manage_releases"},
             "requester": {"read", "submit"},
             "reviewer": {"read", "review"},
         }

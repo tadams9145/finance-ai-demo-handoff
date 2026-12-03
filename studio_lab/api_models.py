@@ -115,6 +115,7 @@ class ReleaseSummary(Wire):
     version: ReleaseVersion
     digest: ReleaseDigest
     created_at: str
+    status: Literal["published", "active", "quarantined"]
 
 
 class RunSummary(Wire):

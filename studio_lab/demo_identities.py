@@ -11,7 +11,7 @@ if TYPE_CHECKING:
 PERMISSIONS = {
     "developer": ("read", "submit"),
     "analyst": ("read", "author", "publish"),
-    "release-owner": ("read", "approve_tool", "activate"),
+    "release-owner": ("read", "approve_tool", "activate", "manage_releases"),
     "requester": ("read", "submit"),
     "reviewer": ("read", "review"),
 }
