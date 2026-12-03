@@ -291,6 +291,10 @@ def decide(
             run = s.get("run", packet["run_id"], team)
             if run["status"] != "awaiting_review" or saved["status"] != "pending":
                 raise Denied("review_not_waiting", "The run is not awaiting this review.", 409)
+            # A suspended version would block the run after the decision; refuse it first.
+            from . import governance
+
+            governance.require_active(s, team, run["release_id"])
             if is_finance:
                 finance.authorize(s, team, subject, "review", finance.bound(run)["division"])
             live(s, team, run, saved)
