@@ -21,6 +21,7 @@ export function NewWorkflowDialog({
   onOpenChange,
   onCreate,
   onCreatePricing,
+  allowBlank = true,
   restoreFocus,
 }: {
   open: boolean;
@@ -30,6 +31,8 @@ export function NewWorkflowDialog({
   onCreate: (spec: Workflow) => void;
   /** When given, the analyst may start the pricing review on an empty canvas. */
   onCreatePricing?: () => void;
+  /** False for a person who may build certified workflow types only. */
+  allowBlank?: boolean;
   restoreFocus: () => void;
 }) {
   const [name, setName] = useState("");
@@ -39,7 +42,8 @@ export function NewWorkflowDialog({
   const [invalid, setInvalid] = useState<"name" | "id" | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const idRef = useRef<HTMLInputElement>(null);
-  const pricing = !!onCreatePricing && type === "pricing";
+  const certifiedOnly = !allowBlank && !!onCreatePricing;
+  const pricing = !!onCreatePricing && (type === "pricing" || certifiedOnly);
   useEffect(() => {
     if (!open) {
       setName("");
@@ -65,8 +69,9 @@ export function NewWorkflowDialog({
         <DialogHeader>
           <DialogTitle>New workflow</DialogTitle>
           <DialogDescription>
-            Create a local draft with a Save result step. Add inputs and connect
-            steps before publishing.
+            {certifiedOnly
+              ? "Your role can build certified workflow types only."
+              : "Create a local draft with a Save result step. Add inputs and connect steps before publishing."}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -94,22 +99,24 @@ export function NewWorkflowDialog({
           {onCreatePricing && (
             <fieldset className="workflow-type-choice" disabled={busy}>
               <legend className="field-label">Workflow type</legend>
-              <label>
-                <input
-                  type="radio"
-                  name="new-workflow-type"
-                  value="blank"
-                  checked={type === "blank"}
-                  onChange={() => setType("blank")}
-                />{" "}
-                Blank workflow
-              </label>
+              {allowBlank && (
+                <label>
+                  <input
+                    type="radio"
+                    name="new-workflow-type"
+                    value="blank"
+                    checked={type === "blank"}
+                    onChange={() => setType("blank")}
+                  />{" "}
+                  Blank workflow
+                </label>
+              )}
               <label>
                 <input
                   type="radio"
                   name="new-workflow-type"
                   value="pricing"
-                  checked={type === "pricing"}
+                  checked={pricing}
                   aria-describedby="new-workflow-pricing-help"
                   onChange={() => {
                     setType("pricing");

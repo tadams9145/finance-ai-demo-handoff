@@ -239,14 +239,16 @@ export function PricingRelease({
             </Button>
           )}
           {control === "restore" && (
-            <Button
-              type="button"
-              variant="outline"
-              disabled={busy}
-              onClick={() => void change("restore")}
-            >
-              {busy ? "Restoring…" : "Restore version"}
-            </Button>
+            <div className="pricing-actions">
+              <Button
+                type="button"
+                variant="outline"
+                disabled={busy}
+                onClick={() => void change("restore")}
+              >
+                {busy ? "Restoring…" : "Restore version"}
+              </Button>
+            </div>
           )}
           {control === "suspend" &&
             (confirming ? (
@@ -278,18 +280,20 @@ export function PricingRelease({
                 </div>
               </div>
             ) : (
-              <Button
-                type="button"
-                variant="outline"
-                disabled={busy}
-                onClick={() => {
-                  setError("");
-                  setOutcome("");
-                  setConfirming(true);
-                }}
-              >
-                Suspend version
-              </Button>
+              <div className="pricing-actions">
+                <Button
+                  type="button"
+                  variant="outline"
+                  disabled={busy}
+                  onClick={() => {
+                    setError("");
+                    setOutcome("");
+                    setConfirming(true);
+                  }}
+                >
+                  Suspend version
+                </Button>
+              </div>
             ))}
         </>
       )}

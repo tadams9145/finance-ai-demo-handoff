@@ -6,6 +6,7 @@ import { PricingRunDetails } from "./PricingRunDetails";
 import { PricingRequester } from "./PricingRequester";
 import { findActiveRelease } from "./active-release";
 import { VersionBadge } from "./VersionBadge";
+import { authoringRights } from "./authoring-rights";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -373,7 +374,6 @@ function StudioApp() {
   const [accessCode, setAccessCode] = useState("");
   const [showAccessCode, setShowAccessCode] = useState(false);
   const accessRef = useRef<HTMLInputElement>(null);
-  const canAuthor = identity.permissions.includes("author");
   const canApproveTool = identity.permissions.includes("approve_tool");
   const canSubmit = identity.permissions.includes("submit");
   const canActivate = identity.permissions.includes("activate");
@@ -471,6 +471,13 @@ function StudioApp() {
     busyRef = useRef(false);
   const spec = draft?.spec;
   const isPricing = spec?.id === pricingWorkflowId;
+  // The pricing review is the certified type. Any other workflow is read-only for a
+  // person who may build certified types only.
+  const rights = authoringRights(
+    identity.permissions,
+    spec ? { certified: isPricing } : null,
+  );
+  const { canAuthor, certifiedOnly } = rights;
   const [pricingCandidate, setPricingCandidate] = useState<Release | null>(null);
   const [activePricingRelease, setActivePricingRelease] = useState<Release | null>(null);
   const nodeCount = spec?.nodes.length;
@@ -1533,7 +1540,7 @@ function StudioApp() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!!busy || !identity.permissions.includes("publish") || inputEditsPending}
+              disabled={!!busy || !identity.permissions.includes("publish") || certifiedOnly || inputEditsPending}
               onClick={() =>
                 void work("Publishing", async () => {
                   await publish();
@@ -1559,7 +1566,7 @@ function StudioApp() {
           </fieldset>
         )}
         <div className="product-right">
-          {showNewWorkflow && canAuthor && (
+          {showNewWorkflow && rights.canStart && (
             <Button
               ref={newWorkflowTrigger}
               variant="outline"
@@ -1611,7 +1618,8 @@ function StudioApp() {
         error={error}
         onOpenChange={setNewWorkflowOpen}
         restoreFocus={restoreNewWorkflowFocus}
-        onCreatePricing={canAuthor ? () => void work("Creating draft", async () => {
+        allowBlank={rights.offersBlank}
+        onCreatePricing={rights.offersCertified ? () => void work("Creating draft", async () => {
           const existing = workflows.find((flow) => flow.spec.id === pricingWorkflowId);
           const blueprint = existing ? null : await api<PricingBlueprint>("/pricing-review/blueprint");
           const next = existing ?? { spec: emptyPricingWorkflow(blueprint!), revision: 0, saved_at: "" };
@@ -1854,7 +1862,16 @@ function StudioApp() {
               </button>
             )}
           </div>
-          {!canAuthor && (
+          {certifiedOnly && (view === "build" || view === "contract") && (
+            <p
+              id="authoring-permission-note"
+              className="section-description workspace-readonly"
+            >
+              Your role can build certified workflow types only. This workflow
+              is read-only.
+            </p>
+          )}
+          {!canAuthor && !certifiedOnly && (
             <p
               id="authoring-permission-note"
               className="section-description workspace-readonly"
@@ -2141,7 +2158,7 @@ function StudioApp() {
                     className="register-button"
                     size="sm"
                     ref={registerTrigger}
-                    disabled={!!busy || !canAuthor}
+                    disabled={!!busy || !identity.permissions.includes("author")}
                     onClick={() => setRegisterOpen(true)}
                   >
                     <Plus size={15} aria-hidden="true" /> Register endpoint
