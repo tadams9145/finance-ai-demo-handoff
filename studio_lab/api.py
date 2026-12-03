@@ -26,6 +26,7 @@ from . import (
     finance_events,
     governance,
     logic_assistance_api,
+    pricing_demo,
     reviews,
 )
 from .api_audit import AuditedAPI
@@ -181,7 +182,9 @@ def create_app(
             reviews.authorize(service, record["team"], record["subject"], "read")
             if request.method != "GET" and request.url.path != "/api/session/identity":
                 permission = (
-                    "approve_tool"
+                    "read"
+                    if request.url.path == "/api/pricing-review/example-input"
+                    else "approve_tool"
                     if request.url.path.startswith("/api/operations/")
                     and request.url.path.endswith("/approve")
                     else "activate"
@@ -315,6 +318,16 @@ def create_app(
     ) -> dict[str, Any]:
         actor = sessions.lookup(request.cookies.get("studio_session"))
         return reviews.decide(service, team, actor["subject"], review_id, body)
+
+    @app.get("/api/pricing-review/blueprint")
+    def pricing_blueprint(team: Team) -> dict[str, Any]:
+        return {"workflow": pricing_demo.workflow(), "cases": pricing_demo.example_cases()}
+
+    @app.post("/api/pricing-review/example-input")
+    def pricing_example(body: pricing_demo.RequestExample, team: Team) -> dict[str, Any]:
+        return pricing_demo.fresh_input(
+            service.clock(), requested=body.requested, opa_status=body.opa_status
+        )
 
     @app.get("/api/catalog", response_model=list[CatalogRecord], response_model_exclude_unset=True)
     def catalog(team: Team) -> list[dict[str, Any]]:
