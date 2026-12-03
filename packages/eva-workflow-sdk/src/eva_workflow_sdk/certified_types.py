@@ -18,11 +18,11 @@ and one block for each operation or rule. A rule block accepts any version of it
 whether that version was approved by a second person is checked where approvals are kept.
 """
 
+import json
 from collections.abc import Iterable
-from functools import cached_property
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
-from pydantic import ConfigDict, Field, model_validator
+from pydantic import ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from .contracts import Issue, Name, Node, Operation, TypePin, Wire, Workflow, digest, encoded
 from .logic_contract import ReleaseNumber
@@ -34,17 +34,10 @@ Sentence = Annotated[str, Field(min_length=1, max_length=200)]
 # The review packet field that carries the one labelled AI draft. No block may map into it.
 AI_DRAFT_FIELD = "ai_summary"
 
-# Refusals of the graph check that depend on the operations, which a type does not carry.
-_NEEDS_PARTS = frozenset(
-    {
-        "operation_unavailable",
-        "bindings",
-        "binding_field",
-        "binding_type",
-        "condition_type",
-        "dependency_schema",
-    }
-)
+# Refusals of the graph check that an unknown operation causes. A type does not carry its
+# operations, so these are left to the check that has them; every other refusal stands.
+_ON_AN_OPERATION = frozenset({"operation_unavailable", "bindings"})
+_FROM_AN_OPERATION = frozenset({"binding_field", "binding_type", "condition_type"})
 
 
 class TypeUnavailable(ValueError):
@@ -95,8 +88,20 @@ class CertifiedType(Wire):
     description: Annotated[str, Field(max_length=400)] = ""
     workflow_id: Name | None = None  # set when the type accepts exactly one workflow ID
     code_prefix: Name = "type"  # refusal codes are "<prefix>_block_missing" and so on
-    roles: Annotated[tuple[TypeRole, ...], Field(min_length=2, max_length=12, strict=False)]
-    variants: Annotated[tuple[Workflow, ...], Field(min_length=1, max_length=4, strict=False)]
+    roles: Annotated[tuple[TypeRole, ...], Field(min_length=2, max_length=12)]
+    variants: Annotated[tuple[Workflow, ...], Field(min_length=1, max_length=4)]
+    # The definition as validated. The pin and every check read these, never the fields,
+    # so nothing done to a field afterwards can change what the type accepts.
+    _snapshot: str = PrivateAttr(default="")
+    _pin: TypePin | None = PrivateAttr(default=None)
+    _templates: tuple[Workflow, ...] = PrivateAttr(default=())
+
+    @field_validator("roles", "variants", mode="before")
+    @classmethod
+    def ordered(cls, value: Any) -> Any:
+        if not isinstance(value, (list, tuple)):
+            raise ValueError("Give the roles and the variants in a fixed order.")
+        return tuple(value)
 
     @model_validator(mode="after")
     def coherent(self) -> "CertifiedType":
@@ -126,7 +131,7 @@ class CertifiedType(Wire):
                 self.variants[0].schema_version,
             ):
                 raise ValueError("Every variant has the same request fields.")
-            faults = {issue.code for issue in _graph_issues(variant)} - _NEEDS_PARTS
+            faults = _graph_faults(variant)
             if faults:
                 # One review before every saved result, exact reviewed fields, no loop.
                 raise ValueError(f"A variant is not a valid reviewed workflow: {sorted(faults)}.")
@@ -155,24 +160,51 @@ class CertifiedType(Wire):
             raise ValueError("Each variant has a different set of optional blocks.")
         if not optional <= seen:
             raise ValueError("Every optional block appears in at least one variant.")
+        everywhere = set.intersection(*({node.id for node in v.nodes} for v in self.variants))
+        if everywhere & optional:
+            raise ValueError("A block that every variant contains is required, not optional.")
+        self._snapshot = encoded(self)
+        self._pin = TypePin(id=self.id, version=self.version, digest=digest(self))
+        self._templates = tuple(
+            Workflow.model_validate(item) for item in json.loads(self._snapshot)["variants"]
+        )
         return self
-
-    @cached_property
-    def identity(self) -> TypePin:
-        return TypePin(id=self.id, version=self.version, digest=digest(self))
 
     def pin(self) -> TypePin:
         """The pin a workflow of this type carries. It changes with any part of the type."""
-        return self.identity
+        assert self._pin is not None
+        return self._pin
+
+    def templates(self) -> tuple[Workflow, ...]:
+        """The accepted graphs exactly as they were validated, for checks to compare against."""
+        return self._templates
+
+    def document(self) -> dict[str, Any]:
+        """The definition exactly as it was validated, to carry with a pinned workflow."""
+        document: dict[str, Any] = json.loads(self._snapshot)
+        return document
+
+    def model_copy(self, *, update: Any = None, deep: bool = False) -> Self:
+        """A changed copy is validated again, so it gets its own pin."""
+        return self if not update else type(self).model_validate({**self.document(), **update})
 
 
-def _graph_issues(variant: Workflow) -> list[Issue]:
-    """Check a variant as a plain workflow, without applying any certified type to it."""
-    from . import validation
+def _graph_faults(variant: Workflow) -> list[str]:
+    """What is wrong with a variant as a plain workflow, apart from its unknown operations."""
+    from .validation import validate_graph
 
-    check = getattr(validation, "validate_graph", validation.validate)
-    found: list[Issue] = check(variant, {})
-    return found
+    operations = {node.id for node in variant.nodes if node.kind == "operation"}
+    nodes = {node.id: node for node in variant.nodes}
+    faults = set()
+    for issue in validate_graph(variant, {}):
+        node = nodes.get(issue.node_id or "")
+        binding = node.bindings.get(issue.field or "") if node is not None else None
+        if issue.code in _ON_AN_OPERATION and issue.node_id in operations:
+            continue
+        if issue.code in _FROM_AN_OPERATION and binding and binding.source in operations:
+            continue
+        faults.add(issue.code)
+    return sorted(faults)
 
 
 def applicable(spec: Workflow, known: Iterable[CertifiedType]) -> CertifiedType | None:
@@ -182,7 +214,7 @@ def applicable(spec: Workflow, known: Iterable[CertifiedType]) -> CertifiedType 
     than the one that reserves this workflow's ID is refused, never ignored. So are two
     types that reserve the same workflow ID.
     """
-    types = list(known)
+    types = list({kind.pin(): kind for kind in known}.values())  # one definition, given twice
     reserving = [kind for kind in types if kind.workflow_id == spec.id]
     if len(reserving) > 1:
         raise TypeUnavailable("More than one certified type reserves this workflow ID.")
@@ -200,15 +232,14 @@ def applicable(spec: Workflow, known: Iterable[CertifiedType]) -> CertifiedType 
 
 def draft_output(operation: Operation) -> str:
     """Name the one text field an AI draft operation returns; the reviewer sees its value."""
-    if len(operation.outputs) != 1 or (
-        operation.outputs[0].type,
-        operation.outputs[0].nullable,
-    ) != (
+    fields = operation.outputs
+    if len(fields) != 1 or (fields[0].type, fields[0].nullable, fields[0].required) != (
         "string",
         False,
+        True,
     ):
-        raise ValueError("An AI draft operation returns exactly one text field.")
-    return operation.outputs[0].name
+        raise ValueError("An AI draft operation always returns exactly one text field.")
+    return fields[0].name
 
 
 def check_parts(kind: CertifiedType, catalog: dict[str, Operation]) -> list[Issue]:
@@ -388,10 +419,10 @@ def _variant(kind: CertifiedType, roles: dict[str, Node]) -> tuple[Workflow, boo
     """The accepted graph with the same optional blocks; failing that, the fullest one."""
     optional = {role.node for role in kind.roles if not role.required}
     present = {role.node for role in kind.roles if role.role in roles} & optional
-    for variant in kind.variants:
+    for variant in kind.templates():
         if {node.id for node in variant.nodes} & optional == present:
             return variant, True
-    return max(kind.variants, key=lambda variant: len(variant.nodes)), False
+    return max(kind.templates(), key=lambda variant: len(variant.nodes)), False
 
 
 def canonical(spec: Workflow, kind: CertifiedType) -> dict[str, Any]:
@@ -431,14 +462,14 @@ def structure(spec: Workflow, kind: CertifiedType) -> list[Issue]:
     expected, offered = _variant(kind, roles)
     if not offered:
         together = [f"the {by_role[name].label}" for name in roles if not by_role[name].required]
+        choices = [f"the {role.label}" for role in kind.roles if not role.required]
+        if len(together) > 1:
+            fault = f"cannot use {_listed(together, 'and')} together. Remove one of these blocks."
+        else:
+            also = "instead" if together else "as well"
+            fault = f"needs {_listed(choices, 'or')} {also}. Add one of these blocks."
         issues.append(
-            Issue(
-                code=f"{prefix}_block_combination",
-                message=(
-                    f"{_capital(_a(noun))} cannot use {_listed(together, 'and')} together. "
-                    "Remove one of these blocks."
-                ),
-            )
+            Issue(code=f"{prefix}_block_combination", message=f"{_capital(_a(noun))} {fault}")
         )
     blueprint = {node.id: node for node in expected.nodes}
     names = {node.id: by_role[role].node for role, node in roles.items()}

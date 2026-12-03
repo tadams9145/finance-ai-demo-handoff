@@ -129,6 +129,11 @@ def _child_has_draft_output(release: ReleaseRecord) -> bool:
 
 
 def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
+    return validate_graph(spec, catalog)
+
+
+def validate_graph(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
+    """Check a workflow as a plain graph, without applying any certified type to it."""
     issues: list[Issue] = []
 
     def add(code: str, message: str, node: str | None = None, field: str | None = None) -> None:
