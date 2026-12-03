@@ -1,3 +1,5 @@
+import { PricingCanvas } from "./PricingCanvas";
+import { emptyPricingWorkflow, type PricingBlueprint } from "./pricing-authoring";
 import { PricingRequester } from "./PricingRequester";
 import { findActiveRelease } from "./active-release";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -1452,7 +1454,7 @@ function StudioApp() {
             </div>
           </div>
         )}
-        {!loading && spec && showWorkflowContext && !(isPricing && !canAuthor) && (
+        {!loading && spec && showWorkflowContext && !isPricing && (
           <fieldset
             className="heading-actions"
             aria-label="Workflow actions"
@@ -1576,6 +1578,15 @@ function StudioApp() {
         error={error}
         onOpenChange={setNewWorkflowOpen}
         restoreFocus={restoreNewWorkflowFocus}
+        onCreatePricing={canAuthor ? () => void work("Creating draft", async () => {
+          const existing = workflows.find((flow) => flow.spec.id === pricingWorkflowId);
+          const blueprint = existing ? null : await api<PricingBlueprint>("/pricing-review/blueprint");
+          const next = existing ?? { spec: emptyPricingWorkflow(blueprint!), revision: 0, saved_at: "" };
+          openWorkflow(next);
+          setDirty(false);
+          setNewWorkflowOpen(false);
+          navigate({ view: "build", workflowId: pricingWorkflowId });
+        }) : undefined}
         onCreate={(next) =>
           void work("Creating draft", async () => {
             const saved = await api<Draft>(
@@ -1882,6 +1893,28 @@ function StudioApp() {
                 )}
               </div>
             </section>
+          ) : view === "build" && isPricing && canAuthor ? (
+            <>
+            <PricingCanvas
+              key={identity.subject + spec.id}
+              api={api}
+              catalog={catalog}
+              initial={spec}
+              editable
+              onChange={(next) => {
+                setDraft((previous) => previous && ({ ...previous, spec: next }));
+                setDirty(true);
+                setRelease(null);
+              }}
+              onSave={async (next) => {
+                const saved = await api<Draft>(`/workflows/${next.id}`, "PUT",
+                  authoringWire({ spec: next, revision: draft?.revision ?? 0 }), decodeDraft);
+                setDraft(saved);
+                setWorkflows((previous) => [saved, ...previous.filter((f) => f.spec.id !== next.id)]);
+                setDirty(false);
+              }}
+            />
+            </>
           ) : view === "build" && isPricing && canSubmit && !canAuthor ? (
             <PricingRequester
               key={identity.subject}

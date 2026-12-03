@@ -20,6 +20,7 @@ export function NewWorkflowDialog({
   error,
   onOpenChange,
   onCreate,
+  onCreatePricing,
   restoreFocus,
 }: {
   open: boolean;
@@ -27,19 +28,24 @@ export function NewWorkflowDialog({
   error: string;
   onOpenChange: (open: boolean) => void;
   onCreate: (spec: Workflow) => void;
+  /** When given, the analyst may start the pricing review on an empty canvas. */
+  onCreatePricing?: () => void;
   restoreFocus: () => void;
 }) {
   const [name, setName] = useState("");
   const [id, setId] = useState("");
   const [description, setDescription] = useState("");
+  const [type, setType] = useState<"blank" | "pricing">("blank");
   const [invalid, setInvalid] = useState<"name" | "id" | null>(null);
   const nameRef = useRef<HTMLInputElement>(null);
   const idRef = useRef<HTMLInputElement>(null);
+  const pricing = !!onCreatePricing && type === "pricing";
   useEffect(() => {
     if (!open) {
       setName("");
       setId("");
       setDescription("");
+      setType("blank");
       setInvalid(null);
     }
   }, [open]);
@@ -70,7 +76,10 @@ export function NewWorkflowDialog({
           onSubmit={(event) => {
             event.preventDefault();
             if (busy) return;
-            if (!name.trim()) {
+            if (pricing) {
+              setInvalid(null);
+              onCreatePricing?.();
+            } else if (!name.trim()) {
               setInvalid("name");
               nameRef.current?.focus();
             } else if (!validWorkflowId(id)) {
@@ -82,60 +91,97 @@ export function NewWorkflowDialog({
             }
           }}
         >
-          <Field label="Workflow name" htmlFor="new-workflow-name">
-            <Input
-              id="new-workflow-name"
-              ref={nameRef}
-              value={name}
-              maxLength={80}
-              required
-              readOnly={busy}
-              aria-invalid={invalid === "name"}
-              aria-describedby={
-                invalid === "name" ? "new-workflow-error" : undefined
-              }
-              onChange={(event) => {
-                setName(event.target.value);
-                setInvalid(null);
-              }}
-            />
-          </Field>
-          <Field label="Workflow ID" htmlFor="new-workflow-id">
-            <Input
-              id="new-workflow-id"
-              ref={idRef}
-              value={id}
-              maxLength={64}
-              required
-              readOnly={busy}
-              spellCheck={false}
-              autoComplete="off"
-              aria-invalid={invalid === "id"}
-              aria-describedby={`new-workflow-id-help${invalid === "id" ? " new-workflow-error" : ""}`}
-              onChange={(event) => {
-                setId(event.target.value);
-                setInvalid(null);
-              }}
-            />
-            <p id="new-workflow-id-help" className="field-hint">
-              Start with a lowercase letter. Use lowercase letters, digits,
-              hyphens, underscores or periods.
-            </p>
-          </Field>
-          <Field
-            label="Description (optional)"
-            htmlFor="new-workflow-description"
-          >
-            <Textarea
-              id="new-workflow-description"
-              className="resize-none"
-              rows={3}
-              maxLength={400}
-              value={description}
-              readOnly={busy}
-              onChange={(event) => setDescription(event.target.value)}
-            />
-          </Field>
+          {onCreatePricing && (
+            <fieldset className="workflow-type-choice" disabled={busy}>
+              <legend className="field-label">Workflow type</legend>
+              <label>
+                <input
+                  type="radio"
+                  name="new-workflow-type"
+                  value="blank"
+                  checked={type === "blank"}
+                  onChange={() => setType("blank")}
+                />{" "}
+                Blank workflow
+              </label>
+              <label>
+                <input
+                  type="radio"
+                  name="new-workflow-type"
+                  value="pricing"
+                  checked={type === "pricing"}
+                  aria-describedby="new-workflow-pricing-help"
+                  onChange={() => {
+                    setType("pricing");
+                    setInvalid(null);
+                  }}
+                />{" "}
+                Pricing change review
+              </label>
+              <p id="new-workflow-pricing-help" className="field-hint">
+                Starts an empty canvas. The name, inputs and example request
+                come from the pricing review blueprint.
+              </p>
+            </fieldset>
+          )}
+          {!pricing && (
+            <>
+              <Field label="Workflow name" htmlFor="new-workflow-name">
+                <Input
+                  id="new-workflow-name"
+                  ref={nameRef}
+                  value={name}
+                  maxLength={80}
+                  required
+                  readOnly={busy}
+                  aria-invalid={invalid === "name"}
+                  aria-describedby={
+                    invalid === "name" ? "new-workflow-error" : undefined
+                  }
+                  onChange={(event) => {
+                    setName(event.target.value);
+                    setInvalid(null);
+                  }}
+                />
+              </Field>
+              <Field label="Workflow ID" htmlFor="new-workflow-id">
+                <Input
+                  id="new-workflow-id"
+                  ref={idRef}
+                  value={id}
+                  maxLength={64}
+                  required
+                  readOnly={busy}
+                  spellCheck={false}
+                  autoComplete="off"
+                  aria-invalid={invalid === "id"}
+                  aria-describedby={`new-workflow-id-help${invalid === "id" ? " new-workflow-error" : ""}`}
+                  onChange={(event) => {
+                    setId(event.target.value);
+                    setInvalid(null);
+                  }}
+                />
+                <p id="new-workflow-id-help" className="field-hint">
+                  Start with a lowercase letter. Use lowercase letters, digits,
+                  hyphens, underscores or periods.
+                </p>
+              </Field>
+              <Field
+                label="Description (optional)"
+                htmlFor="new-workflow-description"
+              >
+                <Textarea
+                  id="new-workflow-description"
+                  className="resize-none"
+                  rows={3}
+                  maxLength={400}
+                  value={description}
+                  readOnly={busy}
+                  onChange={(event) => setDescription(event.target.value)}
+                />
+              </Field>
+            </>
+          )}
           {(invalid || error) && (
             <p id="new-workflow-error" role="alert" className="inline-error">
               {invalid === "name"
@@ -155,7 +201,7 @@ export function NewWorkflowDialog({
               Cancel
             </Button>
             <Button type="submit" disabled={busy} aria-busy={busy}>
-              Create draft
+              {pricing ? "Open pricing canvas" : "Create draft"}
             </Button>
           </DialogFooter>
         </form>

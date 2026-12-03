@@ -25,6 +25,18 @@ def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
         for issue in pricing_validation.structure(spec)
         if issue.code != "pricing_operation_forbidden" or issue.node_id not in unavailable
     ]
+    local.extend(
+        Issue(
+            code="operation_unavailable",
+            message=(
+                f"'{node.label}' uses an operation that has not been approved in this workspace. "
+                "Remove this block or choose an approved pricing operation."
+            ),
+            node_id=node.id,
+        )
+        for node in spec.nodes
+        if node.id in unavailable
+    )
     # A block-local message replaces the shared wording for the same refusal.
     restated = {(issue.code, issue.node_id, issue.field) for issue in local}
     restated |= {(issue.code, None, None) for issue in local if issue.code == "cycle"}

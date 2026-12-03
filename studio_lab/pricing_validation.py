@@ -252,6 +252,11 @@ def structure(spec: Workflow) -> list[Issue]:
                     f"'{node.label}' is not connected the way a pricing review requires. "
                     f"{_CONNECT[role]}"
                 )
+            if role == "summary":
+                message += (
+                    " Only the reviewer may see the AI draft. It cannot decide a route "
+                    "or enter the saved result. Connect the AI summary to Review."
+                )
             issues.append(
                 Issue(
                     code="cycle" if loops else "pricing_connection",
