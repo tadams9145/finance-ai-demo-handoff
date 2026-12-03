@@ -33,6 +33,11 @@ with Client.loopback(os.environ["EVA_STUDIO_URL"]) as client:
     print("Saved revision:", saved["revision"])
     release = client.publish(${workflowId}, revision=saved["revision"])
     print("Published release:", release["id"])
+    # This version cannot run yet. A different person, signed in with the
+    # release owner role, must activate it from their own session:
+    #     client.activate(release_id)
+    # The author of a version cannot activate it.
+    print("Ask a release owner to activate this version before it runs.")
 `
     : `import { readFile } from "node:fs/promises";
 import { Client, createLoopbackTransport, type Workflow } from "@eva/workflow-client";
@@ -56,6 +61,10 @@ try {
   console.log("Saved revision:", saved.revision);
   const release = await client.publish(${workflowId}, saved.revision);
   console.log("Published release:", release.id);
+  // This version cannot run yet. A different person, signed in with the
+  // release owner role, must activate it in Studio first.
+  // The author of a version cannot activate it.
+  console.log("Ask a release owner to activate this version before it runs.");
 } finally {
   client.close();
 }

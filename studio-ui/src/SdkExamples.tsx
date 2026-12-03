@@ -177,7 +177,8 @@ export function SdkExamples({
                   together before submitting. Check Run history after an
                   uncertain submission. Replay explicitly with the same key,
                   release and inputs. An accepted run can pause in Review inbox
-                  until an independent reviewer makes a decision.
+                  until an independent reviewer makes a decision. Only an active
+                  version runs; a release owner must activate it first.
                 </p>
                 <CopyableExample
                   label={`${language} SDK example`}
@@ -204,6 +205,8 @@ export function SdkExamples({
               {draft.revision} and then publishes it. Use an author identity and
               have the required synthetic operations approved before publishing.
               Reload Studio after running the example to see the new revision.
+              The published version cannot run until a different person holding
+              the release owner role activates it.
               {dirty && " The JSON export includes your unsaved changes."}
             </p>
             <CopyableExample
