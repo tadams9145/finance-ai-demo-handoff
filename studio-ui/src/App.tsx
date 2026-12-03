@@ -3378,6 +3378,7 @@ function StudioApp() {
               currentRelease={release}
               busy={busy}
               canSubmit={canSubmit}
+              hosted={hostedIdentity}
               openRun={openRunHistory}
             />
             <ApiReference active={view === "contract"} />

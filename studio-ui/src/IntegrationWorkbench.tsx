@@ -58,6 +58,7 @@ export function IntegrationWorkbench({
   active,
   busy,
   canSubmit,
+  hosted = false,
   openRun,
 }: {
   api: Api;
@@ -67,6 +68,8 @@ export function IntegrationWorkbench({
   active: boolean;
   busy: string;
   canSubmit: boolean;
+  /** True when people reach this Studio through hosted sign-in. */
+  hosted?: boolean;
   openRun: (id?: string) => void;
 }) {
   const [releases, setReleases] = useState<Release[] | null>(null);
@@ -321,6 +324,13 @@ export function IntegrationWorkbench({
       </h3>
       <div className="contract-grid">
         <div className="contract-column">
+          {hosted && (
+            <p className="integration-hosted-notice" role="note">
+              The downloaded project calls a Studio on the same machine. It
+              cannot reach this hosted Studio. Calling a hosted Studio from code
+              is not available yet.
+            </p>
+          )}
           <Field label="Integration release">
             <Choice
               label="Integration release"

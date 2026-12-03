@@ -150,11 +150,59 @@ await browserTest(async (newPage) => {
   assert.equal(await observer.page.getByText(why, { exact: false }).count(), 0);
   assert.equal(await button(observer.page, "New workflow").count(), 0);
 
+  // A hosted Studio says that the downloaded project cannot reach it; a local one says nothing new.
+  const hostedNotice =
+    "The downloaded project calls a Studio on the same machine. It cannot reach this hosted Studio. Calling a hosted Studio from code is not available yet.";
+  const integrationFor = async (mode) => {
+    const opened = await newPage("developer", developer, (request, path) =>
+      path === "/api/session" && mode
+        ? {
+            json: {
+              csrf: "fixture",
+              team: "lab",
+              subject: "10000000-0000-4000-8000-000000000001",
+              roles: ["Developer"],
+              permissions: developer,
+              sign_in_mode: mode,
+              fixture_sign_in: false,
+            },
+          }
+        : respond(request, path),
+    );
+    await opened.page.goto(`${origin}/#/api`);
+    const integration = opened.page.getByRole("region", {
+      name: "Integrate this workflow",
+      exact: true,
+    });
+    await integration.waitFor();
+    return { ...opened, integration };
+  };
+  const hosted = await integrationFor("entra");
+  await hosted.page.getByText("Entra · synthetic", { exact: true }).waitFor();
+  await hosted.integration.getByText(hostedNotice, { exact: true }).waitFor();
+  const shown = [];
+  for (const mode of ["local", undefined]) {
+    const local = await integrationFor(mode);
+    await local.page.getByText("Local · synthetic", { exact: true }).waitFor();
+    assert.equal(
+      await local.page.getByText(/hosted Studio/).count(),
+      0,
+      `sign-in mode ${mode}`,
+    );
+    shown.push(...local.errors);
+  }
+
   assert.deepEqual(
-    [...reader.errors, ...author.errors, ...observer.errors],
+    [
+      ...reader.errors,
+      ...author.errors,
+      ...observer.errors,
+      ...hosted.errors,
+      ...shown,
+    ],
     [],
   );
   console.log(
-    "PASS analyst reads workflows that are not a certified type; a developer builds them",
+    "PASS analyst reads workflows that are not a certified type; a developer builds them; a hosted Studio labels its export",
   );
 });

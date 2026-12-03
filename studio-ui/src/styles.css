@@ -1481,6 +1481,13 @@ textarea.run-json {
   border-radius: var(--radius-control);
   background: var(--chrome);
 }
+.integration-hosted-notice {
+  padding: 0.5rem 0.75rem;
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-control);
+  background: var(--warning-surface);
+  font-size: 0.875rem;
+}
 .integration-release dt {
   color: var(--muted);
   font-size: 0.75rem;
