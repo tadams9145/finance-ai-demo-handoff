@@ -470,17 +470,17 @@ class Workflow(Wire):
         ):
             raise ValueError("Omit empty child release and extension maps.")
         used_children = [node.child for node in self.nodes if node.child]
+        protected_workflows = ("finance-acr-business-v1", "finance-acr-demo-v1")
         if {pin.release_digest for pin in used_children} != self.child_releases.keys():
             raise ValueError("Include exactly the pinned child releases.")
         for pin in used_children:
             child = self.child_releases[pin.release_digest]
             if child.id != pin.release_id or child.digest != pin.release_digest:
                 raise ValueError("Child release pins must match embedded records.")
-            if (
-                child.workflow_id == "finance-acr-business-v1"
-                or child.material.operations.keys()
-                & {"finance.acr.business.assess.v1", "finance.acr.business.opa-in-flight.v1"}
-            ):
+            if child.workflow_id in protected_workflows or child.material.operations.keys() & {
+                "finance.acr.business.assess.v1",
+                "finance.acr.business.opa-in-flight.v1",
+            }:
                 raise ValueError("A protected Finance release cannot be embedded.")
         used_extensions = [node.extension for node in self.nodes if node.extension]
         if {pin.digest for pin in used_extensions} != self.extensions.keys():

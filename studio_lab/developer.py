@@ -40,8 +40,9 @@ def publish_test_bundle(
 def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
     from fastapi.testclient import TestClient
 
+    from . import pricing_demo
     from .api import create_app
-    from .finance import WORKFLOW_ID
+    from .finance import DEMO_WORKFLOW_ID, WORKFLOW_IDS
     from .row_auth import disposable_store_key
     from .runtime import Studio
 
@@ -69,18 +70,24 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
                     release = publish_test_bundle(
                         client, bundle, approver=approver, activator=activator
                     )
-                business = FinanceClient(client) if workflow.id == WORKFLOW_ID else None
+                business = FinanceClient(client) if workflow.id in WORKFLOW_IDS else None
+                demo = workflow.id == DEMO_WORKFLOW_ID
                 case_generations: dict[str, int] = {}
                 for case in bundle.content.tests:
                     publish_node = None
+                    inputs = case.inputs
                     if business is not None:
-                        dossier = case.inputs["dossier"]
+                        if demo:
+                            # The demo runs under the real clock with a recaptured source time.
+                            inputs = pricing_demo.refresh_test_input(inputs, service.clock())
+                        dossier = inputs["dossier"]
                         source_time = str(dossier["source_as_of"])
 
                         def scenario_clock(value: str = source_time) -> str:
                             return value
 
-                        service.clock = scenario_clock
+                        if not demo:
+                            service.clock = scenario_clock
                         acr_id = dossier["acr_id"]
                         registered = business.update_case(
                             acr_id,
@@ -91,11 +98,11 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
                         )
                         case_generations[acr_id] = registered["generation"]
                     if any(n.kind == "review" for n in workflow.nodes):
-                        run = client.submit_run(release, case.inputs, uuid4().hex)
+                        run = client.submit_run(release, inputs, uuid4().hex)
                         service.work_next()
                         run = client.get_run(run.id)
                     else:
-                        run = client.start_run(release, case.inputs)
+                        run = client.start_run(release, inputs)
                     good = run.status == case.status
                     if case.status == "blocked":
                         good = (

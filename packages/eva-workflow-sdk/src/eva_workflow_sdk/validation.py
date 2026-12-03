@@ -18,6 +18,56 @@ from .contracts import (
 from .logic_contract import logic_fields
 from .origins import classify_origin
 
+# The pricing-review type. A workflow with this ID keeps AI text out of its saved result.
+PRICING_REVIEW_ID = "finance-acr-demo-v1"
+AI_SUMMARY_OPERATION = "model.summary.v1"
+AI_SUMMARY_FIELD = "ai_summary"
+
+
+def review_annotation(spec: Workflow) -> str | None:
+    """Name the model step whose draft a pricing review may show, from the pinned graph alone."""
+    if spec.id != PRICING_REVIEW_ID:
+        return None
+    reviews = [node for node in spec.nodes if node.kind == "review"]
+    if len(reviews) != 1:
+        return None
+    before = [edge.source for edge in spec.edges if edge.target == reviews[0].id]
+    models = [
+        node
+        for node in spec.nodes
+        if node.kind == "operation" and node.operation == AI_SUMMARY_OPERATION
+    ]
+    if len(models) != 1 or before != [models[0].id]:
+        return None
+    return models[0].id
+
+
+def approved_result[Value](
+    spec: Workflow, fields: dict[str, Value], origins: dict[str, str]
+) -> tuple[dict[str, Value], dict[str, str]]:
+    """Return what an approval of this packet lets a pricing review save.
+
+    The save carries what the reviewer saw less the one labelled AI draft. Whether a
+    draft may be present comes from the pinned graph, never from the packet itself.
+    Every other workflow type keeps the exact-packet rule.
+    """
+    if spec.id != PRICING_REVIEW_ID:
+        return fields, origins
+    review = next((node for node in spec.nodes if node.kind == "review"), None)
+    extra = set(fields) - set(review.bindings if review else ())
+    allowed = {AI_SUMMARY_FIELD} if review_annotation(spec) else set()
+    if (
+        set(fields) != set(origins)
+        or extra - allowed
+        or any(origins[name] != "ai_draft" or not isinstance(fields[name], str) for name in extra)
+        or any(origins[name] == "ai_draft" for name in set(fields) - extra)
+    ):
+        raise ValueError("The reviewed fields do not match the pinned pricing review.")
+    return (
+        {name: value for name, value in fields.items() if name not in extra},
+        {name: origin for name, origin in origins.items() if name not in extra},
+    )
+
 
 def node_outputs(spec: Workflow, catalog: dict[str, Operation], node: Node) -> list[FieldSpec]:
     """Read a step's output schema from the same pinned dependencies as execution."""
@@ -126,6 +176,8 @@ def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
         if n.operation in catalog and classify_origin(catalog[n.operation].connection) == "ai_draft"
     }
     derived_drafts: set[str] = set()
+    # In a pricing review an AI draft reaches the reviewer as a labelled annotation only.
+    annotation_only = spec.id == PRICING_REVIEW_ID
     for key in order:
         node = nodes[key]
         predecessors = parents[key]
@@ -239,9 +291,9 @@ def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
                         )
             if (
                 binding.source in draft_nodes
-                and node.kind not in ("publish", "review", "logic")
+                and (annotation_only or node.kind not in ("publish", "review", "logic"))
                 or binding.source in derived_drafts
-                and node.kind not in ("publish", "logic")
+                and (annotation_only or node.kind not in ("publish", "logic"))
             ):
                 add(
                     "draft_authority",

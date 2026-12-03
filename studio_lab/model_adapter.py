@@ -31,3 +31,23 @@ class ScriptedAdapter:
 class AzureAdapter:
     def invoke(self, operation_id: str, inputs: Mapping[str, object]) -> Reply:
         raise NotImplementedError("Azure model adapter is not configured.")
+
+
+MODEL_CONNECTION = "scripted-model"
+MODEL_OPERATION = "model.summary.v1"
+
+
+def is_model_call(operation_id: str | None, connection: str) -> bool:
+    """The shared contract allows one model operation. Only that one reaches an adapter."""
+    return operation_id == MODEL_OPERATION and connection == MODEL_CONNECTION
+
+
+_ADAPTERS: dict[str, type[ModelAdapter]] = {"scripted": ScriptedAdapter, "azure": AzureAdapter}
+
+
+def from_setting(name: str | None) -> ModelAdapter:
+    """Choose the adapter from one deployment setting. A workflow never names a model."""
+    try:
+        return _ADAPTERS[name or "scripted"]()
+    except KeyError:
+        raise ValueError("Unknown model adapter setting.") from None

@@ -14,7 +14,7 @@ from .logic_contract import logic_fields
 from .models import ChildRun, Evidence, RunView
 from .observation import EvidenceTrace
 from .release_contract import ReleaseContract
-from .validation import child_output_fields
+from .validation import approved_result, child_output_fields
 
 SettledState = Literal["completed", "awaiting_review", "blocked", "rejected"]
 
@@ -199,6 +199,13 @@ class BoundWorkflow[Input, Output]:
             raise StudioRequestError("The result did not match the pinned review policy.")
         record = self._client.get_review(run.approval.review_id)
         packet = record.packet
+        try:
+            # A pricing review saves what was reviewed less its labelled AI draft.
+            approved_fields, approved_origins = approved_result(
+                self._contract.release.material.spec, packet.fields, packet.origins
+            )
+        except ValueError:
+            raise StudioRequestError("The result did not match the recorded approval.") from None
         if (
             record.status != "approved"
             or record.decision is None
@@ -209,8 +216,8 @@ class BoundWorkflow[Input, Output]:
             or packet.release_digest != run.release_digest
             or packet.node_id != self._review_node
             or packet.node_id not in run.receipts
-            or digest(packet.fields) != digest(result.fields)
-            or packet.origins != result.origins
+            or digest(approved_fields) != digest(result.fields)
+            or approved_origins != result.origins
         ):
             raise StudioRequestError("The result did not match the recorded approval.")
         return True

@@ -20,7 +20,7 @@ from .finance_models import (
     PolicyView,
 )
 
-_WORKFLOW_ID = "finance-acr-business-v1"
+_WORKFLOW_IDS = frozenset({"finance-acr-business-v1", "finance-acr-demo-v1"})
 
 
 def _invalid_response() -> StudioRequestError:
@@ -114,7 +114,7 @@ class FinanceClient:
 
     def _verify_claim(self, claim: dict[str, Any]) -> None:
         contract = self.client.get_release_contract(claim["release_id"])
-        if contract.release.workflow_id != _WORKFLOW_ID:
+        if contract.release.workflow_id not in _WORKFLOW_IDS:
             raise _invalid_response()
         workflow = BoundWorkflow[dict[str, Any], dict[str, Any]](self.client, contract)
         run = workflow.reopen(claim["run_id"]).inspect()

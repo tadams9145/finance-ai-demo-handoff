@@ -19,7 +19,8 @@ from fastapi.testclient import TestClient
 
 from .api import create_app
 from .contracts import Denied
-from .demo_identities import PERMISSIONS, seed_local_roles
+from .demo_identities import PERMISSIONS, seed_demo, seed_local_roles
+from .model_adapter import from_setting
 from .row_auth import disposable_store_key
 from .runtime import DatabaseInUse, Studio
 from .strict_json import _body_limit
@@ -83,6 +84,11 @@ def main() -> None:
     parser.add_argument("--port", type=int, default=8787)
     parser.add_argument("--database", type=Path)
     parser.add_argument(
+        "--demo",
+        action="store_true",
+        help="Seed the five pricing-review identities and approved synthetic operations.",
+    )
+    parser.add_argument(
         "--review-fixtures",
         action="store_true",
         help="Enable synthetic identity access codes and the separate review example.",
@@ -100,6 +106,7 @@ def main() -> None:
             args.ui_directory or Path(__file__).resolve().parents[1] / "studio-ui/dist",
             args.database,
             review_fixtures=args.review_fixtures,
+            demo=args.demo,
             no_worker=args.no_worker,
         )
     except DevServerError as error:
@@ -112,12 +119,17 @@ def run_server(
     database: Path | None,
     *,
     review_fixtures: bool = False,
+    demo: bool = False,
     no_worker: bool = False,
     new_database: bool = False,
     bundle: WorkflowBundle | None = None,
 ) -> None:
     if not 1024 <= port <= 65535:
         raise DevServerError("invalid_port", "Choose a port between 1024 and 65535.")
+    try:
+        adapter = from_setting(os.getenv("STUDIO_MODEL_ADAPTER"))
+    except ValueError as error:
+        raise DevServerError("model_adapter_unavailable", str(error)) from None
     dist = ui_directory.resolve()
     if not (dist / "index.html").is_file():
         raise DevServerError("ui_unavailable", "Pass a local Studio UI build.")
@@ -233,10 +245,8 @@ def run_server(
                     "database_exists", "Choose a new database file or omit --database."
                 ) from None
         try:
-            if new_database and database is None:
-                active_service = Studio(path, key_provider=disposable_store_key())
-            else:
-                active_service = Studio(path)
+            key_provider = disposable_store_key() if new_database and database is None else None
+            active_service = Studio(path, key_provider=key_provider, model_adapter=adapter)
         except DatabaseInUse:
             raise DevServerError("database_in_use", "Choose an unused database file.") from None
         except sqlite3.Error:
@@ -246,9 +256,12 @@ def run_server(
         service = active_service
 
         access = None
-        if review_fixtures:
-            seed_local_roles(service, "lab")
-            if bundle is None:
+        if demo or review_fixtures:
+            if demo:
+                seed_demo(service, "lab")
+            else:
+                seed_local_roles(service, "lab")
+            if review_fixtures and bundle is None:
                 from .fixtures import review_template
 
                 spec = review_template()
@@ -256,7 +269,9 @@ def run_server(
                     service.save("lab", spec, 0)
             access = {
                 secrets.token_urlsafe(24): ("lab", subject)
-                for subject in ("author", "observer", "supervisor", *PERMISSIONS)
+                for subject in (
+                    PERMISSIONS if demo else ("author", "observer", "supervisor", *PERMISSIONS)
+                )
             }
         if bundle is not None:
             try:

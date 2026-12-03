@@ -225,6 +225,17 @@ class ExtensionEvidence(Wire):
         return {key: value for key, value in handler(self).items() if value is not None}
 
 
+ModelName = Annotated[str, Field(min_length=1, max_length=120, pattern=r"^[ -~]+$")]
+
+
+class ModelEvidence(Wire):
+    """What the configured model adapter answered. It never decides anything."""
+
+    status: Literal["candidate", "refused", "unavailable"]
+    requested_model: ModelName
+    served_model: ModelName
+
+
 class Evidence(Wire):
     id: ReceiptId
     run_id: RunId
@@ -242,10 +253,13 @@ class Evidence(Wire):
     logic: LogicEvidence | None = None
     child: ChildEvidence | None = None
     extension: ExtensionEvidence | None = None
+    model: ModelEvidence | None = None
 
     @model_serializer(mode="wrap")
     def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
         result: dict[str, Any] = handler(self)
+        if self.model is None:
+            result.pop("model", None)
         if self.logic is None:
             result.pop("logic", None)
         if self.child is None:
@@ -258,6 +272,10 @@ class Evidence(Wire):
     def payload_digest(self) -> "Evidence":
         if digest(self.payload) != self.content_digest:
             raise ValueError("Evidence content does not match its digest.")
+        if self.model and (
+            self.origin != "ai_draft" or self.model.status != "candidate" and self.payload
+        ):
+            raise ValueError("Model evidence does not match its draft.")
         if self.extension and self.operation_id != "extension":
             raise ValueError("Extension evidence does not match the step kind.")
         if self.child and (

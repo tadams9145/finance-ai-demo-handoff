@@ -27,6 +27,7 @@ from eva_workflow_sdk.logic_contract import logic_fields
 from eva_workflow_sdk.models import Evidence
 from eva_workflow_sdk.origins import classify_origin
 from eva_workflow_sdk.release_contract import ReleaseContract
+from eva_workflow_sdk.validation import review_annotation
 
 from . import (
     __version__,
@@ -41,6 +42,7 @@ from . import (
 )
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
+from .model_adapter import ModelAdapter, ScriptedAdapter, is_model_call
 from .row_auth import cursor_key, environment_key, row_mac
 from .run_events import append_event, event_page
 from .validation import check_projection, validate
@@ -64,12 +66,26 @@ class _FixtureRefusal(Denied):
     """A bounded diagnosis authored by the local synthetic fixture."""
 
 
+def _model_refusal(status: str) -> _FixtureRefusal:
+    return _FixtureRefusal(
+        f"model_{status}", "The model produced no usable draft. No result was published.", 409
+    )
+
+
 class DatabaseInUse(RuntimeError):
     """A different Studio runtime already owns the file."""
 
 
 class Studio:
-    def __init__(self, path: Path, *, key_provider: Callable[[], bytes] | None = None):
+    def __init__(
+        self,
+        path: Path,
+        *,
+        key_provider: Callable[[], bytes] | None = None,
+        model_adapter: ModelAdapter | None = None,
+    ):
+        # Deployment configuration chooses the adapter here. Nothing in a workflow can.
+        self._model_adapter: ModelAdapter = model_adapter or ScriptedAdapter()
         self._mac_key = (key_provider or environment_key)()
         if not isinstance(self._mac_key, bytes) or len(self._mac_key) < 32:
             raise ValueError("The external store MAC key is invalid.")
@@ -644,7 +660,7 @@ class Studio:
             raise Denied(
                 "release_integrity", "The published version failed its integrity check.", 409
             )
-        if release["workflow_id"] == finance.WORKFLOW_ID or finance.OPERATION_IDS.intersection(
+        if finance.protected_id(release["workflow_id"]) or finance.OPERATION_IDS.intersection(
             release["material"]["operations"]
         ):
             pin = self.get("finance_release", release_id, team, required=False)
@@ -1091,7 +1107,7 @@ class Studio:
             raise Denied("evidence_integrity", "The receipt failed its integrity check.", 409)
         special = {"logic", "subworkflow", "extension"}
         if receipt["operation_id"] in special or any(
-            name in receipt for name in ("logic", "child", "extension")
+            name in receipt for name in ("logic", "child", "extension", "model")
         ):
             try:
                 raw = self.release(team, run["release_id"])
@@ -1116,6 +1132,17 @@ class Studio:
                     extension_calls.verify_receipt(self, team, run, spec, node, receipt)
                 elif any(name in receipt for name in ("logic", "child", "extension")):
                     raise ValueError("The evidence type must match the frozen node.")
+                if "model" in receipt:
+                    pinned = raw["material"]["operations"].get(node.operation)
+                    typed = Evidence.model_validate(receipt)
+                    if (
+                        pinned is None
+                        or not is_model_call(node.operation, pinned["connection"])
+                        or receipt["operation_id"] != node.operation
+                    ):
+                        raise ValueError("Model evidence must come from a pinned model step.")
+                    if typed.payload:
+                        check_payload(Operation.model_validate(pinned).outputs, typed.payload)
             except (ValueError, KeyError, StopIteration):
                 raise Denied(
                     "evidence_integrity", "The pinned receipt failed its integrity check.", 409
@@ -1311,6 +1338,7 @@ class Studio:
             source_snapshot = freshness.observe(self, team, operation) if operation else None
             logic_evidence = None
             extension_evidence = None
+            model_evidence = None
             logic_error = None
             if operation:
                 try:
@@ -1320,12 +1348,23 @@ class Studio:
                         # after reacquiring the database lock, before committing anything.
                         self.lock.release()
                         try:
-                            payload = self.invoke(operation, values)
+                            if is_model_call(operation.id, operation.connection):
+                                draft, model_evidence = self._model_reply(operation, values)
+                            else:
+                                payload = self.invoke(operation, values)
                         finally:
                             self.lock.acquire()
+                    elif is_model_call(operation.id, operation.connection):
+                        draft, model_evidence = self._model_reply(operation, values)
                     else:
                         payload = self.invoke(operation, values)
-                    check_payload(operation.outputs, payload)
+                    if model_evidence is not None:
+                        if draft is None and review_annotation(spec) != node_id:
+                            # Only the pricing review has an optional place for the draft.
+                            raise _model_refusal(model_evidence["status"])
+                        payload = draft or {}
+                    if model_evidence is None or draft is not None:
+                        check_payload(operation.outputs, payload)
                 except RetryableFixtureError:
                     if not execution:
                         raise
@@ -1465,6 +1504,8 @@ class Studio:
                 receipt["child"] = child_evidence
             if extension_evidence is not None:
                 receipt["extension"] = extension_evidence
+            if model_evidence is not None:
+                receipt["model"] = model_evidence
             run["receipts"][node_id] = receipt_id
             run["steps"].append(
                 {
@@ -1498,7 +1539,7 @@ class Studio:
                     if (
                         saved["status"] != "approved"
                         or saved["packet"]["node_id"] not in run["receipts"]
-                        or digest(values) != digest(saved["packet"]["fields"])
+                        or digest(values) != digest(reviews.approved_fields(self, team, run, saved))
                     ):
                         raise Denied("review_denied", "This result was not approved.", 403)
                 run["result"] = {
@@ -1550,7 +1591,7 @@ class Studio:
                     if (
                         saved is None
                         or saved["status"] != "approved"
-                        or digest(values) != digest(saved["packet"]["fields"])
+                        or digest(values) != digest(reviews.approved_fields(self, team, run, saved))
                     ):
                         raise finance.run_error()
                     finance.record_disposition(self, team, run, saved)
@@ -1563,8 +1604,39 @@ class Studio:
                 raise Denied(logic_error["code"], "The logic evaluation stopped.")
             return outcome
 
-    @staticmethod
-    def invoke(operation: Operation, values: dict[str, Any]) -> dict[str, Any]:
+    def _model_reply(
+        self, operation: Operation, values: dict[str, Any]
+    ) -> tuple[dict[str, Any] | None, dict[str, str]]:
+        """Ask the configured adapter. Return a schema-valid draft or none, and what answered."""
+        status, requested, served, output = "unavailable", "unknown", "none", None
+        try:
+            reply = self._model_adapter.invoke(operation.id, json.loads(encoded(values)))
+            names = (reply.requested_model, reply.served_model)
+            if all(
+                type(n) is str and 0 < len(n) <= 120 and n.isascii() and n.isprintable()
+                for n in names
+            ):
+                requested, served = names
+            if reply.status in ("candidate", "refused", "unavailable"):
+                status, output = reply.status, reply.output
+        except Exception:  # The adapter is a boundary: its failure is recorded, never raised.
+            status, output = "unavailable", None
+        draft = None
+        if status == "candidate":
+            try:
+                draft = json.loads(encoded(dict(output or {})))
+                check_payload(operation.outputs, draft)
+            except (ValueError, TypeError, RecursionError):
+                # A reply that fails the operation's output schema is treated as refused.
+                status, draft = "refused", None
+        return draft, {"status": status, "requested_model": requested, "served_model": served}
+
+    def invoke(self, operation: Operation, values: dict[str, Any]) -> dict[str, Any]:
+        if is_model_call(operation.id, operation.connection):
+            draft, evidence = self._model_reply(operation, values)
+            if draft is None:
+                raise _model_refusal(evidence["status"])
+            return draft
         if operation.id in finance.OPERATION_IDS:
             try:
                 return finance.invoke(operation, values)
@@ -1610,10 +1682,6 @@ class Studio:
                 "customer_unavailable",
                 "This customer is not available in the synthetic fixture.",
                 409,
-            )
-        elif operation.id == "model.summary.v1":
-            response["summary"] = (
-                f"Draft for {values['customer_name']}: {values['description']} Confirm the service window with the account team. No external action has been taken."
             )
         return response
 

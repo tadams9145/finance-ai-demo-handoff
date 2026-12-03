@@ -1,10 +1,39 @@
-"""The SDK and service share the same workflow validator."""
+"""The SDK and service share the same workflow validator.
+
+The service adds the pricing-review type check, so every refusal for that type is made
+here and nowhere else.
+"""
 
 from typing import Any
 
-from eva_workflow_sdk.contracts import Denied, Node, Operation, Workflow, check_payload
+from eva_workflow_sdk.contracts import Denied, Issue, Node, Operation, Workflow, check_payload
 from eva_workflow_sdk.validation import projection_fields
-from eva_workflow_sdk.validation import validate as validate
+from eva_workflow_sdk.validation import validate as _validate_contract
+
+
+def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
+    """Validate the shared contract, then the pricing-review type for the demo workflow."""
+    from . import pricing_validation
+
+    shared = _validate_contract(spec, catalog)
+    if not pricing_validation.applies(spec):
+        return shared
+    # An operation outside the approved catalog keeps its existing refusal until approved.
+    unavailable = {issue.node_id for issue in shared if issue.code == "operation_unavailable"}
+    local = [
+        issue
+        for issue in pricing_validation.structure(spec)
+        if issue.code != "pricing_operation_forbidden" or issue.node_id not in unavailable
+    ]
+    # A block-local message replaces the shared wording for the same refusal.
+    restated = {(issue.code, issue.node_id, issue.field) for issue in local}
+    restated |= {(issue.code, None, None) for issue in local if issue.code == "cycle"}
+    reviews = {node.id for node in spec.nodes if node.kind == "review"}
+    if any(i.code == "pricing_block_duplicate" and i.node_id in reviews for i in local):
+        restated.add(("review_count", None, None))
+    return local + [
+        issue for issue in shared if (issue.code, issue.node_id, issue.field) not in restated
+    ]
 
 
 def check_projection(

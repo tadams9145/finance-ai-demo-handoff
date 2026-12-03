@@ -1,3 +1,5 @@
+import { PricingRequester } from "./PricingRequester";
+import { findActiveRelease } from "./active-release";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -329,6 +331,8 @@ const utc = (value: string) =>
     second: "2-digit",
   }) + " UTC";
 
+const pricingWorkflowId = "finance-acr-demo-v1";
+
 function StudioApp() {
   const [identity, setIdentity] = useState({
     subject: "anonymous",
@@ -454,6 +458,8 @@ function StudioApp() {
     receiptSequence = useRef(0),
     busyRef = useRef(false);
   const spec = draft?.spec;
+  const isPricing = spec?.id === pricingWorkflowId;
+  const [activePricingRelease, setActivePricingRelease] = useState<Release | null>(null);
   const nodeCount = spec?.nodes.length;
   useEffect(() => {
     const page = loading
@@ -608,6 +614,17 @@ function StudioApp() {
     [],
   );
   useEffect(() => {
+    let current = true;
+    setActivePricingRelease(null);
+    if (isPricing && canSubmit && view === "build") {
+      void findActiveRelease(api, pricingWorkflowId).then(
+        (active) => { if (current) setActivePricingRelease(active); },
+        () => { if (current) setError("Unable to check the active pricing review version."); },
+      );
+    }
+    return () => { current = false; };
+  }, [api, canSubmit, identity.subject, isPricing, release?.id, view]);
+  useEffect(() => {
     if (!run || !["queued", "running", "recovering"].includes(run.status))
       return;
     let stopped = false;
@@ -713,6 +730,7 @@ function StudioApp() {
         api<Run[]>("/runs"),
       ]);
       const current =
+        flows.find((f) => f.spec.id === pricingWorkflowId) ||
         flows.find((f) => f.spec.id === "service-brief") || flows[0];
       setWorkflows(flows);
       setDraft(current ?? null);
@@ -1008,20 +1026,7 @@ function StudioApp() {
     } catch {
       throw new Error("Enter a valid JSON object in Run inputs.");
     }
-    let published = release;
-    if (!published && spec) {
-      const versions = await api<Release[]>("/releases");
-      const matching = versions
-        .filter((version) => version.workflow_id === spec.id)
-        .sort((a, b) => b.version - a.version);
-      for (const version of matching) {
-        const record = await api<{ status: string }>(`/releases/${version.id}/governance`);
-        if (record.status === "active") {
-          published = version;
-          break;
-        }
-      }
-    }
+    const published = spec && await findActiveRelease(api, spec.id);
     if (!published) throw new Error("A release owner must activate a version before it can run.");
     const attempt = `${published.id}:${inputText}`;
     const key = pendingRuns.current.get(attempt) || crypto.randomUUID();
@@ -1447,7 +1452,7 @@ function StudioApp() {
             </div>
           </div>
         )}
-        {!loading && spec && showWorkflowContext && (
+        {!loading && spec && showWorkflowContext && !(isPricing && !canAuthor) && (
           <fieldset
             className="heading-actions"
             aria-label="Workflow actions"
@@ -1877,6 +1882,14 @@ function StudioApp() {
                 )}
               </div>
             </section>
+          ) : view === "build" && isPricing && canSubmit && !canAuthor ? (
+            <PricingRequester
+              key={identity.subject}
+              api={api}
+              canSubmit={canSubmit}
+              activeReleaseId={activePricingRelease?.id}
+              openRun={openRunHistory}
+            />
           ) : view === "build" ? (
             <>
               <div

@@ -289,9 +289,10 @@ def create_app(
             visible = []
             for r in service.items("review", team):
                 packet = r["packet"]
-                if packet["workflow_id"] != finance.WORKFLOW_ID or may_read_run(
-                    team, actor, service.get("run", packet["run_id"], team)
-                ):
+                if packet["workflow_id"] not in {
+                    finance.WORKFLOW_ID,
+                    pricing_demo.WORKFLOW_ID,
+                } or may_read_run(team, actor, service.get("run", packet["run_id"], team)):
                     visible.append(reviews.record(service, team, packet["id"]))
             return visible
 
@@ -304,7 +305,7 @@ def create_app(
             reviews.authorize(service, team, actor, "read")
             review = reviews.record(service, team, review_id)
             packet = review["packet"]
-            if packet["workflow_id"] == finance.WORKFLOW_ID:
+            if packet["workflow_id"] in {finance.WORKFLOW_ID, pricing_demo.WORKFLOW_ID}:
                 authorize_run_read(team, actor, service.get("run", packet["run_id"], team))
             return review
 

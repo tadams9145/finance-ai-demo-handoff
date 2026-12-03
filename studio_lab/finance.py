@@ -39,6 +39,10 @@ ROLES = {
 DIVISION = "DEMO"
 APPROVAL_LEVEL = "DEMO-ZCAF-1"
 WORKFLOW_ID = "finance-acr-business-v1"
+# The demo's copy of the pricing review. Every check keyed on the ID applies to both.
+DEMO_WORKFLOW_ID = "finance-acr-demo-v1"
+WORKFLOW_IDS = frozenset({WORKFLOW_ID, DEMO_WORKFLOW_ID})
+MODEL_OPERATION = "model.summary.v1"
 OPERATION_IDS = frozenset(
     {"finance.acr.business.assess.v1", "finance.acr.business.opa-in-flight.v1"}
 )
@@ -134,8 +138,12 @@ def policy(s: "Studio", team: str, subject: str) -> PolicyView:
         )
 
 
+def protected_id(workflow_id: object) -> bool:
+    return workflow_id in WORKFLOW_IDS
+
+
 def protected(workflow: Workflow) -> bool:
-    return workflow.id == WORKFLOW_ID or any(
+    return protected_id(workflow.id) or any(
         node.operation in OPERATION_IDS for node in workflow.nodes
     )
 
@@ -157,18 +165,35 @@ def release_error() -> Denied:
     )
 
 
+def _demo_operation_digests(spec: Workflow) -> dict[str, str]:
+    """The two Finance operations, and the exact built-in model operation when it is used."""
+    from . import finance_domain as domain
+    from .fixtures import operations
+
+    expected = domain.operation_digests()
+    if any(node.operation == MODEL_OPERATION for node in spec.nodes):
+        expected[MODEL_OPERATION] = digest(next(o for o in operations() if o.id == MODEL_OPERATION))
+    return expected
+
+
 def release_pin(spec: Workflow, operations: dict[str, Any]) -> dict[str, Any] | None:
     if not protected(spec):
         return None
     from . import finance_domain as domain
+    from . import pricing_validation
 
     execution = domain.workflow_execution_digest(spec)
     op_digests = {key: digest(value) for key, value in operations.items()}
-    if (
-        spec.id != domain.WORKFLOW_ID
-        or execution != domain.workflow_execution_digest(domain.business_workflow())
-        or op_digests != domain.operation_digests()
-    ):
+    if spec.id == DEMO_WORKFLOW_ID:
+        # Canvas block IDs are random, so the demo is pinned by structure.
+        trusted = pricing_validation.pinned(spec) and op_digests == _demo_operation_digests(spec)
+    else:
+        trusted = (
+            spec.id == domain.WORKFLOW_ID
+            and execution == domain.workflow_execution_digest(domain.business_workflow())
+            and op_digests == domain.operation_digests()
+        )
+    if not trusted:
         raise release_error()
     return {
         "workflow_execution_digest": execution,
@@ -326,7 +351,7 @@ def eligible(
 
 
 def review_identity(s: "Studio", team: str, subject: str, packet: dict[str, Any]) -> None:
-    if packet["workflow_id"] == WORKFLOW_ID:
+    if protected_id(packet["workflow_id"]):
         run = s.get("run", packet["run_id"], team)
         authorize(s, team, subject, "review", bound(run)["division"])
 
@@ -623,6 +648,10 @@ def _verified_disposition(
     result = s.view(team, run["id"])["result"]
     review = reviews.record(s, team, metadata["review_id"])
     decision = review["decision"]
+    try:
+        approved = reviews.approved_fields(s, team, run, review)
+    except Denied:
+        raise run_error() from None
     if (
         run["status"] != "completed"
         or not result
@@ -632,7 +661,7 @@ def _verified_disposition(
         or decision["id"] != metadata["decision_id"]
         or review["packet_digest"] != metadata["packet_digest"]
         or digest(result["fields"]) != metadata["result_digest"]
-        or digest(review["packet"]["fields"]) != metadata["result_digest"]
+        or digest(approved) != metadata["result_digest"]
         or result["fields"]["recommendation"] != metadata["recommendation"]
         or run["finished_at"] != metadata["published_at"]
         or metadata["generation"] != bound(run)["generation"]

@@ -24,6 +24,7 @@ import { Button } from "@/components/ui/button";
 import { Textarea } from "@/components/ui/textarea";
 import { badgeVariants } from "@/components/ui/badge";
 import { ReviewPacketField } from "./ReviewPacketField";
+import { pricingWorkflowId } from "./pricing-request";
 import { ReviewPacketPreview } from "./ReviewPacketPreview";
 import type { ReviewRecord, Receipt, DecisionRequest } from "./types";
 
@@ -42,7 +43,13 @@ const reviewStatusLabels: Record<ReviewRecord["status"], string> = {
   expired: "Expired",
 };
 
-function ReviewStatus({ status }: { status: ReviewRecord["status"] }) {
+function ReviewStatus({
+  status,
+  pricing = false,
+}: {
+  status: ReviewRecord["status"];
+  pricing?: boolean;
+}) {
   const StatusIcon = {
     pending: Clock3,
     approved: CircleCheck,
@@ -59,7 +66,9 @@ function ReviewStatus({ status }: { status: ReviewRecord["status"] }) {
       data-status={status}
     >
       <StatusIcon size={12} aria-hidden="true" />
-      {reviewStatusLabels[status]}
+      {pricing && status === "rejected"
+        ? "Returned"
+        : reviewStatusLabels[status]}
     </span>
   );
 }
@@ -111,7 +120,7 @@ export function ReviewInbox({
   const acknowledgedDecision = useRef<string | null>(null);
   const sequence = useRef(0);
   const requests = useRef(new Map<string, string>());
-  const [businessReplays, setBusinessReplays] = useState<
+  const [decisionReplays, setDecisionReplays] = useState<
     Record<string, DecisionRequest>
   >({});
   const detailReady = !reviewId || detail?.id === reviewId;
@@ -122,12 +131,14 @@ export function ReviewInbox({
       : undefined;
   const pendingCount = items.filter((item) => item.status === "pending").length;
   const business = active?.packet.workflow_id === acrBusinessWorkflow;
+  const pricing = active?.packet.workflow_id === pricingWorkflowId;
+  const guardedDecision = business || pricing;
   const businessCase = useAcrCase(
     api,
-    business ? active.packet.fields.acr_id : undefined,
-    activeView && fresh && business ? active : null,
+    guardedDecision ? active.packet.fields.acr_id : undefined,
+    activeView && fresh && guardedDecision ? active : null,
   );
-  const businessReplay = active && businessReplays[active.packet_digest];
+  const decisionReplay = active && decisionReplays[active.packet_digest];
 
   const reload = async () => {
     const generation = ++sequence.current;
@@ -203,13 +214,13 @@ export function ReviewInbox({
         ? "This packet has expired. Start a new run with current evidence."
         : !fresh
           ? "Refresh this inbox before deciding."
-          : business && !businessCase.snapshot
+          : guardedDecision && !businessCase.snapshot
             ? "Refresh the case to verify current eligibility."
-            : business &&
+            : guardedDecision &&
                 businessCase.snapshot?.current_run?.run_id !==
                   active.packet.run_id
               ? "This assessment is historical. Open the current assessment to record a decision."
-              : business && !businessCase.snapshot?.source_fresh
+              : guardedDecision && !businessCase.snapshot?.source_fresh
                 ? "The case source is stale or incomplete. Review requires a current source dossier."
                 : "";
 
@@ -221,7 +232,7 @@ export function ReviewInbox({
       !activeView ||
       !active ||
       active.status !== "pending" ||
-      (!replay && Boolean(blockedReason || businessReplay)) ||
+      (!replay && Boolean(blockedReason || decisionReplay)) ||
       (replay && (!canReview || active.packet.submitter === subject)) ||
       busy
     )
@@ -256,16 +267,16 @@ export function ReviewInbox({
         );
       } catch (error) {
         if (
-          business &&
+          guardedDecision &&
           (!(error instanceof StudioRequestError) ||
             error.outcome === "unknown")
         ) {
-          setBusinessReplays((current) => ({
+          setDecisionReplays((current) => ({
             ...current,
             [active.packet_digest]: body,
           }));
-        } else if (business) {
-          setBusinessReplays((current) =>
+        } else if (guardedDecision) {
+          setDecisionReplays((current) =>
             Object.fromEntries(
               Object.entries(current).filter(
                 ([digest]) => digest !== active.packet_digest,
@@ -283,8 +294,8 @@ export function ReviewInbox({
         ),
       );
       requests.current.delete(fingerprint);
-      if (business)
-        setBusinessReplays((current) =>
+      if (guardedDecision)
+        setDecisionReplays((current) =>
           Object.fromEntries(
             Object.entries(current).filter(
               ([digest]) => digest !== active.packet_digest,
@@ -357,7 +368,10 @@ export function ReviewInbox({
               >
                 <span className="review-list-item-title">
                   <strong>{item.packet.workflow_id}</strong>
-                  <ReviewStatus status={item.status} />
+                  <ReviewStatus
+                    status={item.status}
+                    pricing={item.packet.workflow_id === pricingWorkflowId}
+                  />
                 </span>
                 <span className="review-list-item-meta">
                   <span>{item.packet.submitter}</span>
@@ -384,7 +398,7 @@ export function ReviewInbox({
             >
               <header className="review-packet-header">
                 <h3>{active.packet.workflow_id}</h3>
-                <ReviewStatus status={active.status} />
+                <ReviewStatus status={active.status} pricing={pricing} />
                 <dl className="review-packet-context">
                   <div>
                     <dt>Submitted by</dt>
@@ -400,7 +414,7 @@ export function ReviewInbox({
                   </div>
                 </dl>
               </header>
-              {business && (
+              {guardedDecision && (
                 <AcrCaseState {...businessCase} runId={active.packet.run_id} />
               )}
               <section
@@ -410,9 +424,18 @@ export function ReviewInbox({
                 <h4 id="proposal-title">
                   <ClipboardList size={16} aria-hidden="true" /> Exact proposal
                 </h4>
-                {business ? (
+                {guardedDecision ? (
                   <>
                     <AcrBusinessEvidence fields={active.packet.fields} />
+                    {pricing &&
+                      active.packet.origins.ai_summary === "ai_draft" &&
+                      typeof active.packet.fields.ai_summary === "string" && (
+                        <ReviewPacketField
+                          label="Request summary"
+                          origin="AI draft"
+                          value={active.packet.fields.ai_summary}
+                        />
+                      )}
                     <details className="review-evidence acr-exact-fields">
                       <summary>Exact field values and origins</summary>
                       <pre
@@ -584,7 +607,9 @@ export function ReviewInbox({
                           : "Assessment rejected"
                         : active.status === "approved"
                           ? "Approval recorded"
-                          : "Rejection recorded"}
+                          : pricing
+                            ? "Return recorded"
+                            : "Rejection recorded"}
                     </h4>
                     <dl className="review-decision-meta">
                       <div>
@@ -609,7 +634,7 @@ export function ReviewInbox({
                       {active.decision.reason}
                     </p>
                     <p className="section-description">
-                      {business && active.status === "rejected"
+                      {guardedDecision && active.status === "rejected"
                         ? "This assessment ended without publishing its proposal."
                         : "Check run history for the execution outcome."}
                     </p>
@@ -621,6 +646,8 @@ export function ReviewInbox({
                     </dl>
                   </div>
                 </div>
+              ) : active.status === "pending" && pricing && !canReview ? (
+                <p className="review-decision-description">{blockedReason}</p>
               ) : active.status === "pending" ? (
                 <form
                   className="review-decision-form"
@@ -659,7 +686,7 @@ export function ReviewInbox({
                     maxLength={500}
                     rows={4}
                     disabled={!!busy}
-                    readOnly={Boolean(businessReplay)}
+                    readOnly={Boolean(decisionReplay)}
                     aria-required="true"
                     onChange={(event) => setDraft(selected, event.target.value)}
                     aria-invalid={invalid}
@@ -677,7 +704,7 @@ export function ReviewInbox({
                       ? "Enter a reason before recording a decision."
                       : "Your decision applies to this exact proposal."}
                   </p>
-                  {businessReplay ? (
+                  {decisionReplay ? (
                     <div className="review-actions">
                       <p className="section-description">
                         The acknowledgement is unknown. Refresh to check the
@@ -688,7 +715,7 @@ export function ReviewInbox({
                         type="button"
                         disabled={!!busy || !canReview}
                         onClick={() =>
-                          void decide(businessReplay.decision, businessReplay)
+                          void decide(decisionReplay.decision, decisionReplay)
                         }
                       >
                         Replay original decision
@@ -714,7 +741,11 @@ export function ReviewInbox({
                         onClick={() => void decide("reject")}
                       >
                         <X size={16} aria-hidden="true" />{" "}
-                        {business ? "Reject assessment" : "Reject packet"}
+                        {pricing
+                          ? "Return"
+                          : business
+                            ? "Reject assessment"
+                            : "Reject packet"}
                       </Button>
                     </div>
                   )}

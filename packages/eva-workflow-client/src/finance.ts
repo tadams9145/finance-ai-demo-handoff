@@ -1,6 +1,7 @@
 /** Synthetic case coordination, separate from immutable generated workflow clients. */
 import { bindWorkflow } from "./bound-workflow.js";
 import { canonicalJson, sha256 } from "./canonical.js";
+import { isFinanceWorkflow } from "./dependency-contract.js";
 import { invalidRequest, StudioRequestError } from "./errors.js";
 import {
   acrIdPattern,
@@ -17,8 +18,6 @@ import type { JsonRecord, Validator } from "./finance-models.js";
 import type { Client } from "./index.js";
 import { matches } from "./release-contract.js";
 import { jsonData } from "./wire.js";
-
-const workflowId = "finance-acr-business-v1";
 
 function identifier(value: unknown, pattern = acrIdPattern): void {
   if (!matches(value, pattern))
@@ -141,7 +140,7 @@ export class FinanceClient {
     const contract = await this.client.getReleaseContract(
       value.release_id as string,
     );
-    if (contract.release.workflow_id !== workflowId) return false;
+    if (!isFinanceWorkflow(contract.release.workflow_id)) return false;
     const run = await bindWorkflow(this.client, contract)
       .reopen(value.run_id as string)
       .inspect();

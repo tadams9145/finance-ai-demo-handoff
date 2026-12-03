@@ -376,6 +376,12 @@ export type ServiceIntent = {
   status: "confirmed" | "unconfirmed";
   intent_key: string;
 };
+/** What the configured model adapter answered. It never decides anything. */
+export type ModelEvidence = {
+  status: "candidate" | "refused" | "unavailable";
+  requested_model: string;
+  served_model: string;
+};
 export type Receipt = {
   id: string;
   node_id: string;
@@ -388,6 +394,7 @@ export type Receipt = {
   release_digest: string;
   captured_at: string;
   integrity: "verified";
+  model?: ModelEvidence;
   child?: ChildEvidence;
   extension?: ExtensionEvidence;
   logic?: {

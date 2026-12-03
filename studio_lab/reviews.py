@@ -12,9 +12,10 @@ from uuid import uuid4
 from eva_workflow_sdk.contracts import bound_value
 from eva_workflow_sdk.origins import classify_origin
 from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
+from eva_workflow_sdk.validation import AI_SUMMARY_FIELD, approved_result, review_annotation
 
 from . import finance, freshness
-from .contracts import Denied, Operation, Workflow, digest
+from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .validation import check_projection
 
 if TYPE_CHECKING:
@@ -80,7 +81,7 @@ def binding(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any])
 def live(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any]) -> None:
     binding(s, team, run, review)
     packet = review["packet"]
-    if packet["workflow_id"] == finance.WORKFLOW_ID or run.get("_finance"):
+    if finance.protected_id(packet["workflow_id"]) or run.get("_finance"):
         decision = review["decision"]
         finance.eligible(s, team, run, reviewer=decision["reviewer"] if decision else None)
     now = datetime.fromisoformat(s.clock())
@@ -105,6 +106,50 @@ def live(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any]) ->
     if review["decision"]:
         authorize(s, team, review["decision"]["reviewer"], "read")
         authorize(s, team, review["decision"]["reviewer"], "review")
+
+
+def draft_annotation(
+    s: "Studio", team: str, run: dict[str, Any], spec: Workflow, operations: dict[str, Any]
+) -> dict[str, Any]:
+    """Read the optional AI draft a pricing review shows, from its verified model receipt.
+
+    The pinned graph decides whether a draft may appear. The model's status only decides
+    whether there is text to show; it never reaches a rule, a route or the saved result.
+    """
+    source = review_annotation(spec)
+    if source is None:
+        return {}
+    try:
+        receipt = s.receipt(team, run["id"], run["receipts"][source])
+        model = receipt["model"]
+        if receipt["origin"] != "ai_draft" or receipt["operation_id"] != finance.MODEL_OPERATION:
+            raise ValueError("The draft must come from the pinned model step.")
+        if model["status"] != "candidate":
+            if receipt["payload"]:
+                raise ValueError("A reply that is not a candidate carries no draft.")
+            return {}
+        operation = Operation.model_validate(operations[finance.MODEL_OPERATION])
+        check_payload(operation.outputs, receipt["payload"])
+        return {AI_SUMMARY_FIELD: receipt["payload"]["summary"]}
+    except (KeyError, ValueError, TypeError):
+        raise Denied("review_integrity", "The AI draft failed verification.", 409) from None
+
+
+def approved_fields(
+    s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any]
+) -> dict[str, Any]:
+    """Return the reviewed fields a save may carry: the packet less its verified AI draft."""
+    release = s.release(team, run["release_id"])
+    spec = Workflow.model_validate(release["material"]["spec"])
+    packet = review["packet"]
+    try:
+        fields, _ = approved_result(spec, packet["fields"], packet["origins"])
+    except ValueError:
+        raise Denied("review_integrity", "The reviewed fields failed verification.", 409) from None
+    shown = {name: value for name, value in packet["fields"].items() if name not in fields}
+    if shown != draft_annotation(s, team, run, spec, release["material"]["operations"]):
+        raise Denied("review_integrity", "The reviewed AI draft failed verification.", 409)
+    return fields
 
 
 def prepare(s: "Studio", team: str, run_id: str, node_id: str, epoch: int) -> dict[str, Any]:
@@ -153,6 +198,15 @@ def prepare(s: "Studio", team: str, run_id: str, node_id: str, epoch: int) -> di
             if exists:
                 fields[name], origins[name] = value, origin
         check_projection(spec, rel["material"]["operations"], node, fields)
+        # Only after the deterministic projection passes may the labelled draft be added.
+        for name, value in draft_annotation(
+            s, team, run, spec, rel["material"]["operations"]
+        ).items():
+            fields[name], origins[name] = value, "ai_draft"
+        if len(encoded(fields).encode()) > 16000:
+            raise Denied(
+                "invalid_projection", "The mapped result exceeds its schema or payload bounds.", 422
+            )
         timestamp = s.clock()
         review_id = "rev_" + uuid4().hex[:24]
         packet = {
@@ -190,7 +244,7 @@ def prepare(s: "Studio", team: str, run_id: str, node_id: str, epoch: int) -> di
         }
         run["_review_id"] = review_id
         ReviewRecord.model_validate(saved)
-        is_finance = spec.id == finance.WORKFLOW_ID
+        is_finance = finance.protected_id(spec.id)
         with finance.transaction(s) if is_finance else nullcontext():
             live(s, team, run, saved)
             atomic(
@@ -226,13 +280,13 @@ def decide(
                 all(prior[k] == v for k, v in request.model_dump().items())
                 and prior["reviewer"] == subject
             ):
-                if packet["workflow_id"] == finance.WORKFLOW_ID:
+                if finance.protected_id(packet["workflow_id"]):
                     binding(s, team, s.get("run", packet["run_id"], team), saved)
                 return saved
             raise Denied(
                 "review_conflict", "A decision already exists. Reload the recorded decision.", 409
             )
-        is_finance = packet["workflow_id"] == finance.WORKFLOW_ID
+        is_finance = finance.protected_id(packet["workflow_id"])
         with finance.transaction(s) if is_finance else nullcontext():
             run = s.get("run", packet["run_id"], team)
             if run["status"] != "awaiting_review" or saved["status"] != "pending":
@@ -316,7 +370,7 @@ def finish(s: "Studio", team: str, run_id: str, node_id: str, epoch: int, decisi
         else:
             spec = Workflow.model_validate(s.release(team, run["release_id"])["material"]["spec"])
             run["next_node"] = next(e.target for e in spec.edges if e.source == node_id)
-        is_finance = saved["packet"]["workflow_id"] == finance.WORKFLOW_ID
+        is_finance = finance.protected_id(saved["packet"]["workflow_id"])
         with finance.transaction(s) if is_finance else nullcontext():
             if is_finance:
                 live(s, team, run, saved)

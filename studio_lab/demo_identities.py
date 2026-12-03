@@ -28,3 +28,23 @@ def seed_local_roles(service: "Studio", team: str) -> None:
         team,
         reviewers={subject: "review" in rights for subject, rights in PERMISSIONS.items()},
     )
+
+
+def seed_demo(service: "Studio", team: str) -> None:
+    from . import pricing_demo
+    from .contracts import Denied, digest
+
+    seed_local_roles(service, team)
+    for part in pricing_demo.operations():
+        record = service.get("operation", part.id, team, required=False)
+        if record is None:
+            service.register(team, part, actor="analyst")
+        elif digest(record["operation"]) != digest(part):
+            raise Denied("operation_exists", "The workspace contains a different operation.", 409)
+        ownership = service.get("operation_governance", part.id, team)
+        if (
+            record is None
+            or record["status"] != "approved"
+            or ownership.get("approved_by") != "release-owner"
+        ):
+            service.approve(team, part.id, actor="release-owner")

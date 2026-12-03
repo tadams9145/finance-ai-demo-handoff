@@ -1,4 +1,5 @@
 import { canonicalJson, compactWireJson, parseWireJson } from "./canonical.js";
+import { approvedResult } from "./dependency-contract.js";
 import { invalidRequest, StudioRequestError } from "./errors.js";
 import type { Client } from "./index.js";
 import { iterateEventPages } from "./events.js";
@@ -191,7 +192,14 @@ export function bindWorkflow<
         );
       const saved = await client.getReview(run.approval.review_id, signal);
       const packet = saved.packet;
+      // A pricing review saves what was reviewed less its labelled AI draft.
+      const approved = approvedResult(
+        release.material.spec,
+        packet.fields,
+        packet.origins,
+      );
       if (
+        !approved ||
         saved.status !== "approved" ||
         saved.packet_digest !== run.approval.packet_digest ||
         packet.run_id !== run.id ||
@@ -199,8 +207,8 @@ export function bindWorkflow<
         packet.release_id !== release.id ||
         packet.release_digest !== release.digest ||
         packet.node_id !== shape.review.id ||
-        canonicalJson(packet.fields) !== canonicalJson(run.result.fields) ||
-        canonicalJson(packet.origins) !== canonicalJson(run.result.origins)
+        canonicalJson(approved.fields) !== canonicalJson(run.result.fields) ||
+        canonicalJson(approved.origins) !== canonicalJson(run.result.origins)
       )
         throw invalidRelease(
           "The Studio result did not match the recorded approval.",

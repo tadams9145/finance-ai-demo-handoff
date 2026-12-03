@@ -1,5 +1,6 @@
 """The packaged, synthetic pricing-review blueprint and its source examples."""
 
+from copy import deepcopy
 from datetime import UTC, datetime
 from typing import Annotated, Any, Literal
 from uuid import uuid4
@@ -100,6 +101,20 @@ def fresh_input(
         )
     )
     return {"generation": 1, "dossier": dossier}
+
+
+def refresh_test_input(inputs: dict[str, Any], now: str) -> dict[str, Any]:
+    """Recapture a synthetic example at rehearsal time, preserving its cited change lines."""
+    updated = deepcopy(inputs)
+    dossier = updated["dossier"]
+    old_header = finance_domain._document_header(dossier)
+    dossier["source_as_of"] = now
+    new_header = finance_domain._document_header(dossier)
+    for document in dossier["documents"]:
+        header, newline, detail = document["text"].partition("\n")
+        if header == old_header:
+            document["text"] = new_header + newline + detail
+    return updated
 
 
 def example_cases() -> list[PricingCase]:

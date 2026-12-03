@@ -52,6 +52,7 @@ import {
   sha256,
   wireFloat,
 } from "./canonical.js";
+import { modelReceipt } from "./dependency-contract.js";
 import { invalidRequest, responseError, StudioRequestError } from "./errors.js";
 import {
   observe,
@@ -1717,6 +1718,7 @@ export class Client {
               "logic",
               "child",
               "extension",
+              "model",
             ],
           );
           identity(result, "run_id", runId);
@@ -1765,6 +1767,8 @@ export class Client {
               throw new StudioRequestError("Invalid Studio extension receipt.");
             extensionReceipt(result.extension);
           }
+          if (Object.hasOwn(result, "model"))
+            modelReceipt(result.model, result.origin, record(result.payload));
           text(result.node_id);
           text(result.invocation_id);
           text(result.origin);

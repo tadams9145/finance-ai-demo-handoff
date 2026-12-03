@@ -2,11 +2,67 @@ import { canonicalJson, sha256 } from "./canonical.js";
 import { digestPattern } from "./logic-contract.js";
 import { array, boundedText, integer, logicFieldList, matches, namePattern, object, requireValid, } from "./schema-wire.js";
 export const releaseIdPattern = /^rel_[a-f0-9]{24}$/;
-const financeWorkflow = "finance-acr-business-v1";
+const financeWorkflows = ["finance-acr-business-v1", "finance-acr-demo-v1"];
+const pricingReview = "finance-acr-demo-v1";
+const summaryOperation = "model.summary.v1";
+const summaryField = "ai_summary";
 const financeOperations = [
     "finance.acr.business.assess.v1",
     "finance.acr.business.opa-in-flight.v1",
 ];
+/** Both protected Finance workflows: the original and the demo's pricing review. */
+export function isFinanceWorkflow(id) {
+    return typeof id === "string" && financeWorkflows.includes(id);
+}
+/**
+ * What an approval lets a workflow save. A pricing review saves what the reviewer saw
+ * less its one labelled AI draft; whether a draft may be present comes from the pinned
+ * graph, never from the packet. Every other workflow keeps the exact-packet rule.
+ * Returns undefined when the packet does not fit the pinned review.
+ */
+export function approvedResult(spec, fields, origins) {
+    if (spec.id !== pricingReview)
+        return { fields, origins };
+    const reviews = spec.nodes.filter((node) => node.kind === "review");
+    const models = spec.nodes.filter((node) => node.kind === "operation" && node.operation === summaryOperation);
+    const before = reviews.length === 1
+        ? spec.edges
+            .filter((edge) => edge.target === reviews[0].id)
+            .map((edge) => edge.source)
+        : [];
+    const drafted = models.length === 1 && before.length === 1 && before[0] === models[0].id;
+    const bound = reviews[0]?.bindings ?? {};
+    const names = Object.keys(fields);
+    if (names.length !== Object.keys(origins).length ||
+        !names.every((name) => Object.hasOwn(origins, name)))
+        return undefined;
+    const approved = { fields: {}, origins: {} };
+    for (const name of names) {
+        const draft = origins[name] === "ai_draft";
+        if (Object.hasOwn(bound, name)) {
+            if (draft)
+                return undefined;
+            approved.fields[name] = fields[name];
+            approved.origins[name] = origins[name];
+        }
+        else if (!drafted ||
+            name !== summaryField ||
+            !draft ||
+            typeof fields[name] !== "string")
+            return undefined;
+    }
+    return approved;
+}
+/** Check the optional model evidence on a receipt: who answered, and with what status. */
+export function modelReceipt(value, origin, payload) {
+    const data = object(value, "status requested_model served_model");
+    const name = /^[ -~]{1,120}$/;
+    requireValid(["candidate", "refused", "unavailable"].includes(data.status) &&
+        matches(data.requested_model, name) &&
+        matches(data.served_model, name) &&
+        origin === "ai_draft" &&
+        (data.status === "candidate" || Object.keys(payload).length === 0));
+}
 export function childPin(value) {
     const data = object(value, "release_id release_digest");
     requireValid(matches(data.release_id, releaseIdPattern) &&
@@ -100,7 +156,7 @@ export class Dependencies {
     }
     addChild(child, ancestry) {
         requireValid(!ancestry.has(child.id) &&
-            child.workflow_id !== financeWorkflow &&
+            !isFinanceWorkflow(child.workflow_id) &&
             financeOperations.every((id) => !Object.hasOwn(child.material.operations, id)));
         const retained = this.children.get(child.id);
         requireValid(!retained || retained.digest === child.digest);
