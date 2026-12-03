@@ -121,3 +121,29 @@ def test_resubmitting_changed_evidence_preserves_both_release_snapshots(tmp_path
             assert frozen.cases[0].name == name
     finally:
         studio.close()
+
+
+def test_release_owner_must_have_frozen_case_evidence_before_activation(tmp_path):
+    from studio_lab import governance, pricing_cases
+    from studio_lab.contracts import Denied
+    from studio_tests.pricing_fixtures import qualify_pricing_draft
+
+    studio = Studio(tmp_path / "old-release.sqlite")
+    try:
+        demo_identities.seed_demo(studio, "lab")
+        spec = pricing_demo.workflow()
+        revision = studio.save("lab", spec, 0, actor="analyst")["revision"]
+        qualify_pricing_draft(studio, revision)
+        release = studio.publish("lab", spec.id, revision, actor="analyst")
+        # A release from before the case gate has an authentic pin but no case evidence.
+        with studio.db:
+            studio.db.execute(
+                "DELETE FROM documents WHERE kind=? AND id=?",
+                (pricing_cases.EVIDENCE, release["id"]),
+            )
+        with pytest.raises(Denied) as refused:
+            studio.activate("lab", release["id"], actor="release-owner")
+        assert refused.value.code == "pricing_evidence_unavailable"
+        assert governance.state(studio, "lab", release["id"])["status"] == "published"
+    finally:
+        studio.close()

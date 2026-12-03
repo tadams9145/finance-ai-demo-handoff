@@ -1,4 +1,5 @@
 import { PricingCases } from "./PricingCases";
+import { PricingRelease } from "./PricingRelease";
 import { PricingCanvas } from "./PricingCanvas";
 import { emptyPricingWorkflow, type PricingBlueprint } from "./pricing-authoring";
 import { PricingRequester } from "./PricingRequester";
@@ -462,6 +463,7 @@ function StudioApp() {
     busyRef = useRef(false);
   const spec = draft?.spec;
   const isPricing = spec?.id === pricingWorkflowId;
+  const [pricingCandidate, setPricingCandidate] = useState<Release | null>(null);
   const [activePricingRelease, setActivePricingRelease] = useState<Release | null>(null);
   const nodeCount = spec?.nodes.length;
   useEffect(() => {
@@ -627,6 +629,23 @@ function StudioApp() {
     }
     return () => { current = false; };
   }, [api, canSubmit, identity.subject, isPricing, release?.id, view]);
+  useEffect(() => {
+    let current = true;
+    setPricingCandidate(null);
+    if (isPricing && !loading && view === "build" &&
+      (canAuthor || identity.permissions.includes("activate"))) {
+      if (release?.workflow_id === pricingWorkflowId) {
+        setPricingCandidate(release);
+        return () => { current = false; };
+      }
+      void api<Release[]>("/releases").then((versions) => {
+        if (current) setPricingCandidate(versions
+          .filter((version) => version.workflow_id === pricingWorkflowId)
+          .sort((a, b) => b.version - a.version)[0] ?? null);
+      }, () => { if (current) setError("Unable to load submitted pricing reviews."); });
+    }
+    return () => { current = false; };
+  }, [api, canAuthor, identity, isPricing, loading, release, view]);
   useEffect(() => {
     if (!run || !["queued", "running", "recovering"].includes(run.status))
       return;
@@ -1921,7 +1940,13 @@ function StudioApp() {
                 canPublish={identity.permissions.includes("publish")}
                 onSubmit={async () => { await publish(); }} />
             )}
+            {pricingCandidate && <PricingRelease api={api} releaseId={pricingCandidate.id}
+              canActivate={identity.permissions.includes("activate")} />}
             </>
+          ) : view === "build" && isPricing && identity.permissions.includes("activate") ? (
+            pricingCandidate ? <PricingRelease key={pricingCandidate.id}
+              api={api} releaseId={pricingCandidate.id} canActivate /> :
+              <p className="section-description">No pricing review has been submitted for activation.</p>
           ) : view === "build" && isPricing && canSubmit && !canAuthor ? (
             <PricingRequester
               key={identity.subject}

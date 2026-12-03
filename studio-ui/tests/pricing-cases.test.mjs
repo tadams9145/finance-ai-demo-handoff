@@ -9,6 +9,7 @@ const {
   stdin: {
     contents: `
       export * from "./src/PricingCases.tsx";
+      export * from "./src/PricingRelease.tsx";
       export { createElement as h } from "react";
       export { renderToStaticMarkup } from "react-dom/server.node";
     `,
@@ -229,3 +230,92 @@ test("the panel says cases must use made-up data", () => {
   assert.match(html, /Cases must use made-up data/);
 });
 
+const governance = (over = {}) => ({
+  release_digest: "c".repeat(64),
+  authors: ["analyst"],
+  publisher: "analyst",
+  published_at: "2026-12-03T14:05:00Z",
+  status: "published",
+  changed_by: null,
+  changed_at: null,
+  ...over,
+});
+const evidence = {
+  release_id: "rel_" + "a".repeat(24),
+  workflow_id: "finance-acr-demo-v1",
+  version: 1,
+  release_digest: "c".repeat(64),
+  revision: 2,
+  cases: [],
+  run: { ...run, results: [result("above-reference", true)] },
+  confirmation: {
+    revision: 2,
+    results_digest: run.results_digest,
+    summary_digest: summary.digest,
+    confirmed_by: "analyst",
+    confirmed_at: "2026-12-03T14:01:00Z",
+  },
+  summary,
+  access: [
+    "Reviewers need the review permission and the pricing approval level.",
+  ],
+  recorded_at: "2026-12-03T14:05:00Z",
+};
+
+test("Activate shows only by permission, on a submitted release, for its own evidence", () => {
+  assert.equal(
+    ui.activateVisible(false, governance(), evidence),
+    false,
+    "analyst",
+  );
+  assert.equal(
+    ui.activateVisible(true, governance(), evidence),
+    true,
+    "release owner",
+  );
+  assert.equal(
+    ui.activateVisible(true, governance({ status: "active" }), evidence),
+    false,
+  );
+  assert.equal(ui.activateVisible(true, governance(), null), false);
+  assert.equal(
+    ui.activateVisible(
+      true,
+      governance({ release_digest: "d".repeat(64) }),
+      evidence,
+    ),
+    false,
+    "evidence from another release",
+  );
+});
+
+test("the release owner sees summary, access, case results, and who and when", () => {
+  const pending = text(
+    render(ui.ReleaseEvidenceView, { evidence, governance: governance() }),
+  );
+  assert.match(pending, /Submitted by analyst at 2026-12-03T14:05:00Z/);
+  assert.match(pending, /Activated by Not yet/);
+  assert.match(pending, /Reviewers need the review permission/);
+  assert.match(pending, /above-reference/);
+  assert.match(pending, /What AI drafts/);
+  assert.match(pending, /confirmed by analyst at 2026-12-03T14:01:00Z/);
+  const active = text(
+    render(ui.ReleaseEvidenceView, {
+      evidence,
+      governance: governance({
+        status: "active",
+        changed_by: "release-owner",
+        changed_at: "2026-12-03T14:09:00Z",
+      }),
+    }),
+  );
+  assert.match(active, /Activated by release-owner at 2026-12-03T14:09:00Z/);
+  assert.match(active, /Version 1/);
+  const foreign = text(
+    render(ui.ReleaseEvidenceView, {
+      evidence,
+      governance: governance({ release_digest: "d".repeat(64) }),
+    }),
+  );
+  assert.match(foreign, /does not belong to this exact release/);
+});
