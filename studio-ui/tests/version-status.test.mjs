@@ -222,14 +222,24 @@ test("the heading for a release panel never uses a status read on an earlier vis
   // What the panel has read since it was put on screen is shown.
   assert.equal(label(listed, { id: "two", status: "active" }), "Active · v2");
   // When the panel is put on screen again nothing has been read yet: the list's status is shown.
-  assert.equal(label(listed, { id: "two", status: undefined }), "Suspended · v2");
+  assert.equal(
+    label(listed, { id: "two", status: undefined }),
+    "Suspended · v2",
+  );
   assert.equal(label(listed, undefined), "Suspended · v2");
   // What was read for another version says nothing about this one.
-  assert.equal(label(listed, { id: "one", status: "active" }), "Suspended · v2");
+  assert.equal(
+    label(listed, { id: "one", status: "active" }),
+    "Suspended · v2",
+  );
   // With no status from the list either, it is unavailable rather than the earlier wording.
   for (const read of [undefined, { id: "two", status: undefined }])
     assert.deepEqual(
-      headingVersion(false, ...Object.values(panelHeading(version("two", 2), read)), true),
+      headingVersion(
+        false,
+        ...Object.values(panelHeading(version("two", 2), read)),
+        true,
+      ),
       { label: "Status unavailable · v2", state: "unavailable" },
     );
   assert.deepEqual(panelHeading(listed, undefined).release, listed);

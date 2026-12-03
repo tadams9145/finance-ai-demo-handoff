@@ -630,7 +630,9 @@ await browserTest(async (newPage) => {
     // A suspension made on this screen stops new requests at once.
     await suspend(version);
     await status(version, "Suspended").waitFor();
-    await form.getByText(noneActive, { exact: true }).waitFor({ timeout: 5000 });
+    await form
+      .getByText(noneActive, { exact: true })
+      .waitFor({ timeout: 5000 });
     assert.equal(await submit(form).isDisabled(), true);
     // A restored version is not active yet.
     await button(version, "Restore version").click();
@@ -666,51 +668,57 @@ await browserTest(async (newPage) => {
     );
   });
 
-  await part("a request is not prepared without an active version", async () => {
-    const desk = requesting(studio([[releaseId, 1, "active"]]));
-    const { page } = await opened(desk, ["read", "submit"], "requester");
-    const form = requestForm(page);
-    await until(() => submit(form).isEnabled(), "a request can be submitted");
-    // The version is suspended elsewhere. This screen has not been told.
-    desk.state.governance.set(releaseId, governanceFor("quarantined"));
-    await submit(form).click();
-    await form.getByRole("alert").filter({ hasText: notSubmitted }).waitFor();
-    assert.deepEqual(
-      [desk.sent.prepared, desk.sent.registered, desk.sent.submitted],
-      [[], [], []],
-      "nothing is prepared, registered or submitted",
-    );
-    await form.getByText(noneActive, { exact: true }).waitFor();
-    assert.equal(await submit(form).isDisabled(), true);
-  });
+  await part(
+    "a request is not prepared without an active version",
+    async () => {
+      const desk = requesting(studio([[releaseId, 1, "active"]]));
+      const { page } = await opened(desk, ["read", "submit"], "requester");
+      const form = requestForm(page);
+      await until(() => submit(form).isEnabled(), "a request can be submitted");
+      // The version is suspended elsewhere. This screen has not been told.
+      desk.state.governance.set(releaseId, governanceFor("quarantined"));
+      await submit(form).click();
+      await form.getByRole("alert").filter({ hasText: notSubmitted }).waitFor();
+      assert.deepEqual(
+        [desk.sent.prepared, desk.sent.registered, desk.sent.submitted],
+        [[], [], []],
+        "nothing is prepared, registered or submitted",
+      );
+      await form.getByText(noneActive, { exact: true }).waitFor();
+      assert.equal(await submit(form).isDisabled(), true);
+    },
+  );
 
-  await part("refreshing and starting again look for the active version", async () => {
-    const desk = requesting(studio([[releaseId, 1, "active"]]));
-    const { page } = await opened(desk, ["read", "submit"], "requester");
-    const form = requestForm(page);
-    await until(() => submit(form).isEnabled(), "a request can be submitted");
-    await submit(form).click();
-    await form.getByRole("heading", { name: "Awaiting review" }).waitFor();
-    assert.equal(desk.sent.submitted.length, 1);
-    // "Refresh status" looks the active version up again.
-    let reads = desk.state.listReads;
-    await button(form, "Refresh status").click();
-    await until(
-      () => desk.state.listReads > reads,
-      "the active version is looked up when the requester refreshes",
-    );
-    // So does "Start a new request". The version was suspended elsewhere in the meantime.
-    desk.state.governance.set(releaseId, governanceFor("quarantined"));
-    reads = desk.state.listReads;
-    await button(form, "Start a new request").click();
-    await until(
-      () => desk.state.listReads > reads,
-      "the active version is looked up when the requester starts again",
-    );
-    await form.getByText(noneActive, { exact: true }).waitFor();
-    assert.equal(await submit(form).isDisabled(), true);
-    assert.equal(desk.sent.submitted.length, 1);
-  });
+  await part(
+    "refreshing and starting again look for the active version",
+    async () => {
+      const desk = requesting(studio([[releaseId, 1, "active"]]));
+      const { page } = await opened(desk, ["read", "submit"], "requester");
+      const form = requestForm(page);
+      await until(() => submit(form).isEnabled(), "a request can be submitted");
+      await submit(form).click();
+      await form.getByRole("heading", { name: "Awaiting review" }).waitFor();
+      assert.equal(desk.sent.submitted.length, 1);
+      // "Refresh status" looks the active version up again.
+      let reads = desk.state.listReads;
+      await button(form, "Refresh status").click();
+      await until(
+        () => desk.state.listReads > reads,
+        "the active version is looked up when the requester refreshes",
+      );
+      // So does "Start a new request". The version was suspended elsewhere in the meantime.
+      desk.state.governance.set(releaseId, governanceFor("quarantined"));
+      reads = desk.state.listReads;
+      await button(form, "Start a new request").click();
+      await until(
+        () => desk.state.listReads > reads,
+        "the active version is looked up when the requester starts again",
+      );
+      await form.getByText(noneActive, { exact: true }).waitFor();
+      assert.equal(await submit(form).isDisabled(), true);
+      assert.equal(desk.sent.submitted.length, 1);
+    },
+  );
 
   await part("a retry keeps its request", async () => {
     const desk = requesting(studio([[releaseId, 1, "active"]]));
@@ -723,7 +731,10 @@ await browserTest(async (newPage) => {
       json: { code: "service_unavailable" },
     });
     await submit(form).click();
-    await form.getByRole("alert").filter({ hasText: "acknowledgement" }).waitFor();
+    await form
+      .getByRole("alert")
+      .filter({ hasText: "acknowledgement" })
+      .waitFor();
     // The retry sends the request as it was prepared, with its key, whatever is active now.
     desk.sent.refuse = () => undefined;
     const reads = desk.state.listReads;

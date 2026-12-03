@@ -679,7 +679,9 @@ await browserTest(async (newPage) => {
   await part("a viewer clock that runs slow", async () => {
     // The viewer's device says it is the start of 2020, six years behind the server.
     const soon = "2026-12-03T12:01:00Z";
-    const desk = studio([entry(9, { decide_by: soon, evidence_valid_until: soon })]);
+    const desk = studio([
+      entry(9, { decide_by: soon, evidence_valid_until: soon }),
+    ]);
     const page = await reviewerPage(
       desk,
       "running",
@@ -698,46 +700,49 @@ await browserTest(async (newPage) => {
   });
 
   for (const mode of ["missing", "empty", "page"])
-    await part(`a server that does not report review status (${mode})`, async () => {
-      const desk = studio([
-        entry(1),
-        suspended(2),
-        blocked(3, "evidence_stale"),
-        blocked(4, "review_expired"),
-      ]);
-      desk.state.mode = mode;
-      desk.state.decide = (n) => {
-        desk.state.recorded.set(n, "approved");
-        return { json: packetFor(n, "approved") };
-      };
-      const page = await reviewerPage(desk);
-      // Nothing on the screen changes.
-      let packet;
-      for (const sequence of [1, 2, 3, 4]) {
-        packet = await open(page, sequence);
-        assert.equal(
-          await approve(packet).isEnabled(),
-          true,
-          `review ${sequence}`,
-        );
-        assert.equal(
-          await returned(packet).isEnabled(),
-          true,
-          `review ${sequence}`,
-        );
-        assert.equal(await page.getByText(/Decide by/).count(), 0);
-        for (const text of Object.values(words))
-          assert.equal(await page.getByText(text).count(), 0);
-      }
-      // A decision is sent as before, with no status read in front of it.
-      await packet.getByLabel("Decision reason").fill(typed);
-      await approve(packet).click();
-      await packet
-        .getByRole("heading", { name: "Approval recorded" })
-        .waitFor();
-      assert.equal(desk.state.ownReads, 0);
-      assert.equal(desk.state.decisions.length, 1);
-    });
+    await part(
+      `a server that does not report review status (${mode})`,
+      async () => {
+        const desk = studio([
+          entry(1),
+          suspended(2),
+          blocked(3, "evidence_stale"),
+          blocked(4, "review_expired"),
+        ]);
+        desk.state.mode = mode;
+        desk.state.decide = (n) => {
+          desk.state.recorded.set(n, "approved");
+          return { json: packetFor(n, "approved") };
+        };
+        const page = await reviewerPage(desk);
+        // Nothing on the screen changes.
+        let packet;
+        for (const sequence of [1, 2, 3, 4]) {
+          packet = await open(page, sequence);
+          assert.equal(
+            await approve(packet).isEnabled(),
+            true,
+            `review ${sequence}`,
+          );
+          assert.equal(
+            await returned(packet).isEnabled(),
+            true,
+            `review ${sequence}`,
+          );
+          assert.equal(await page.getByText(/Decide by/).count(), 0);
+          for (const text of Object.values(words))
+            assert.equal(await page.getByText(text).count(), 0);
+        }
+        // A decision is sent as before, with no status read in front of it.
+        await packet.getByLabel("Decision reason").fill(typed);
+        await approve(packet).click();
+        await packet
+          .getByRole("heading", { name: "Approval recorded" })
+          .waitFor();
+        assert.equal(desk.state.ownReads, 0);
+        assert.equal(desk.state.decisions.length, 1);
+      },
+    );
 
   // A requester who has just submitted request 6 and is waiting for its review.
   const requesterPage = async (desk, viewerTime = now) => {
@@ -787,6 +792,11 @@ await browserTest(async (newPage) => {
     return { form, polled };
   };
   const deadlineLine = (form) => form.getByText(/A reviewer must decide by/);
+  // Parts that wait on the request form's two-second poll run side by side.
+  const alongside = [];
+  const pollingPart = (name, run) => {
+    alongside.push(part(name, run));
+  };
 
   await part("the requester's own request", async () => {
     const desk = studio([entry(6)]);
@@ -859,7 +869,7 @@ await browserTest(async (newPage) => {
     assert.equal(await startNew.isEnabled(), true);
   });
 
-  await part("the requester's status is not found once", async () => {
+  pollingPart("the requester's status is not found once", async () => {
     const desk = studio([entry(6)]);
     const { form } = await requesterPage(desk);
     const dueToday = shown(form, "A reviewer must decide by 19:30 UTC.");
@@ -882,15 +892,18 @@ await browserTest(async (newPage) => {
     );
     desk.state.entries.set(reviewId(6), entry(6, { decide_by: tomorrow }));
     desk.state.mode = "ok";
-    await shown(form, "A reviewer must decide by 19:30 UTC on Dec 4.").waitFor();
+    await shown(
+      form,
+      "A reviewer must decide by 19:30 UTC on Dec 4.",
+    ).waitFor();
   });
 
-  await part("the requester's review cannot be checked at first", async () => {
+  pollingPart("the requester's review cannot be checked at first", async () => {
     // The server reports review status but cannot yet vouch for this review: its own status
     // is not found although the list is there.
     const desk = studio([entry(6)]);
     desk.state.entries.delete(reviewId(6));
-    const { form, polled } = await requesterPage(desk);
+    const { form } = await requesterPage(desk);
     await until(
       () => desk.state.listReads > 0,
       "the list is read to learn whether the server reports review status",
@@ -903,34 +916,36 @@ await browserTest(async (newPage) => {
     assert.equal(await deadlineLine(form).count(), 0);
     desk.state.entries.set(reviewId(6), entry(6));
     await shown(form, "A reviewer must decide by 19:30 UTC.").waitFor();
-    await polled();
   });
 
   for (const mode of ["missing", "empty"])
-    await part(`a requester on a server without review status (${mode})`, async () => {
-      const desk = studio([entry(6)]);
-      desk.state.mode = mode;
-      const { form, polled } = await requesterPage(desk);
-      // The request screen is as it was, and the server is not polled for review status.
-      await polled();
-      await form.getByRole("heading", { name: "Awaiting review" }).waitFor();
-      assert.equal(await deadlineLine(form).count(), 0);
-      assert.equal(await form.getByText(/on hold|too old/).count(), 0);
-      assert.deepEqual(
-        [desk.state.ownReads, desk.state.listReads],
-        [1, 1],
-        "the review's status and then the list are asked for once",
-      );
-      // Each refresh asks once more.
-      await form.getByRole("button", { name: "Refresh status" }).click();
-      await until(
-        () => desk.state.listReads === 2,
-        "a refresh asks the server again",
-      );
-      await polled();
-      assert.deepEqual([desk.state.ownReads, desk.state.listReads], [2, 2]);
-      assert.equal(await deadlineLine(form).count(), 0);
-    });
+    pollingPart(
+      `a requester on a server without review status (${mode})`,
+      async () => {
+        const desk = studio([entry(6)]);
+        desk.state.mode = mode;
+        const { form, polled } = await requesterPage(desk);
+        // The request screen is as it was, and the server is not polled for review status.
+        await polled();
+        await form.getByRole("heading", { name: "Awaiting review" }).waitFor();
+        assert.equal(await deadlineLine(form).count(), 0);
+        assert.equal(await form.getByText(/on hold|too old/).count(), 0);
+        assert.deepEqual(
+          [desk.state.ownReads, desk.state.listReads],
+          [1, 1],
+          "the review's status and then the list are asked for once",
+        );
+        // Each refresh asks once more.
+        await form.getByRole("button", { name: "Refresh status" }).click();
+        await until(
+          () => desk.state.listReads === 2,
+          "a refresh asks the server again",
+        );
+        await polled();
+        assert.deepEqual([desk.state.ownReads, desk.state.listReads], [2, 2]);
+        assert.equal(await deadlineLine(form).count(), 0);
+      },
+    );
 
   await part("the requester's clock runs fast", async () => {
     const desk = studio([entry(6)]);
@@ -942,6 +957,7 @@ await browserTest(async (newPage) => {
     assert.equal(await form.getByText(/has passed/).count(), 0);
   });
 
+  await Promise.all(alongside);
   assert.deepEqual(failures, []);
   assert.deepEqual(errors.flat(), []);
   console.log(

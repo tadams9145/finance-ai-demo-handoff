@@ -288,7 +288,10 @@ const own = (held, number, read, id = "rev_1", clock = now) =>
 
 test("a server without review status holds nothing and blocks nothing", () => {
   // Nothing has been read yet, or every earlier read failed.
-  for (const before of [nothingHeld, list(nothingHeld, 1, { error: failure(503) })]) {
+  for (const before of [
+    nothingHeld,
+    list(nothingHeld, 1, { error: failure(503) }),
+  ]) {
     const held = list(before, 2, { error: failure(404) });
     assert.equal(held.reported, false);
     assert.equal(held.entries.size, 0);
@@ -304,7 +307,10 @@ test("once a status read has succeeded, a missing list is a read that failed", (
   const held = list(read, 2, { error: failure(404) });
   assert.equal(held.reported, true, "the feature is not switched off");
   assert.equal(held.current, false);
-  assert.equal(reviewerStatus(knownStatus(held, "rev_1"), now).blocked, suspended);
+  assert.equal(
+    reviewerStatus(knownStatus(held, "rev_1"), now).blocked,
+    suspended,
+  );
   assert.equal(knownStatus(held, "rev_3"), "unchecked");
   // One review read on its own is enough to know the server reports review status.
   const single = own(nothingHeld, 1, { value: sent() });
@@ -334,8 +340,14 @@ test("a missing answer for one review never switches review status off", () => {
     { error: failure(404) },
   );
   assert.equal(knownStatus(leftOut, "rev_1"), "unchecked");
-  assert.equal(reviewerStatus(knownStatus(leftOut, "rev_1"), now).blocked, unchecked);
-  assert.equal(reviewerStatus(knownStatus(leftOut, "rev_2"), now).blocked, null);
+  assert.equal(
+    reviewerStatus(knownStatus(leftOut, "rev_1"), now).blocked,
+    unchecked,
+  );
+  assert.equal(
+    reviewerStatus(knownStatus(leftOut, "rev_2"), now).blocked,
+    null,
+  );
 });
 
 test("a failed status read never makes a blocked review decidable", () => {
@@ -407,7 +419,8 @@ test("an older status read never replaces what a newer one established", () => {
   const eligible = { value: [sent()] };
   const nowSuspended = { value: sent(inactive("quarantined")) };
   const down = { error: failure(503) };
-  const words = (held) => reviewerStatus(knownStatus(held, "rev_1"), now).blocked;
+  const words = (held) =>
+    reviewerStatus(knownStatus(held, "rev_1"), now).blocked;
   const opened = list(nothingHeld, 1, eligible);
   assert.equal(words(opened), null);
 
@@ -602,7 +615,11 @@ function withViewerClock(run) {
 test("the server's time is when an entry was checked plus the time since it arrived", () => {
   const read = entry({ checked_at: "2026-12-03T12:00:00Z", received: 5000 });
   withViewerClock((viewer) => {
-    assert.equal(serverTime(read, () => 5000), noon.getTime(), viewer);
+    assert.equal(
+      serverTime(read, () => 5000),
+      noon.getTime(),
+      viewer,
+    );
     assert.equal(
       serverTime(read, () => 5000 + 90 * minute),
       Date.parse("2026-12-03T13:30:00Z"),
@@ -658,7 +675,11 @@ test("a deadline's date is left out only when it falls on the server's day", () 
   const today = entry({ decide_by: "2026-12-03T19:30:00Z" });
   const tomorrow = entry({ decide_by: "2026-12-04T19:30:00Z" });
   withViewerClock((viewer) => {
-    assert.equal(reviewerStatus(today, now).deadline, "Decide by 19:30 UTC", viewer);
+    assert.equal(
+      reviewerStatus(today, now).deadline,
+      "Decide by 19:30 UTC",
+      viewer,
+    );
     assert.equal(
       reviewerStatus(tomorrow, now).deadline,
       "Decide by 19:30 UTC on Dec 4",
@@ -676,9 +697,21 @@ test("a deadline's date is left out only when it falls on the server's day", () 
 test("a packet's own expiry follows the server's clock", () => {
   const read = entry();
   withViewerClock((viewer) => {
-    assert.equal(packetExpired("2026-12-03T13:00:00Z", read, later(59)), false, viewer);
-    assert.equal(packetExpired("2026-12-03T13:00:00Z", read, later(60)), true, viewer);
-    assert.equal(packetExpired("2026-12-03T11:00:00Z", read, now), true, viewer);
+    assert.equal(
+      packetExpired("2026-12-03T13:00:00Z", read, later(59)),
+      false,
+      viewer,
+    );
+    assert.equal(
+      packetExpired("2026-12-03T13:00:00Z", read, later(60)),
+      true,
+      viewer,
+    );
+    assert.equal(
+      packetExpired("2026-12-03T11:00:00Z", read, now),
+      true,
+      viewer,
+    );
   });
   // Without an entry the server's time is not known, and only the viewer's clock is left.
   for (const known of [null, undefined, "unchecked"]) {

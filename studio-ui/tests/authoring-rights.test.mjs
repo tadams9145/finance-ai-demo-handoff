@@ -168,7 +168,11 @@ test("the import itself refuses a workflow the person may not import, and sends 
     // No workflow was checked, so it is not known to be a certified type.
     [analyst, undefined, reason],
     [["read", "publish"], pricingReview, "Your role cannot import workflows."],
-    [["read", "author_uncertified"], "service-brief", "Your role cannot import workflows."],
+    [
+      ["read", "author_uncertified"],
+      "service-brief",
+      "Your role cannot import workflows.",
+    ],
   ];
   for (const [permissions, id, message] of refused) {
     let sent = 0;
