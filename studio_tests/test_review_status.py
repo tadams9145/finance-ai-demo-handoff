@@ -6,11 +6,12 @@ Every expectation is checked against what the decision route actually does at th
 from contextlib import ExitStack
 from datetime import timedelta
 
-from studio_lab import finance, pricing_demo
+from studio_lab import finance, freshness, pricing_demo
 from studio_lab.finance_models import CaseUpdate
 from studio_tests.pricing_fixtures import qualify_pricing_draft
 from studio_tests.test_release_suspension import (
     START,
+    Clock,
     Workspace,
     decision,
     supplier_release,
@@ -23,7 +24,7 @@ REFUSALS = {
     "not_pending": {"review_conflict", "review_not_waiting"},
     "release_inactive": {"release_inactive"},
     "review_expired": {"review_expired"},
-    "evidence_stale": {"review_evidence_stale", "stale_source"},
+    "evidence_stale": {"review_evidence_stale", "stale_source", "future_source"},
 }
 
 
@@ -218,3 +219,164 @@ def test_single_status_uses_the_review_route_access(tmp_path):
         nobody.cookies.set("studio_session", token)
         denied = nobody.get(f"/api/review-status/{supplier_review}")
         assert (denied.status_code, denied.json()["code"]) == (403, "permission_denied")
+
+
+def listed(space: Workspace, role: str = "reviewer") -> dict[str, dict]:
+    response = space[role].get("/api/review-status")
+    assert response.status_code == 200, response.text
+    inbox = space[role].get("/api/reviews")
+    assert inbox.status_code == 200, inbox.text
+    entries = {entry["review_id"]: entry for entry in response.json()}
+    assert list(entries) == [review["packet"]["id"] for review in inbox.json()]
+    return entries
+
+
+def unverifiable(entry: dict) -> None:
+    assert entry["can_decide"] is False and entry["blocker"] is None, entry
+    assert entry["status"] == "pending"
+    assert entry["checked_at"] and entry["expires_at"]
+
+
+def refused(space: Workspace, review_id: str) -> str:
+    response = space["reviewer"].post(
+        f"/api/reviews/{review_id}/decisions",
+        decision(space, review_id, key=f"refused-{review_id[-12:]}").model_dump(mode="json"),
+    )
+    assert response.status_code >= 400, response.text
+    return response.json()["code"]
+
+
+def test_a_damaged_receipt_leaves_the_rest_of_the_review_status_readable(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "damaged-receipt")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        damaged_run, damaged = waiting_review(space, release_id, inputs, "damaged-0001")
+        _, intact = waiting_review(space, release_id, inputs, "intact-0001")
+        receipt_id = next(iter(space.studio.get("run", damaged_run, "lab")["receipts"].values()))
+        receipt = space.studio.get("receipt", receipt_id, "lab")
+        receipt["payload"] = {**receipt["payload"], "overwritten": True}
+        space.studio.put("receipt", receipt_id, "lab", receipt)
+
+        entries = listed(space)
+        assert set(entries) == {damaged, intact}
+        unverifiable(entries[damaged])
+        assert entries[damaged]["release_status"] == "active"
+        assert entries[damaged]["evidence_valid_until"] is None
+        assert entries[damaged]["decide_by"] is None
+        assert entries[intact]["can_decide"] is True and entries[intact]["blocker"] is None
+        assert entries[intact]["decide_by"] == at(3600)
+        assert status(space, damaged) == entries[damaged]
+        assert refused(space, damaged) in {"evidence_integrity", "review_integrity"}
+        agrees(space, intact, None)
+
+
+def test_a_missing_governance_record_leaves_the_rest_of_the_review_status_readable(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "missing-governance")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        _, supplier = waiting_review(space, release_id, inputs, "governed-0001")
+        priced = pricing_review(space, pricing_release(space), "ACR-0200")
+        with space.studio.lock, space.studio.db:
+            space.studio.db.execute(
+                "DELETE FROM documents WHERE kind='release_governance' AND id=? AND team='lab'",
+                (release_id,),
+            )
+
+        entries = listed(space)
+        assert set(entries) == {supplier, priced}
+        unverifiable(entries[supplier])
+        assert entries[supplier]["release_status"] is None
+        assert entries[supplier]["evidence_valid_until"] == at(3600)
+        assert entries[priced]["can_decide"] is True and entries[priced]["blocker"] is None
+        assert entries[priced]["release_status"] == "active"
+        assert status(space, supplier) == entries[supplier]
+        assert refused(space, supplier) == "release_inactive"
+        agrees(space, priced, None)
+
+
+def test_evidence_dated_after_the_clock_is_reported_as_stale(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "future-evidence")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        _, supplier = waiting_review(space, release_id, inputs, "future-0001")
+        priced = pricing_review(space, pricing_release(space), "ACR-0300")
+
+        # Source data for both reviews was observed at 0.
+        space.clock.at(-1)
+        entry = agrees(space, supplier, "evidence_stale")
+        assert entry["decide_by"] == at(3600)
+        agrees(space, priced, "evidence_stale")
+        space.clock.at(0)
+        agrees(space, supplier, None)
+        agrees(space, priced, None)
+
+
+def test_a_tighter_server_policy_sets_the_deadline_but_not_the_packet_expiry(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "tight-policy")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        space.clock.at(600)
+        early, late = (
+            waiting_review(space, release_id, inputs, f"tight-{n}-0001")[1] for n in (1, 2)
+        )
+        space.studio.review_policy = freshness.Policy(expires_after_seconds=60)
+
+        space.clock.at(659)
+        entry = agrees(space, early, None)
+        assert entry["expires_at"] == at(4200)
+        assert entry["decide_by"] == at(660)
+        space.clock.at(660)
+        entry = agrees(space, late, "review_expired")
+        assert entry["expires_at"] == at(4200)
+        assert entry["decide_by"] == at(660)
+
+
+def test_a_refusal_the_status_does_not_name_reports_no_blocker(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "unnamed-refusal")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        run_id, review_id = waiting_review(space, release_id, inputs, "unnamed-0001")
+        receipt_id = next(iter(space.studio.get("run", run_id, "lab")["receipts"].values()))
+        operation_id = space.studio.get("receipt", receipt_id, "lab")["operation_id"]
+        operation = space.studio.get("operation", operation_id, "lab")
+        space.studio.put("operation", operation_id, "lab", {**operation, "status": "revoked"})
+
+        entry = status(space, review_id)
+        assert entry["can_decide"] is False and entry["blocker"] is None
+        assert entry["release_status"] == "active"
+        assert entry["decide_by"] == at(3600)
+        before = space.studio.get("review", review_id, "lab")
+        assert refused(space, review_id) == "operation_revoked"
+        assert space.studio.get("review", review_id, "lab") == before
+
+
+class Ticking(Clock):
+    """A clock that moves forward one second every time it is read."""
+
+    def __call__(self) -> str:
+        value = super().__call__()
+        self.now += timedelta(seconds=1)
+        return value
+
+
+def test_every_check_in_an_entry_uses_the_moment_it_reports(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "one-moment")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        space.clock.at(600)
+        _, review_id = waiting_review(space, release_id, inputs, "moment-0001")
+        ticking = Ticking()
+        ticking.at(3600)
+        space.studio.clock = ticking
+        entry = status(space, review_id)
+        # The source limit is 3,600 seconds: later reads would find the evidence stale.
+        assert entry["checked_at"] == at(3600)
+        assert entry["blocker"] is None
+        assert entry["can_decide"] is True
+        assert space.studio.clock is ticking

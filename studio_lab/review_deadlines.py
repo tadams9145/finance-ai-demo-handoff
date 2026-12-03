@@ -2,9 +2,11 @@
 
 Reads only. The deadlines mirror the checks a decision passes through: the packet expiry in
 `reviews.live`, source freshness in `freshness.check`, and for the pricing review the
-source watermark limit that `finance.eligible` applies.
+source watermark limits that `finance.eligible` applies.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, Literal
 
@@ -17,6 +19,8 @@ if TYPE_CHECKING:
     from .runtime import Studio
 
 Blocker = Literal["not_pending", "release_inactive", "review_expired", "evidence_stale"]
+# The earliest and latest moments at which the evidence is still acceptable; None if unbounded.
+Window = tuple[datetime | None, datetime | None]
 
 
 def _time(value: str) -> datetime:
@@ -28,16 +32,25 @@ def _earliest(*moments: datetime | None) -> datetime | None:
     return min(known) if known else None
 
 
-def _source_deadline(
+def _latest(*moments: datetime | None) -> datetime | None:
+    known = [moment for moment in moments if moment is not None]
+    return max(known) if known else None
+
+
+def _join(first: Window, second: Window) -> Window:
+    return _latest(first[0], second[0]), _earliest(first[1], second[1])
+
+
+def _source_window(
     s: "Studio",
     team: str,
     run: dict[str, Any],
     limit: int,
     receipt_ids: list[str] | None = None,
-) -> datetime | None:
-    """The first moment a pinned source observation becomes too old, as `freshness.check`."""
+) -> Window:
+    """When each pinned source observation is neither in the future nor too old."""
     operations = s.release(team, run["release_id"])["material"]["operations"]
-    deadline = None
+    window: Window = (None, None)
     for receipt_id in receipt_ids if receipt_ids is not None else run["receipts"].values():
         receipt = s.receipt(team, run["id"], receipt_id)
         operation = operations.get(receipt["operation_id"])
@@ -49,31 +62,23 @@ def _source_deadline(
         if pinned is None:
             # The decision is refused as unverified; that is not a deadline.
             continue
-        deadline = _earliest(deadline, _time(pinned["as_of"]) + timedelta(seconds=limit))
+        as_of = _time(pinned["as_of"])
+        window = _join(window, (as_of, as_of + timedelta(seconds=limit)))
     for child_id in run.get("_children", {}).values():
-        deadline = _earliest(
-            deadline, _source_deadline(s, team, s.get("run", child_id, team), limit)
-        )
-    return deadline
+        window = _join(window, _source_window(s, team, s.get("run", child_id, team), limit))
+    return window
 
 
-def evidence_valid_until(
-    s: "Studio", team: str, run: dict[str, Any], packet: dict[str, Any]
-) -> datetime | None:
-    deadline = None
+def evidence_window(s: "Studio", team: str, run: dict[str, Any], packet: dict[str, Any]) -> Window:
+    """Raises `Denied` when the evidence the window depends on cannot be verified."""
+    window: Window = (None, None)
     if finance.protected_id(packet["workflow_id"]) or run.get("_finance"):
-        try:
-            as_of = finance.bound(run)["source_as_of"]
-        except Denied:
-            as_of = None
-        if as_of is not None:
-            deadline = _time(as_of) + timedelta(seconds=finance_domain._MAX_AGE)
+        as_of = _time(finance.bound(run)["source_as_of"])
+        window = (as_of, as_of + timedelta(seconds=finance_domain._MAX_AGE))
     if not run.get("_finance"):
         limit = min(packet["evidence_max_age_seconds"], s.review_policy.evidence_max_age_seconds)
-        deadline = _earliest(
-            deadline, _source_deadline(s, team, run, limit, list(packet["receipt_digests"]))
-        )
-    return deadline
+        window = _join(window, _source_window(s, team, run, limit, list(packet["receipt_digests"])))
+    return window
 
 
 def _expiry(s: "Studio", packet: dict[str, Any]) -> datetime:
@@ -83,44 +88,97 @@ def _expiry(s: "Studio", packet: dict[str, Any]) -> datetime:
     )
 
 
+@contextmanager
+def _clock_held_at(s: "Studio", moment: str) -> Iterator[None]:
+    """Every check that reads the service clock sees `moment` until the block ends.
+
+    Holds the service lock, so no state-changing operation that takes the lock can observe
+    the pinned value. A read outside the lock during the block sees `moment`, which is at most
+    the duration of the block earlier than the real time.
+    """
+    with s.lock:
+        own = vars(s)
+        had_own, previous = "clock" in own, own.get("clock")
+        s.clock = lambda: moment
+        try:
+            yield
+        finally:
+            if had_own:
+                s.clock = previous
+            else:
+                delattr(s, "clock")
+
+
 def entry(s: "Studio", team: str, review: dict[str, Any]) -> dict[str, Any]:
-    """Describe one review at the server clock. The caller has already authorized the read."""
-    checked_at = s.clock()
+    """Describe one review at one moment of the server clock.
+
+    The caller has already authorized the read. Anything the entry needs that cannot be
+    verified leaves its field null and the entry undecidable without a named blocker; the
+    entry itself is always returned.
+    """
+    with s.lock:
+        checked_at = s.clock()
+        with _clock_held_at(s, checked_at):
+            return _describe(s, team, review, checked_at)
+
+
+def _describe(s: "Studio", team: str, review: dict[str, Any], checked_at: str) -> dict[str, Any]:
     now = _time(checked_at)
     packet = review["packet"]
-    run = s.get("run", packet["run_id"], team)
-    release_status = governance.state(s, team, run["release_id"])["status"]
     expires = _expiry(s, packet)
-    evidence = evidence_valid_until(s, team, run, packet)
+    verified = True
+    run: dict[str, Any] | None = None
+    release_status: str | None = None
+    window: Window | None = None
+    try:
+        run = s.get("run", packet["run_id"], team)
+    except Denied:
+        verified = False
+    if run is not None:
+        try:
+            release_status = governance.state(s, team, run["release_id"])["status"]
+        except Denied:
+            verified = False
+        try:
+            window = evidence_window(s, team, run, packet)
+        except Denied:
+            verified = False
     pending = (
-        review["status"] == "pending"
+        None
+        if run is None
+        else review["status"] == "pending"
         and not review["decision"]
         and run["status"] == "awaiting_review"
     )
     blocker: Blocker | None = None
-    if not pending:
-        blocker = "not_pending"
-    elif release_status != "active":
-        blocker = "release_inactive"
-    elif now >= expires:
-        blocker = "review_expired"
-    elif evidence is not None and now > evidence:
-        blocker = "evidence_stale"
-    can_decide = blocker is None
-    if can_decide:
+    if verified and window is not None:
+        not_before, valid_until = window
+        if not pending:
+            blocker = "not_pending"
+        elif release_status != "active":
+            blocker = "release_inactive"
+        elif now >= expires:
+            blocker = "review_expired"
+        elif (valid_until is not None and now > valid_until) or (
+            not_before is not None and now < not_before
+        ):
+            blocker = "evidence_stale"
+    can_decide = verified and blocker is None
+    if can_decide and run is not None:
         # Any other check a decision runs, apart from who the reviewer is.
         try:
             reviews.live(s, team, run, review)
         except Denied:
             can_decide = False
-    decide_by = _earliest(expires, evidence) if pending else None
+    valid_until = window[1] if window is not None else None
+    decide_by = _earliest(expires, valid_until) if pending is True and window is not None else None
     return {
         "review_id": packet["id"],
         "run_id": packet["run_id"],
         "status": review["status"],
         "release_status": release_status,
         "expires_at": packet["expires_at"],
-        "evidence_valid_until": evidence.isoformat() if evidence else None,
+        "evidence_valid_until": valid_until.isoformat() if valid_until else None,
         "decide_by": decide_by.isoformat() if decide_by else None,
         "can_decide": can_decide,
         "blocker": blocker,

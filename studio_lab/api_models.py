@@ -130,12 +130,32 @@ class RunSummary(Wire):
 
 
 class ReviewStatus(Wire):
-    """When a review must be decided and whether a decision would be accepted now."""
+    """When a review must be decided and whether a decision would be accepted now.
+
+    Every field describes the single server moment `checked_at`: the entry is evaluated with
+    the service clock held at that moment.
+
+    `expires_at` is the expiry stored in the review packet. `decide_by` is the effective
+    deadline while the review is pending: the earlier of that expiry, the server's current
+    review policy and the moment the evidence becomes too old, so it can be earlier than
+    `expires_at`. `evidence_valid_until` is the moment the evidence becomes too old.
+
+    `blocker` names the first of `not_pending`, `release_inactive`, `review_expired` and
+    `evidence_stale` that applies. `evidence_stale` covers every refusal about the age or
+    date of the evidence: evidence that is too old, and evidence dated after `checked_at`.
+    `can_decide` is false with no blocker when a decision would be refused for a reason not
+    named here.
+
+    When something the entry needs cannot be verified, such as a damaged receipt or a missing
+    release governance record, the entry is still returned with `can_decide` false, `blocker`
+    null, and null for each of `release_status`, `evidence_valid_until` and `decide_by` that
+    could not be established.
+    """
 
     review_id: str
     run_id: str
     status: Literal["pending", "approved", "rejected", "expired"]
-    release_status: Literal["published", "active", "quarantined"]
+    release_status: Literal["published", "active", "quarantined"] | None
     expires_at: str
     evidence_valid_until: str | None
     decide_by: str | None
