@@ -290,7 +290,7 @@ def test_a_missing_governance_record_leaves_the_rest_of_the_review_status_readab
         assert set(entries) == {supplier, priced}
         unverifiable(entries[supplier])
         assert entries[supplier]["release_status"] is None
-        assert entries[supplier]["evidence_valid_until"] == at(3600)
+        assert entries[supplier]["evidence_valid_until"] is None
         assert entries[priced]["can_decide"] is True and entries[priced]["blocker"] is None
         assert entries[priced]["release_status"] == "active"
         assert status(space, supplier) == entries[supplier]
@@ -421,7 +421,7 @@ def test_a_refusal_the_status_does_not_name_reports_no_blocker(tmp_path):
         entry = status(space, review_id)
         assert entry["can_decide"] is False and entry["blocker"] is None
         assert entry["release_status"] == "active"
-        assert entry["decide_by"] == at(3600)
+        assert entry["decide_by"] is None and entry["evidence_valid_until"] is None
         before = space.studio.get("review", review_id, "lab")
         assert refused(space, review_id) == "operation_revoked"
         assert space.studio.get("review", review_id, "lab") == before
@@ -452,3 +452,49 @@ def test_every_check_in_an_entry_uses_the_moment_it_reports(tmp_path):
         assert entry["blocker"] is None
         assert entry["can_decide"] is True
         assert space.studio.clock is ticking
+
+
+@pytest.mark.parametrize("field", ["status", "inputs"])
+def test_a_run_record_that_lacks_a_needed_field_never_fails_the_status_list(tmp_path, field):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, f"run-without-{field}")
+        supplier_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(supplier_id)
+        _, supplier = waiting_review(space, supplier_id, inputs, "kept-supplier-02")
+        pricing_id = pricing_release(space)
+        broken = pricing_review(space, pricing_id, "ACR-0310")
+        kept = pricing_review(space, pricing_id, "ACR-0311")
+        run_id = space.studio.get("review", broken, "lab")["packet"]["run_id"]
+        run = space.studio.get("run", run_id, "lab")
+        # Stored with a valid signature, so only its shape is wrong.
+        space.studio.put("run", run_id, "lab", {k: v for k, v in run.items() if k != field})
+
+        for role in ("reviewer", "requester"):
+            response = space[role].get("/api/review-status")
+            assert response.status_code == 200, response.text
+            entries = {entry["review_id"]: entry for entry in response.json()}
+            assert {supplier, kept} <= set(entries)
+            assert entries[kept]["can_decide"] is True
+            if broken in entries:
+                unverifiable(entries[broken])
+                assert entries[broken]["decide_by"] is None
+        single = space["reviewer"].get(f"/api/review-status/{broken}")
+        assert single.status_code in {200, 409}, single.text
+        if single.status_code == 200:
+            unverifiable(single.json())
+
+
+def test_no_deadline_is_reported_when_the_current_source_cannot_be_verified(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "current-source")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        _, review_id = waiting_review(space, release_id, inputs, "current-source-01")
+        assert listed(space)[review_id]["decide_by"] == at(3600)
+        space.studio.put("fixture_source", "supplier.lookup.v1", "lab", {})
+
+        entry = listed(space)[review_id]
+        unverifiable(entry)
+        assert entry["evidence_valid_until"] is None and entry["decide_by"] is None
+        assert status(space, review_id) == entry
+        assert refused(space, review_id) == "review_source_unverified"

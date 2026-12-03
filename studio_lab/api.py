@@ -459,7 +459,7 @@ def create_app(
                     pricing_demo.WORKFLOW_ID,
                 } and not may_read_run(team, actor, service.get("run", packet["run_id"], team)):
                     continue
-            except Denied:
+            except (Denied, KeyError, TypeError, ValueError, AttributeError):
                 # Never shown to someone who may not be entitled to it.
                 continue
             entries.append(review_deadlines.entry(service, team, review))
@@ -493,7 +493,13 @@ def create_app(
     @app.get("/api/review-status/{review_id}", response_model=ReviewStatus)
     def review_status(review_id: str, request: Request, team: Team) -> dict[str, Any]:
         with service.lock:
-            review = readable_review(team, subject(request), review_id)
+            try:
+                review = readable_review(team, subject(request), review_id)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                # The run behind the review lacks what the access check needs.
+                raise Denied(
+                    "review_integrity", "The review's run failed verification.", 409
+                ) from None
             return review_deadlines.entry(service, team, review)
 
     @app.post(

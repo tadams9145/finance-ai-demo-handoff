@@ -119,7 +119,23 @@ def entry(s: "Studio", team: str, review: dict[str, Any]) -> dict[str, Any]:
     with s.lock:
         checked_at = s.clock()
         with _clock_held_at(s, checked_at):
-            return _describe(s, team, review, checked_at)
+            try:
+                return _describe(s, team, review, checked_at)
+            except (KeyError, TypeError, ValueError, AttributeError):
+                # A stored record that lacks what a description needs.
+                packet = review["packet"]
+                return {
+                    "review_id": packet["id"],
+                    "run_id": packet["run_id"],
+                    "status": review["status"],
+                    "release_status": None,
+                    "expires_at": packet["expires_at"],
+                    "evidence_valid_until": None,
+                    "decide_by": None,
+                    "can_decide": False,
+                    "blocker": None,
+                    "checked_at": checked_at,
+                }
 
 
 def _describe(s: "Studio", team: str, review: dict[str, Any], checked_at: str) -> dict[str, Any]:
@@ -170,6 +186,9 @@ def _describe(s: "Studio", team: str, review: dict[str, Any], checked_at: str) -
             reviews.live(s, team, run, review)
         except Denied:
             can_decide = False
+    if not can_decide and blocker is None:
+        # Refused for a reason this entry does not name, so it states no deadline either.
+        window = None
     valid_until = window[1] if window is not None else None
     decide_by = _earliest(expires, valid_until) if pending is True and window is not None else None
     return {

@@ -88,12 +88,12 @@ _TYPED_NOTES = {
     "/api/releases/{release_id}/activate": "Requires the activate permission and a person who did not author the version. Refusals: release_state when the version is suspended, independent_activator_required.",
     "/api/releases/{release_id}/quarantine": "Suspends a published or active version; requires manage_releases. New requests and review decisions are refused with release_inactive until it is restored and activated. Past runs and evidence stay readable. Refusal: release_state when already suspended.",
     "/api/releases/{release_id}/restore": "Returns a suspended version to published; requires manage_releases. It runs again only after an independent activation. Refusal: release_state when the version is not suspended.",
-    "/api/releases": "Each summary includes the version's status: published, active or quarantined (shown as suspended). status is omitted for a version whose governance record is missing or cannot be verified; every route that runs, decides on, activates, suspends or restores that version refuses it. GET /api/releases/{release_id}/pricing-cases still returns the case evidence of that version.",
+    "/api/releases": "Each summary includes the version's status: published, active or quarantined (shown as suspended). status is omitted for a version whose governance record is missing or cannot be verified; every route that starts a run on, records a new decision on, activates, suspends or restores that version refuses it. An identical retry of a decision that was already recorded still returns that decision, and GET /api/releases/{release_id}/pricing-cases still returns the case evidence of that version.",
     "/api/review-status": "Lists the status of the reviews GET /api/reviews returns to the caller, each evaluated at its checked_at. A review whose visibility to the caller cannot be established, such as one whose Finance run cannot be read, is left out and every other entry is still returned. An entry whose evidence or release record cannot be verified is still listed, with can_decide false, blocker null and null for each field that could not be established.",
     "/api/review-status/{review_id}": "Uses the access rule of GET /api/reviews/{review_id}. can_decide and blocker describe whether a correct decision by an entitled reviewer would be accepted at checked_at; blocker reports the first of not_pending, release_inactive, review_expired and evidence_stale; evidence_stale covers evidence that is too old or dated after checked_at. expires_at is the expiry stored in the packet; decide_by is the effective deadline while the review is pending and can be earlier.",
     "/api/audit": "Lists security audit records for the caller's workspace, newest first. limit is 1 to 100 and defaults to 50.",
 }
-_UNCERTIFIED = "Saving or importing a workflow that is not a certified type also requires author_uncertified. Refused with uncertified_workflow and nothing is written. In hosted mode the sign-in layer may first refresh the caller's role record; that is not part of the request."
+_UNCERTIFIED = "Saving or importing a workflow that is not a certified type also requires author_uncertified. Refused with uncertified_workflow and no draft, operation or release is written. In hosted mode the sign-in layer may first refresh the caller's role and Finance grant records; that is not part of the request."
 _REFUSAL_NOTES = {
     (
         "post",
@@ -119,7 +119,7 @@ _REFUSAL_NOTES = {
     (
         "post",
         "/api/workflows/{workflow_id}/publish",
-    ): "Publishing a workflow that is not a certified type also requires author_uncertified. Refused with uncertified_workflow and nothing is written. In hosted mode the sign-in layer may first refresh the caller's role record; that is not part of the request.",
+    ): "Publishing a workflow that is not a certified type also requires author_uncertified. Refused with uncertified_workflow and no draft, operation or release is written. In hosted mode the sign-in layer may first refresh the caller's role and Finance grant records; that is not part of the request.",
 }
 
 
