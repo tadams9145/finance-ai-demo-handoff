@@ -7,7 +7,7 @@ import { PricingRequester } from "./PricingRequester";
 import { findActiveRelease } from "./active-release";
 import { VersionBadge } from "./VersionBadge";
 import { useReleaseVersions } from "./pricing-versions";
-import { authoringRights } from "./authoring-rights";
+import { authoringRights, importRefusal } from "./authoring-rights";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -479,6 +479,9 @@ function StudioApp() {
     spec ? { certified: isPricing } : null,
   );
   const { canAuthor, certifiedOnly } = rights;
+  // An import is judged by the workflow being imported, whatever workflow is open.
+  const importRefused = importPreview &&
+    importRefusal(identity.permissions, importPreview.workflow?.id);
   const [activePricingRelease, setActivePricingRelease] = useState<Release | null>(null);
   const nodeCount = spec?.nodes.length;
   useEffect(() => {
@@ -1529,7 +1532,7 @@ function StudioApp() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!!busy || !identity.permissions.includes("publish") || certifiedOnly || inputEditsPending}
+              disabled={!!busy || !rights.canPublish || inputEditsPending}
               onClick={() =>
                 void work("Publishing", async () => {
                   await publish();
@@ -3535,7 +3538,7 @@ function StudioApp() {
                     <Button
                       variant="outline"
                       ref={importTrigger}
-                      disabled={!!busy || blockWorkflowSwitch || !canAuthor}
+                      disabled={!!busy || blockWorkflowSwitch || !rights.canImport}
                       onClick={() => {
                         setImportOpen(true);
                         setImportPreview(null);
@@ -3609,6 +3612,8 @@ function StudioApp() {
                   Paste workflow JSON or a portable bundle. Existing workflows
                   and operation versions are preserved. New operations are
                   imported as drafts.
+                  {!identity.permissions.includes("author_uncertified") &&
+                    " Your role can import certified workflow types only."}
                 </DialogDescription>
               </DialogHeader>
               <form
@@ -3620,6 +3625,11 @@ function StudioApp() {
                       ...importRequest(importText, true),
                     );
                     setImportPreview(preview);
+                    const refused = importRefusal(
+                      identity.permissions,
+                      preview.workflow?.id,
+                    );
+                    if (refused) throw new Error(refused);
                     if (!preview.valid)
                       throw new Error(
                         "Resolve the listed workflow issues before importing.",
@@ -3684,9 +3694,10 @@ function StudioApp() {
                   </Button>
                   <Button
                     type="button"
-                    disabled={!!busy || !importPreview?.valid}
+                    disabled={!!busy || !importPreview?.valid || !!importRefused}
                     onClick={() =>
                       void work("Importing", async () => {
+                        if (importRefused) throw new Error(importRefused);
                         const imported = await api<Draft>(
                           ...importRequest(importText),
                           decodeDraft,

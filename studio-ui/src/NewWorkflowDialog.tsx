@@ -31,7 +31,7 @@ export function NewWorkflowDialog({
   onCreate: (spec: Workflow) => void;
   /** When given, the analyst may start the pricing review on an empty canvas. */
   onCreatePricing?: () => void;
-  /** False for a person who may build certified workflow types only. */
+  /** False for a person who may not start a blank workflow, whatever else is offered. */
   allowBlank?: boolean;
   restoreFocus: () => void;
 }) {
@@ -44,6 +44,8 @@ export function NewWorkflowDialog({
   const idRef = useRef<HTMLInputElement>(null);
   const certifiedOnly = !allowBlank && !!onCreatePricing;
   const pricing = !!onCreatePricing && (type === "pricing" || certifiedOnly);
+  // Nothing can be started when neither a blank workflow nor a certified type is offered.
+  const nothingOffered = !allowBlank && !onCreatePricing;
   useEffect(() => {
     if (!open) {
       setName("");
@@ -71,7 +73,9 @@ export function NewWorkflowDialog({
           <DialogDescription>
             {certifiedOnly
               ? "Your role can build certified workflow types only."
-              : "Create a local draft with a Save result step. Add inputs and connect steps before publishing."}
+              : nothingOffered
+                ? "Your role cannot start a workflow."
+                : "Create a local draft with a Save result step. Add inputs and connect steps before publishing."}
           </DialogDescription>
         </DialogHeader>
         <form
@@ -80,7 +84,7 @@ export function NewWorkflowDialog({
           aria-busy={busy}
           onSubmit={(event) => {
             event.preventDefault();
-            if (busy) return;
+            if (busy || nothingOffered) return;
             if (pricing) {
               setInvalid(null);
               onCreatePricing?.();
@@ -131,7 +135,7 @@ export function NewWorkflowDialog({
               </p>
             </fieldset>
           )}
-          {!pricing && (
+          {!pricing && !nothingOffered && (
             <>
               <Field label="Workflow name" htmlFor="new-workflow-name">
                 <Input
@@ -207,7 +211,11 @@ export function NewWorkflowDialog({
             >
               Cancel
             </Button>
-            <Button type="submit" disabled={busy} aria-busy={busy}>
+            <Button
+              type="submit"
+              disabled={busy || nothingOffered}
+              aria-busy={busy}
+            >
               {pricing ? "Open pricing canvas" : "Create draft"}
             </Button>
           </DialogFooter>
