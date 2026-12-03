@@ -181,6 +181,10 @@ function validateLogicWorkflow(spec: Workflow): Promise<void> {
   });
 }
 
+// A person: a local demo name or a hosted sign-in's canonical object ID.
+const actorPattern =
+  /^(?:[a-z][a-z0-9_.-]{0,63}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
+
 function id(value: string, pattern = /^[a-z][a-z0-9_.-]{0,63}$/): string {
   if (!matches(value, pattern))
     throw new StudioRequestError("Invalid Studio identifier.");
@@ -540,8 +544,8 @@ async function reviewRecord(value: unknown): Promise<ReviewRecord> {
   id(p.id as string, /^rev_[a-f0-9]{24}$/);
   id(p.run_id as string, /^run_[a-f0-9]{24}$/);
   id(p.release_id as string, /^rel_[a-f0-9]{24}$/);
-  for (const key of ["workflow_id", "node_id", "submitter"])
-    id(p[key] as string);
+  for (const key of ["workflow_id", "node_id"]) id(p[key] as string);
+  id(p.submitter as string, actorPattern);
   const created = reviewTime(p.created_at as string);
   const expires = reviewTime(p.expires_at as string);
   if (
@@ -597,7 +601,7 @@ async function reviewRecord(value: unknown): Promise<ReviewRecord> {
     ])
       text(d[key]);
     id(d.id as string, /^dec_[a-f0-9]{24}$/);
-    id(d.reviewer as string);
+    id(d.reviewer as string, actorPattern);
     id(d.idempotency_key as string, /^[A-Za-z0-9_-]{8,80}$/);
     const decided = reviewTime(d.decided_at as string);
     if (

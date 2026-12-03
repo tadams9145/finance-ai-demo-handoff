@@ -17,7 +17,10 @@ const releaseId = patterned(/^rel_[a-f0-9]{24}$/);
 const reviewId = patterned(/^rev_[a-f0-9]{24}$/);
 const decisionId = patterned(/^dec_[a-f0-9]{24}$/);
 const digest = patterned(/^[a-f0-9]{64}$/);
-const subject = patterned(/^[a-z][a-z0-9_-]{0,63}$/);
+// A local demo name or a hosted sign-in's canonical object ID.
+const subject = patterned(
+  /^(?:[a-z][a-z0-9_-]{0,63}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/,
+);
 export const cursorPattern = /^[A-Za-z0-9_-]{1,128}$/;
 const decisionReference = patterned(/^C[0-9]{2}$/);
 

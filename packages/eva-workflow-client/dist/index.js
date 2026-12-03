@@ -35,6 +35,8 @@ function validateLogicWorkflow(spec) {
         throw invalidRequest("Invalid Studio workflow pins.");
     });
 }
+// A person: a local demo name or a hosted sign-in's canonical object ID.
+const actorPattern = /^(?:[a-z][a-z0-9_.-]{0,63}|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$/;
 function id(value, pattern = /^[a-z][a-z0-9_.-]{0,63}$/) {
     if (!matches(value, pattern))
         throw new StudioRequestError("Invalid Studio identifier.");
@@ -369,8 +371,9 @@ async function reviewRecord(value) {
     id(p.id, /^rev_[a-f0-9]{24}$/);
     id(p.run_id, /^run_[a-f0-9]{24}$/);
     id(p.release_id, /^rel_[a-f0-9]{24}$/);
-    for (const key of ["workflow_id", "node_id", "submitter"])
+    for (const key of ["workflow_id", "node_id"])
         id(p[key]);
+    id(p.submitter, actorPattern);
     const created = reviewTime(p.created_at);
     const expires = reviewTime(p.expires_at);
     if (created === undefined ||
@@ -419,7 +422,7 @@ async function reviewRecord(value) {
         ])
             text(d[key]);
         id(d.id, /^dec_[a-f0-9]{24}$/);
-        id(d.reviewer);
+        id(d.reviewer, actorPattern);
         id(d.idempotency_key, /^[A-Za-z0-9_-]{8,80}$/);
         const decided = reviewTime(d.decided_at);
         if (!d.reason.trim() ||

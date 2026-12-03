@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
+import { createHash } from "node:crypto";
+import { canonicalJson } from "./dist/canonical.js";
 import { Client, StudioRequestError } from "./dist/index.js";
 
 const runId = `run_${"a".repeat(24)}`,
@@ -366,6 +368,21 @@ test("review packet, fixture sign-in, and decision use scoped public contracts",
     "new-fixture-csrf",
   );
   assert.deepEqual(JSON.parse(seen.at(-1).options.body), decisionRequest);
+});
+test("hosted review object IDs remain distinct from workflow and node identifiers", async () => {
+  const submitter = "10000000-0000-4000-8000-000000000001";
+  const reviewer = "20000000-0000-4000-8000-000000000002";
+  async function read(overrides = {}) {
+    const packet = { ...review.packet, submitter, ...overrides };
+    const packet_digest = createHash("sha256").update(canonicalJson(packet)).digest("hex");
+    const decision = { ...decidedReview.decision, reviewer, packet_digest };
+    return new Client(async () =>
+      response({ ...decidedReview, packet, packet_digest, decision }),
+    ).getReview(reviewId);
+  }
+  assert.equal((await read()).decision.reviewer, reviewer);
+  await assert.rejects(read({ workflow_id: submitter }), StudioRequestError);
+  await assert.rejects(read({ node_id: submitter }), StudioRequestError);
 });
 test("mismatched and malformed review decisions are refused", async () => {
   const cases = [

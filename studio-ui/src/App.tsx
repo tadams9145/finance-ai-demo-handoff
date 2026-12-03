@@ -344,7 +344,11 @@ function StudioApp() {
     team: "lab",
     permissions: [] as string[],
     fixture_sign_in: false,
+    sign_in_mode: undefined as "local" | "entra" | undefined,
+    roles: [] as string[],
   });
+  const hostedIdentity = identity.sign_in_mode === "entra";
+  const identityLabel = hostedIdentity ? identity.roles.join(", ") || "No assigned role" : identity.subject;
   const [identityOpen, setIdentityOpen] = useState(false);
   const [logicLaunch, setLogicLaunch] = useState<{
     workflowId: string;
@@ -577,7 +581,7 @@ function StudioApp() {
         if (response.ok && decode) return await decode(await response.text());
         const data = await response.json().catch(() => {
           throw new Error(
-            "The local server returned an unreadable response. Check run history before retrying.",
+            "Studio returned an unreadable response. Check run history before retrying.",
           );
         });
         if (!response.ok) {
@@ -610,7 +614,7 @@ function StudioApp() {
           );
         if (e instanceof TypeError)
           throw new Error(
-            "The local server is unavailable. Keep your draft open and restart the server.",
+            "Studio is unavailable. Keep your draft open and retry when the connection returns.",
           );
         throw e;
       } finally {
@@ -748,9 +752,11 @@ function StudioApp() {
         team: string;
         permissions: string[];
         fixture_sign_in: boolean;
+        sign_in_mode?: "local" | "entra";
+        roles?: string[];
       }>("/session");
       csrf.current = session.csrf;
-      setIdentity(session);
+      setIdentity({ ...session, sign_in_mode: session.sign_in_mode ?? "local", roles: session.roles ?? [] });
       if (!session.permissions.includes("read")) {
         setWorkflows([]);
         setCatalog([]);
@@ -1041,7 +1047,7 @@ function StudioApp() {
       { revision: saved.revision },
     );
     setRelease(published);
-    setNotice(`Version ${published.version} published locally.`);
+    setNotice(`Version ${published.version} submitted for activation.`);
     return published;
   };
   const inspect = async (runId: string, receiptId: string) => {
@@ -1526,7 +1532,7 @@ function StudioApp() {
               onClick={() =>
                 void work("Saving", async () => {
                   await save();
-                  setNotice("Draft saved locally.");
+                  setNotice("Draft saved in Studio.");
                 })
               }
             >
@@ -1582,12 +1588,12 @@ function StudioApp() {
           )}
           <span
             className="workspace-mode"
-            title="Synthetic data and scripted AI. No live service connections."
+            title="Synthetic pricing data, simulated sources and scripted AI."
           >
             <ShieldCheck size={14} aria-hidden="true" />
-            Local · synthetic
+            {identity.sign_in_mode === undefined ? "Synthetic workspace" : hostedIdentity ? "Entra · synthetic" : "Local · synthetic"}
           </span>
-          <span className="identity-label">{identity.subject}</span>
+          <span className="identity-label">{identityLabel}</span>
           {identity.fixture_sign_in && (
             <Button
               variant="outline"
@@ -1792,12 +1798,17 @@ function StudioApp() {
         <main className="loading-page">
           <Loader2 className="spin" />
           <h1>Opening your workspace</h1>
-          <p>Loading the local workflow catalog.</p>
+          <p>Loading the workflow catalog.</p>
         </main>
       ) : identity.fixture_sign_in && identity.subject === "anonymous" ? (
         <main className="loading-page">
           <h1>Sign in to Workflow Studio</h1>
           <p>Choose Switch fixture identity and enter the access code for your role.</p>
+        </main>
+      ) : hostedIdentity && !identity.permissions.includes("read") ? (
+        <main className="loading-page">
+          <h1>No Studio role assigned</h1>
+          <p>Your administrator can assign a Workflow Studio app role.</p>
         </main>
       ) : !spec ? (
         <main className="loading-page">
@@ -1856,7 +1867,7 @@ function StudioApp() {
               id="authoring-permission-note"
               className="section-description workspace-readonly"
             >
-              Signed in as {identity.subject}. Authoring is read-only; current
+              Signed in as {identityLabel}. Authoring is read-only; current
               permissions are checked by the server.
             </p>
           )}
@@ -3344,8 +3355,8 @@ function StudioApp() {
               <div>
                 <h2 id="contract-heading">API &amp; SDK</h2>
                 <p>
-                  The editor and SDK call the same local API and execute the
-                  same published definition.
+                  The editor and SDK use the same workflow definition. Run the
+                  exported project against your local Studio.
                 </p>
               </div>
             </div>

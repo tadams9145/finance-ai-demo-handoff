@@ -1,5 +1,10 @@
-"""Synthetic same-origin API. Sessions are local demo credentials, not enterprise identity."""
+"""Synthetic same-origin API.
 
+Locally, sessions are demo credentials, not enterprise identity. In hosted `entra` mode the
+platform's sign-in supplies the person and `entra` derives their rights on every request.
+"""
+
+import asyncio
 import secrets
 import threading
 import time
@@ -16,11 +21,13 @@ from fastapi import Depends, FastAPI, Query, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, Response
 from pydantic import Field
+from starlette.concurrency import run_in_threadpool
 
 from . import (
     __version__,
     child_calls,
     custom_logic,
+    entra,
     extension_calls,
     finance,
     finance_events,
@@ -83,28 +90,41 @@ class FixtureSignIn(Wire):
 
 
 class Sessions:
-    def __init__(self) -> None:
+    """Local sessions last an hour. With `idle` set, each use extends the session by `idle`."""
+
+    def __init__(self, idle: int | None = None) -> None:
         self.lock = threading.Lock()
         self.records: dict[str, dict[str, Any]] = {}
+        self.idle = idle
+        self.clock: Callable[[], float] = time.monotonic
 
     def mint(self, team: str = "lab", subject: str = "anonymous") -> tuple[str, dict[str, Any]]:
         token = secrets.token_urlsafe(32)
-        issued = time.monotonic()
+        issued = self.clock()
         record = {
             "team": team,
             "subject": subject,
             "csrf": secrets.token_urlsafe(32),
-            "expires": issued + 3600,
+            "expires": issued + (self.idle or 3600),
         }
         with self.lock:
             self.records = {k: v for k, v in self.records.items() if v["expires"] > issued}
             self.records[token] = record
         return token, record
 
-    def lookup(self, token: str | None) -> dict[str, Any]:
+    def find(self, token: str | None) -> dict[str, Any] | None:
+        now = self.clock()
         with self.lock:
             record = self.records.get(token or "")
-        if record is None or record["expires"] <= time.monotonic():
+            if record is None or record["expires"] <= now:
+                return None
+            if self.idle:
+                record["expires"] = now + self.idle
+        return record
+
+    def lookup(self, token: str | None) -> dict[str, Any]:
+        record = self.find(token)
+        if record is None:
             raise Denied(
                 "session_expired",
                 "The local demo session expired. Reload to start a new session.",
@@ -112,10 +132,27 @@ class Sessions:
             )
         return record
 
+    def revoke(self, token: str | None) -> None:
+        with self.lock:
+            self.records.pop(token or "", None)
+
+
+def _refusal(error: Denied) -> JSONResponse:
+    response = JSONResponse({"code": error.code, "message": error.message}, error.status)
+    response.headers["Cache-Control"] = "no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    return response
+
 
 def create_app(
-    service: Studio, *, fixture_access: dict[str, tuple[str, str]] | None = None
+    service: Studio,
+    *,
+    fixture_access: dict[str, tuple[str, str]] | None = None,
+    boundary: entra.Boundary | None = None,
 ) -> FastAPI:
+    hosted_entra = boundary is not None and boundary.sign_in_mode == "entra"
+    if hosted_entra and fixture_access:
+        raise ValueError("Entra sign-in never accepts fixture access codes.")
     app = AuditedAPI(
         title="Workflow Studio · synthetic API",
         version=__version__,
@@ -124,17 +161,26 @@ def create_app(
         openapi_url="/api/openapi.json",
     )
     app.router.route_class = StrictJSONRoute
-    sessions = Sessions()
+    sessions = Sessions(boundary.idle_seconds if boundary else None)
     app.state.sessions = sessions
+    expected_origin = boundary.public_origin if boundary else None
+
+    # Hosted paths keep messages neutral about where the studio runs.
+    where = "this studio's address" if boundary else "its local address"
+    failure = (
+        "The service could not complete this request."
+        if boundary
+        else "The local service could not complete this request."
+    )
 
     @app.middleware("http")
-    async def boundary(
+    async def same_origin(
         request: Request, call_next: Callable[[Request], Awaitable[Response]]
     ) -> Response:
         origin = request.headers.get("origin")
-        if origin and origin != f"{request.url.scheme}://{request.url.netloc}":
+        if origin and origin != (expected_origin or f"{request.url.scheme}://{request.url.netloc}"):
             return JSONResponse(
-                {"code": "origin_denied", "message": "Use this studio from its local address."},
+                {"code": "origin_denied", "message": f"Use this studio from {where}."},
                 status_code=403,
             )
         try:
@@ -143,7 +189,7 @@ def create_app(
             response = JSONResponse(
                 {
                     "code": "service_unavailable",
-                    "message": "The local service could not complete this request. Your saved records remain available.",
+                    "message": f"{failure} Your saved records remain available.",
                 },
                 status_code=500,
             )
@@ -153,9 +199,91 @@ def create_app(
 
     app.add_middleware(BoundedBody)
 
+    def set_session_cookie(response: Response, token: str) -> None:
+        if boundary is None:
+            response.set_cookie(
+                "studio_session", token, httponly=True, samesite="strict", max_age=3600
+            )
+        else:
+            # A browser-session cookie; the server ends it when idle.
+            response.set_cookie(
+                "studio_session",
+                token,
+                httponly=True,
+                samesite="strict",
+                secure=boundary.secure_cookies,
+            )
+
+    # One request at a time per person, so a request's role sync and its handler never
+    # interleave with another request carrying a different role set for the same subject.
+    person_locks: dict[str, asyncio.Lock] = {}
+
+    if boundary is not None:
+        # Registered last, so it runs first: before body limits, routing and handlers.
+        @app.middleware("http")
+        async def hosted_gate(
+            request: Request, call_next: Callable[[Request], Awaitable[Response]]
+        ) -> Response:
+            path = request.url.path
+            if path == "/healthz":
+                return await call_next(request)
+            if (request.url.hostname or "").lower() not in boundary.allowed_hosts:
+                return _refusal(Denied("host_denied", f"Use this studio from {where}.", 403))
+            if not hosted_entra:
+                return await call_next(request)
+            token = request.cookies.get("studio_session")
+            try:
+                person = entra.read_principal(request.headers)
+            except Denied as error:
+                # A session is never used without the principal that opened it.
+                sessions.revoke(token)
+                return _refusal(error)
+            async with person_locks.setdefault(person.subject, asyncio.Lock()):
+                record = sessions.find(token)
+                if record is not None and record["subject"] != person.subject:
+                    sessions.revoke(token)
+                    response = _refusal(
+                        Denied(
+                            "session_principal_changed",
+                            "The signed-in person changed. Reload the studio.",
+                            401,
+                        )
+                    )
+                    response.delete_cookie("studio_session", secure=True, httponly=True)
+                    return response
+                api = path.startswith("/api/")
+                opening = path == "/api/session" and request.method == "GET"
+                if record is None and api and not opening:
+                    return _refusal(
+                        Denied(
+                            "session_expired",
+                            "The studio session expired. Reload to start a new session.",
+                            401,
+                        )
+                    )
+                # Roles are re-read from the platform principal on every request.
+                rights = await run_in_threadpool(entra.sync, service, person)
+                if api and not rights and not opening:
+                    return _refusal(
+                        Denied("role_required", "Ask for a Studio role to use this studio.", 403)
+                    )
+                request.state.principal = person
+                request.state.rights = frozenset(rights)
+                minted = None
+                if record is None and not api:
+                    # The first page load binds a session to this person.
+                    minted, _ = sessions.mint(entra.TEAM, person.subject)
+                page = await call_next(request)
+                if minted is not None:
+                    set_session_cookie(page, minted)
+                return page
+
     @app.exception_handler(Denied)
     async def denied(_request: Request, error: Denied) -> JSONResponse:
-        body = {"code": error.code, "message": error.message}
+        message = (
+            entra.HOSTED_MESSAGES.get(error.code, error.message) if boundary else error.message
+        )
+        body = {"code": error.code, "message": message}
         if isinstance(error, custom_logic.ValidationDenied):
             body.update(error.identifiers)
         return JSONResponse(body, status_code=error.status)
@@ -204,6 +332,11 @@ def create_app(
                     else "author"
                 )
                 reviews.authorize(service, record["team"], record["subject"], permission)
+            else:
+                permission = "read"
+        if hosted_entra and not {"read", permission} <= request.state.rights:
+            # Persisted rights never lend this request more than its own roles carry.
+            raise Denied("permission_denied", "Your current role does not permit this.", 403)
         return str(record["team"])
 
     Team = Annotated[str, Depends(principal)]
@@ -227,29 +360,40 @@ def create_app(
     @app.get("/api/session", response_model=SessionResponse)
     def session(request: Request) -> JSONResponse:
         token = request.cookies.get("studio_session")
-        try:
-            record = sessions.lookup(token)
-        except Denied:
-            token, record = sessions.mint()
+        record = sessions.find(token)
+        person: entra.Principal | None = getattr(request.state, "principal", None)
+        if record is None:
+            token, record = (
+                sessions.mint(entra.TEAM, person.subject)
+                if hosted_entra and person
+                else sessions.mint()
+            )
         identity = service.get("principal", record["subject"], record["team"], required=False)
+        if hosted_entra:
+            identity = {
+                "enabled": bool(request.state.rights),
+                "permissions": sorted(request.state.rights),
+            }
+        roles = person.roles if hosted_entra and person else (record["subject"],)
         response = JSONResponse(
             {
                 "team": record["team"],
                 "name": "Synthetic workspace",
                 "csrf": record["csrf"],
                 "mode": "offline",
+                "sign_in_mode": boundary.sign_in_mode if boundary else "local",
                 "subject": record["subject"],
                 "permissions": identity["permissions"]
                 if identity and identity.get("enabled")
                 else [],
+                "roles": entra.labels(roles) if identity and identity.get("enabled") else [],
                 "fixture_sign_in": bool(fixture_access),
             }
         )
         assert token is not None
-        response.set_cookie("studio_session", token, httponly=True, samesite="strict", max_age=3600)
+        set_session_cookie(response, token)
         return response
 
-    @app.post("/api/session/identity", response_model=IdentityResponse)
     def fixture_sign_in(body: FixtureSignIn, request: Request, team: Team) -> JSONResponse:
         match = next(
             (
@@ -273,10 +417,12 @@ def create_app(
             response = JSONResponse(
                 {"team": record["team"], "subject": record["subject"], "csrf": record["csrf"]}
             )
-            response.set_cookie(
-                "studio_session", token, httponly=True, samesite="strict", max_age=3600
-            )
+            set_session_cookie(response, token)
             return response
+
+    if not hosted_entra:
+        # In entra mode rights come only from platform roles; this route does not exist.
+        app.post("/api/session/identity", response_model=IdentityResponse)(fixture_sign_in)
 
     @app.get("/api/capabilities")
     def capabilities(team: Team) -> Capabilities:

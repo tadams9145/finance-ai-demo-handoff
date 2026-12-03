@@ -9,6 +9,15 @@ from .contracts import Name, Wire, digest, encoded
 
 Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 ReviewId = Annotated[str, Field(pattern=r"^rev_[a-f0-9]{24}$")]
+# A person: a local demo name, or a hosted sign-in's canonical object ID. Only actor
+# fields accept object IDs; workflow and node IDs keep the Name grammar.
+Actor = Annotated[
+    str,
+    Field(
+        pattern=r"^(?:[a-z][a-z0-9_.-]{0,63}"
+        r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+    ),
+]
 
 
 class DecisionRequest(Wire):
@@ -32,7 +41,7 @@ class ReviewPacket(Wire):
     release_id: Annotated[str, Field(pattern=r"^rel_[a-f0-9]{24}$")]
     release_digest: Digest
     node_id: Name
-    submitter: Name
+    submitter: Actor
     fields: dict[str, Any]
     origins: dict[str, str]
     receipt_digests: dict[Annotated[str, Field(pattern=r"^rcp_[a-f0-9]{24}$")], Digest]
@@ -59,7 +68,7 @@ class ReviewPacket(Wire):
 
 class ReviewDecision(Wire):
     id: Annotated[str, Field(pattern=r"^dec_[a-f0-9]{24}$")]
-    reviewer: Name
+    reviewer: Actor
     role: Literal["reviewer"]
     packet_digest: Digest
     decision: Literal["approve", "reject"]

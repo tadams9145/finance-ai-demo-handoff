@@ -20,7 +20,14 @@ EventId = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,79}$")]
 Generation = Annotated[int, Field(ge=1, le=MAX_SEQUENCE)]
 ExpectedGeneration = Annotated[int, Field(ge=0, le=MAX_SEQUENCE)]
 Revision = Annotated[int, Field(ge=1, le=MAX_SEQUENCE)]
-Subject = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
+# A local demo name, or a hosted sign-in's canonical object ID.
+Subject = Annotated[
+    str,
+    Field(
+        pattern=r"^(?:[a-z][a-z0-9_-]{0,63}"
+        r"|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})$"
+    ),
+]
 Recommendation = Literal["continue", "return"]
 DecisionId = Annotated[str, Field(pattern=r"^dec_[a-f0-9]{24}$")]
 CaseReason = Annotated[str, Field(min_length=1, max_length=240)]
