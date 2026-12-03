@@ -261,3 +261,134 @@ def test_api_description_covers_suspension_status_and_audit_routes(tmp_path):
         assert any(phrase in note for note in row["notes"]), (key, row["notes"])
     for key in list(expected)[:6]:
         assert rows[key]["response"] == "typed"
+
+
+def refusal(response) -> tuple[int, str]:
+    return response.status_code, response.json()["code"]
+
+
+def admission_records(studio: Studio) -> dict[str, int]:
+    return {
+        kind: len(studio.items(kind, "lab", 1000)) for kind in ("run", "request", "request_owner")
+    }
+
+
+def test_only_an_exact_retry_learns_anything_about_a_key_on_a_suspended_version(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "probe")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        accepted = space["requester"].client.submit_run(release_id, inputs, key="owned-0001")
+        changed = {**inputs, "supplier_id": "SUP-CHANGED"}
+        space["release-owner"].client.quarantine(release_id)
+        before = admission_records(space.studio)
+
+        def submit(role: str, key: str, body: dict):
+            return space[role].post(
+                "/api/submissions",
+                {"release_id": release_id, "inputs": body, "idempotency_key": key},
+            )
+
+        # Another submitter cannot tell a used key from an unused one.
+        assert refusal(submit("developer", "owned-0001", inputs)) == (409, "release_inactive")
+        assert refusal(submit("developer", "unused-0001", inputs)) == (409, "release_inactive")
+        # The owner of the key learns nothing new from a changed request either.
+        assert refusal(submit("requester", "owned-0001", changed)) == (409, "release_inactive")
+        assert admission_records(space.studio) == before
+
+        # Only the exact retry returns its saved run.
+        retried = submit("requester", "owned-0001", inputs)
+        assert retried.status_code == 202, retried.text
+        assert retried.json()["id"] == accepted.id
+        assert admission_records(space.studio) == before
+
+        # On an active version every conflict refusal is unchanged.
+        space["release-owner"].client.restore(release_id)
+        space["release-owner"].client.activate(release_id)
+        assert refusal(submit("developer", "owned-0001", inputs)) == (409, "idempotency_conflict")
+        assert refusal(submit("requester", "owned-0001", changed)) == (409, "idempotency_conflict")
+
+
+def test_an_exact_retry_on_a_suspended_version_still_verifies_the_release(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "replay-integrity")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        space["requester"].client.submit_run(release_id, inputs, key="verified-0001")
+        space["release-owner"].client.quarantine(release_id)
+        body = {"release_id": release_id, "inputs": inputs, "idempotency_key": "verified-0001"}
+
+        release = space.studio.get("release", release_id, "lab")
+        tampered = {**release, "digest": "0" * 64}
+        space.studio.put("release", release_id, "lab", tampered)
+        refused = space["requester"].post("/api/submissions", body)
+        assert refusal(refused) == (409, "release_integrity")
+
+        space.studio.put("release", release_id, "lab", release)
+        assert space["requester"].post("/api/submissions", body).status_code == 202
+        record = space.studio.get("release_governance", release_id, "lab")
+        space.studio.put(
+            "release_governance", release_id, "lab", {**record, "release_digest": "0" * 64}
+        )
+        assert refusal(space["requester"].post("/api/submissions", body)) == (
+            409,
+            "release_inactive",
+        )
+
+
+def test_run_route_returns_only_an_exact_retry_on_a_suspended_version(tmp_path):
+    from studio_tests.security_fixtures import enroll_test_principal, publish_active
+
+    studio = Studio(tmp_path / "runs.sqlite")
+    try:
+        studio.put(
+            "principal", "second", "lab", {"enabled": True, "permissions": ["read", "submit"]}
+        )
+        app = create_app(studio)
+        with TestClient(app) as author, TestClient(app) as second, TestClient(app) as owner:
+            enroll_test_principal(author, "author")
+            enroll_test_principal(second, "second")
+            enroll_test_principal(owner, "publisher")
+            clients = {
+                name: Client(http)
+                for name, http in (("author", author), ("second", second), ("owner", owner))
+            }
+            release = publish_active(clients["author"], "service-brief", 1)
+            assert release["id"]
+            original = clients["author"].run(
+                release["id"], {"case_id": "CASE-1042"}, key="brief-0001"
+            )
+
+            def run(name: str, http: TestClient, key: str, case: str = "CASE-1042"):
+                return http.post(
+                    "/api/runs",
+                    json={
+                        "release_id": release["id"],
+                        "inputs": {"case_id": case},
+                        "idempotency_key": key,
+                    },
+                    headers={"x-studio-csrf": clients[name].csrf or ""},
+                )
+
+            clients["owner"].quarantine(release["id"])
+            before = admission_records(studio)
+            assert refusal(run("second", second, "brief-0001")) == (409, "release_inactive")
+            assert refusal(run("second", second, "brief-0002")) == (409, "release_inactive")
+            assert refusal(run("author", author, "brief-0001", "CASE-1043")) == (
+                409,
+                "release_inactive",
+            )
+            replay = run("author", author, "brief-0001")
+            assert replay.status_code == 201, replay.text
+            assert replay.json()["id"] == original["id"]
+            assert admission_records(studio) == before
+
+            clients["owner"].restore(release["id"])
+            clients["owner"].activate(release["id"])
+            assert refusal(run("second", second, "brief-0001")) == (409, "idempotency_conflict")
+            assert refusal(run("author", author, "brief-0001", "CASE-1043")) == (
+                409,
+                "idempotency_conflict",
+            )
+    finally:
+        studio.close()

@@ -739,6 +739,56 @@ class Studio:
     def request_key(actor: str, key: str) -> str:
         return digest(["eva.request.v1", actor, key])
 
+    def _replay(
+        self,
+        team: str,
+        release_id: str,
+        inputs: dict[str, Any],
+        key: str,
+        *,
+        durable: bool,
+        actor: str,
+        parent: dict[str, Any] | None,
+    ) -> dict[str, Any] | None:
+        """Return the saved run for an exact, authorized retry; None for an unused key.
+
+        Raises for any other use of a known key. The release must still verify, but its
+        version need not be active: an accepted request keeps its run.
+        """
+        owner = self.get(
+            "request_owner", digest(["eva.request.owner.v1", key]), team, required=False
+        )
+        if owner is not None and owner["actor"] != actor:
+            raise Denied("idempotency_conflict", "Use a new request key for this caller.", 409)
+        prior = self.get("request", self.request_key(actor, key), team, required=False)
+        if not prior:
+            return None
+        if prior.get("actor") != actor:
+            raise Denied("request_integrity", "The request owner failed verification.", 409)
+        original = self.view(team, prior["run_id"])
+        raw = self.get("run", prior["run_id"], team)
+        if raw.get("_parent") != parent:
+            raise Denied("idempotency_conflict", "That intent is reserved for a child call.", 409)
+        if raw.get("_finance"):
+            finance.authorize(self, team, actor, "submit", finance.bound(raw)["division"])
+            if not durable or actor != raw["_submitter"]:
+                raise Denied(
+                    "finance_role_denied",
+                    "Use the original fixture submission identity.",
+                    403,
+                )
+        if prior["digest"] != digest(
+            {"release": original["release_id"], "inputs": original["inputs"]}
+        ):
+            raise Denied("request_integrity", "The saved request failed its integrity check.", 409)
+        if original["release_id"] != release_id or comparison_key(
+            original["inputs"]
+        ) != comparison_key(inputs):
+            raise Denied("idempotency_conflict", "Use a new request key for changed inputs.", 409)
+        # Digest, workspace, Finance pin and attributed publication; any status.
+        governance.state(self, team, release_id)
+        return original
+
     def _admit(
         self,
         team: str,
@@ -755,41 +805,17 @@ class Studio:
             request_hash = digest({"release": release_id, "inputs": inputs})
             scoped_key = self.request_key(actor, key)
             key_digest = digest(["eva.request.owner.v1", key])
-            owner = self.get("request_owner", key_digest, team, required=False)
-            if owner is not None and owner["actor"] != actor:
-                raise Denied("idempotency_conflict", "Use a new request key for this caller.", 409)
-            prior = self.get("request", scoped_key, team, required=False)
-            if prior:
-                if prior.get("actor") != actor:
-                    raise Denied("request_integrity", "The request owner failed verification.", 409)
-                original = self.view(team, prior["run_id"])
-                raw = self.get("run", prior["run_id"], team)
-                if raw.get("_parent") != parent:
-                    raise Denied(
-                        "idempotency_conflict", "That intent is reserved for a child call.", 409
-                    )
-                if raw.get("_finance"):
-                    finance.authorize(self, team, actor, "submit", finance.bound(raw)["division"])
-                    if not durable or actor != raw["_submitter"]:
-                        raise Denied(
-                            "finance_role_denied",
-                            "Use the original fixture submission identity.",
-                            403,
-                        )
-                if prior["digest"] != digest(
-                    {"release": original["release_id"], "inputs": original["inputs"]}
-                ):
-                    raise Denied(
-                        "request_integrity", "The saved request failed its integrity check.", 409
-                    )
-                if original["release_id"] != release_id or comparison_key(
-                    original["inputs"]
-                ) != comparison_key(inputs):
-                    raise Denied(
-                        "idempotency_conflict", "Use a new request key for changed inputs.", 409
-                    )
-                return original
-            # A retry above returns its saved run; only a new request needs an active version.
+            try:
+                replay = self._replay(
+                    team, release_id, inputs, key, durable=durable, actor=actor, parent=parent
+                )
+            except Denied:
+                # Only an exact retry may learn anything about a key while the version is
+                # inactive; every other request is refused as inactive before its conflict.
+                governance.require_active(self, team, release_id)
+                raise
+            if replay is not None:
+                return replay
             governance.require_active(self, team, release_id)
             release = self.release(team, release_id)
             spec = Workflow.model_validate(release["material"]["spec"])
