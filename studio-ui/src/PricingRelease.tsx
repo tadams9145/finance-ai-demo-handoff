@@ -145,7 +145,8 @@ const notChanged: Record<Change, string> = {
  * One exact version: its status, who changed it, its evidence and the controls for it. The
  * version's record and its evidence are read separately. The record alone decides the status
  * and whether the version can be suspended or restored; activation also needs the evidence.
- * It is mounted afresh for each version, and every answer is dropped once it has gone.
+ * It is mounted afresh for each version, and every answer is dropped once it has gone, so
+ * no other version is put in its place while a change to it is in flight.
  */
 function ReleaseVersion({
   api,
@@ -155,6 +156,8 @@ function ReleaseVersion({
   canManage,
   onActivated,
   onStatus,
+  onChanging,
+  onChanged,
 }: {
   api: Api;
   releaseId: string;
@@ -163,6 +166,9 @@ function ReleaseVersion({
   canManage: boolean;
   onActivated?: (governance: ReleaseGovernance) => void;
   onStatus?: (releaseId: string, status: unknown) => void;
+  /** Told when a change is sent, and again when it and the read after it have finished. */
+  onChanging: (changing: boolean) => void;
+  onChanged?: () => void;
 }) {
   const [governance, setGovernance] = useState<ReleaseGovernance | null>(null);
   const [evidence, setEvidence] = useState<ReleaseEvidence | null>(null);
@@ -186,6 +192,8 @@ function ReleaseVersion({
 
   useEffect(() => {
     shown.current = true;
+    // Nothing has been read for this version since it was put on screen.
+    onStatus?.(releaseId, undefined);
     api<ReleaseGovernance>(`${base}/governance`).then(
       (read) => {
         if (shown.current) show(read);
@@ -221,8 +229,17 @@ function ReleaseVersion({
     setConfirming(false);
   };
 
-  /** Sends one change and shows where the version stands afterwards. */
+  /** Sends one change. No other version can be chosen until it has finished. */
   const send = async (change: Change) => {
+    onChanging(true);
+    try {
+      await sendAndShow(change);
+    } finally {
+      onChanging(false);
+    }
+  };
+  /** Sends one change and shows where the version stands afterwards. */
+  const sendAndShow = async (change: Change) => {
     setBusy(change);
     setError("");
     setOutcome("");
@@ -234,6 +251,8 @@ function ReleaseVersion({
     } catch (failure) {
       refusal = failure instanceof Error ? failure.message : notChanged[change];
     }
+    // Which version is active may have changed, whatever was answered.
+    onChanged?.();
     if (!shown.current) return;
     // The answer to a change is the version's new record. It is shown without waiting.
     const answered = typeof answer?.status === "string" ? answer : null;
@@ -393,6 +412,7 @@ export function PricingRelease({
   canManage = false,
   onActivated,
   onStatus,
+  onChanged,
 }: {
   api: Api;
   /** Every version of the workflow, newest first. */
@@ -403,9 +423,17 @@ export function PricingRelease({
   canActivate: boolean;
   canManage?: boolean;
   onActivated?: (governance: ReleaseGovernance) => void;
-  /** Told the shown version's status each time it is read or changed. */
+  /**
+   * Told the shown version's status each time it is read or changed, and told that it has no
+   * status yet each time a version is put on screen.
+   */
   onStatus?: (releaseId: string, status: unknown) => void;
+  /** Told after each suspension, restore or activation has been answered or has failed. */
+  onChanged?: () => void;
 }) {
+  // True while a suspension, restore or activation is in flight. Its answer belongs to the
+  // version on screen, so that version stays on screen until the answer has been shown.
+  const [changing, setChanging] = useState(false);
   return (
     <section
       className="pricing-release"
@@ -421,6 +449,10 @@ export function PricingRelease({
             className="input"
             id="pricing-release-version"
             value={selected.id}
+            disabled={changing}
+            aria-describedby={
+              changing ? "pricing-release-version-wait" : undefined
+            }
             onChange={(event) => onSelect(event.target.value)}
           >
             {versions.map((item) => {
@@ -433,6 +465,15 @@ export function PricingRelease({
               );
             })}
           </select>
+          {changing && (
+            <p
+              id="pricing-release-version-wait"
+              className="pricing-meta"
+              role="status"
+            >
+              Another version can be chosen once this change has finished.
+            </p>
+          )}
         </div>
       )}
       <ReleaseVersion
@@ -444,6 +485,8 @@ export function PricingRelease({
         canManage={canManage}
         onActivated={onActivated}
         onStatus={onStatus}
+        onChanging={setChanging}
+        onChanged={onChanged}
       />
     </section>
   );

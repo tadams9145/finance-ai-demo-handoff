@@ -482,7 +482,6 @@ function StudioApp() {
   // An import is judged by the workflow being imported, whatever workflow is open.
   const importRefused = importPreview &&
     importRefusal(identity.permissions, importPreview.workflow?.id);
-  const [activePricingRelease, setActivePricingRelease] = useState<Release | null>(null);
   const nodeCount = spec?.nodes.length;
   useEffect(() => {
     const page = loading
@@ -640,17 +639,6 @@ function StudioApp() {
     },
     [],
   );
-  useEffect(() => {
-    let current = true;
-    setActivePricingRelease(null);
-    if (isPricing && canSubmit && view === "build") {
-      void findActiveRelease(api, pricingWorkflowId).then(
-        (active) => { if (current) setActivePricingRelease(active); },
-        () => { if (current) setError("Unable to check the active pricing review version."); },
-      );
-    }
-    return () => { current = false; };
-  }, [api, canSubmit, identity.subject, isPricing, release?.id, view]);
   // The release panel's versions. The heading describes the one the panel shows.
   const pricingVersions = useReleaseVersions(api, pricingWorkflowId,
     isPricing && !loading && view === "build" &&
@@ -1982,7 +1970,7 @@ function StudioApp() {
               key={identity.subject}
               api={api}
               canSubmit={canSubmit}
-              activeReleaseId={activePricingRelease?.id}
+              releaseChanges={pricingVersions.changes}
               openRun={openRunHistory}
             />
             )}

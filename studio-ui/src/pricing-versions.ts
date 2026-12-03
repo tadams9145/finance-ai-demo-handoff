@@ -1,12 +1,13 @@
 import { useCallback, useEffect, useState } from "react";
 import type { Release } from "./types";
-import { orderVersions, shownVersion } from "./version-status";
+import { orderVersions, panelHeading, shownVersion } from "./version-status";
 
 type Listed = Release & { status?: string };
 
 /**
  * The versions of one workflow for its release panel, and the one the panel shows. The
- * builder heading describes that same version, with the status the panel last read for it.
+ * builder heading describes that same version, with the status the panel has read for it
+ * since it was put on screen, or else the status the release list gives.
  */
 export function useReleaseVersions(
   api: <T>(path: string) => Promise<T>,
@@ -20,9 +21,12 @@ export function useReleaseVersions(
   const [versions, setVersions] = useState<Listed[]>([]);
   const [chosen, setChosen] = useState<string>();
   const [read, setRead] = useState<{ id: string; status: unknown }>();
+  const [changes, setChanges] = useState(0);
   useEffect(() => {
     let current = true;
     if (submitted) setChosen(undefined);
+    // What an earlier panel read is not kept for the panel that is put on screen next.
+    setRead(undefined);
     // What is already held stays on screen while the list is read again.
     setVersions((held) =>
       enabled ? orderVersions(held, workflowId, submitted) : [],
@@ -48,14 +52,24 @@ export function useReleaseVersions(
         held.map((item) => (item.id === id ? { ...item, status } : item)),
       );
   }, []);
+  const onChanged = useCallback(() => setChanges((count) => count + 1), []);
+  const onSelect = useCallback((id: string) => {
+    setRead(undefined);
+    setChosen(id);
+  }, []);
   const selected = shownVersion(versions, chosen, submitted);
   return {
     /** What the release panel is given, or null when there is no version to show. */
-    panel: selected && { versions, selected, onSelect: setChosen, onStatus },
-    /** What the builder heading describes while the panel is on screen. */
-    heading: selected && {
-      release: selected,
-      status: read?.id === selected.id ? read.status : undefined,
+    panel: selected && {
+      versions,
+      selected,
+      onSelect,
+      onStatus,
+      onChanged,
     },
+    /** What the builder heading describes while the panel is on screen. */
+    heading: selected && panelHeading(selected, read),
+    /** How many suspensions, restores and activations the panel has sent. */
+    changes,
   };
 }

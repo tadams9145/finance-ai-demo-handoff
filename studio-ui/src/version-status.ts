@@ -24,11 +24,17 @@ function unread(status: unknown): boolean {
 
 /**
  * The builder heading's version label. While the status has not been read it keeps the
- * earlier wording; a status that was read but is not known is called unavailable.
+ * earlier wording; a status that was read but is not known is called unavailable. `settled`
+ * says that a missing status will not arrive, so it is called unavailable as well.
  */
-export function versionBadge(version: number, status?: unknown): string {
+export function versionBadge(
+  version: number,
+  status?: unknown,
+  settled = false,
+): string {
   const label =
-    versionStatusWords(status) ?? (unread(status) ? "Published" : unavailable);
+    versionStatusWords(status) ??
+    (unread(status) && !settled ? "Published" : unavailable);
   return `${label} · v${version}`;
 }
 
@@ -43,6 +49,7 @@ export function headingVersion(
   dirty: boolean,
   release: { version: number } | null,
   status?: unknown,
+  settled = false,
 ): {
   label: string;
   state:
@@ -57,10 +64,10 @@ export function headingVersion(
   if (dirty) return { label: "Unsaved draft", state: "unsaved" };
   if (!release) return { label: "Draft", state: "draft" };
   return {
-    label: versionBadge(release.version, status),
+    label: versionBadge(release.version, status, settled),
     state: versionStatusWords(status)
       ? headingStates[status as VersionStatus]
-      : unread(status)
+      : unread(status) && !settled
         ? "published"
         : "unavailable",
   };
@@ -174,4 +181,18 @@ export function shownVersion<T extends ListedVersion>(
     versions[0] ??
     null
   );
+}
+
+/**
+ * What the builder heading describes while a release panel is on screen: the version the
+ * panel shows, with the status the panel has read since it was put on screen and otherwise
+ * the status the release list gives now. `read` holds no status when the panel has only just
+ * been put on screen, so a status read on an earlier visit is never used.
+ */
+export function panelHeading<T extends ListedVersion>(
+  selected: T,
+  read: { id: string; status: unknown } | undefined,
+): { release: T; status: unknown } {
+  const readNow = read?.id === selected.id && read.status !== undefined;
+  return { release: selected, status: readNow ? read.status : selected.status };
 }

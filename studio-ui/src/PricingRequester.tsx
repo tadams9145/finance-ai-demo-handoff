@@ -2,8 +2,10 @@ import { useEffect, useRef, useState } from "react";
 import { StudioRequestError } from "../../packages/eva-workflow-client/src/errors";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
+import { findActiveRelease } from "./active-release";
 import {
   createPricingIntent,
+  pricingWorkflowId,
   submitPricingIntent,
   type OpaStatus,
   type PricingApi,
@@ -32,12 +34,13 @@ const statusLabels: Record<Run["status"], string> = {
 export function PricingRequester({
   api,
   canSubmit,
-  activeReleaseId,
+  releaseChanges = 0,
   openRun,
 }: {
   api: PricingApi;
   canSubmit: boolean;
-  activeReleaseId?: string;
+  /** How many times a version was suspended, restored or activated elsewhere on this screen. */
+  releaseChanges?: number;
   openRun: (id: string) => void;
 }) {
   const [price, setPrice] = useState("120.00");
@@ -55,11 +58,45 @@ export function PricingRequester({
   const [readError, setReadError] = useState("");
   const [canRestart, setCanRestart] = useState(false);
   const [refresh, setRefresh] = useState(0);
+  // The active version as last looked up. A new request is prepared only for the version
+  // that is active when it is submitted, which is looked up again then.
+  const [activeReleaseId, setActiveReleaseId] = useState<string>();
+  const [lookupError, setLookupError] = useState("");
+  const lookups = useRef(0);
   const submitting = useRef(false);
   // What the status reads made on this screen have established, and how many have started.
   const statuses = useRef(nothingHeld);
   const statusReads = useRef(0);
   const runId = run?.id;
+
+  /**
+   * Looks the active version up: its ID, none, or null when it could not be checked. What the
+   * form shows follows the latest lookup to start, so an older answer never replaces it.
+   */
+  const lookUpActive = async () => {
+    const number = ++lookups.current;
+    const active = await findActiveRelease(api, pricingWorkflowId).then(
+      (found) => ({ id: found?.id }),
+      () => null,
+    );
+    if (active && number === lookups.current) setActiveReleaseId(active.id);
+    return active;
+  };
+  // The active version is looked up when the form opens, after any version's status is changed
+  // on this screen, and when the requester refreshes or starts a new request.
+  useEffect(() => {
+    if (!canSubmit) return;
+    let current = true;
+    void lookUpActive().then((active) => {
+      if (current)
+        setLookupError(
+          active ? "" : "Unable to check the active pricing review version.",
+        );
+    });
+    return () => {
+      current = false;
+    };
+  }, [api, canSubmit, releaseChanges, refresh]);
 
   useEffect(() => {
     if (!runId) return;
@@ -156,16 +193,30 @@ export function PricingRequester({
       setError("Enter a nonnegative price with up to six decimal places.");
       return;
     }
-    const current =
-      intent ??
-      (activeReleaseId &&
-        createPricingIntent(activeReleaseId, normalized, opaStatus));
-    if (!current) return;
     submitting.current = true;
-    setIntent(current);
     setError("");
     setCanRestart(false);
     try {
+      // A retry sends the request as it was prepared, with its keys. A new request is prepared
+      // for the version that is active now; with none, nothing is prepared or registered.
+      let current = intent;
+      if (!current) {
+        setProgress("Checking the active version…");
+        const active = await lookUpActive();
+        if (!active) {
+          setError(
+            "The active version could not be checked, so nothing was submitted. Try again.",
+          );
+          return;
+        }
+        setLookupError("");
+        if (!active.id) {
+          setError("No version is active, so nothing was submitted.");
+          return;
+        }
+        current = createPricingIntent(active.id, normalized, opaStatus);
+        setIntent(current);
+      }
       setRun(await submitPricingIntent(api, current, setProgress));
     } catch (failure) {
       const refused =
@@ -190,6 +241,8 @@ export function PricingRequester({
     setReadError("");
     setError("");
     setCanRestart(false);
+    // The active version is looked up again for the new request.
+    setRefresh((value) => value + 1);
   };
 
   const waiting =
@@ -266,6 +319,11 @@ export function PricingRequester({
         <p>
           A release owner must activate a pricing review release before you can
           submit.
+        </p>
+      )}
+      {canSubmit && lookupError && (
+        <p className="review-error" role="alert">
+          {lookupError}
         </p>
       )}
       {progress && <p role="status">{progress}</p>}

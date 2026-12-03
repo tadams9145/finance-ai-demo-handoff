@@ -5,6 +5,7 @@ import * as versionStatus from "../src/version-status.ts";
 const {
   headingVersion,
   orderVersions,
+  panelHeading,
   releaseStanding,
   shownVersion,
   suspensionControl,
@@ -210,4 +211,28 @@ test("the newest version is shown unless another is chosen", () => {
   assert.equal(shownVersion(versions, undefined, version("two", 2)).id, "two");
   assert.equal(shownVersion(versions, "one", version("two", 2)).id, "one");
   assert.equal(shownVersion(versions, undefined, version("x", 7)).id, "three");
+});
+
+test("the heading for a release panel never uses a status read on an earlier visit", () => {
+  const listed = version("two", 2, { status: "quarantined" });
+  const label = (selected, read) => {
+    const { release, status } = panelHeading(selected, read);
+    return headingVersion(false, release, status, true).label;
+  };
+  // What the panel has read since it was put on screen is shown.
+  assert.equal(label(listed, { id: "two", status: "active" }), "Active · v2");
+  // When the panel is put on screen again nothing has been read yet: the list's status is shown.
+  assert.equal(label(listed, { id: "two", status: undefined }), "Suspended · v2");
+  assert.equal(label(listed, undefined), "Suspended · v2");
+  // What was read for another version says nothing about this one.
+  assert.equal(label(listed, { id: "one", status: "active" }), "Suspended · v2");
+  // With no status from the list either, it is unavailable rather than the earlier wording.
+  for (const read of [undefined, { id: "two", status: undefined }])
+    assert.deepEqual(
+      headingVersion(false, ...Object.values(panelHeading(version("two", 2), read)), true),
+      { label: "Status unavailable · v2", state: "unavailable" },
+    );
+  assert.deepEqual(panelHeading(listed, undefined).release, listed);
+  // The general builder's heading keeps its earlier wording while nothing has been read.
+  assert.equal(headingVersion(false, { version: 2 }).label, "Published · v2");
 });

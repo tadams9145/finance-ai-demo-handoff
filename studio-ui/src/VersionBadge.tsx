@@ -4,9 +4,10 @@ import { headingVersion } from "./version-status";
 
 /**
  * The builder heading's draft and version label. While a release panel is on screen the
- * label describes the version that panel shows, with the status the panel last read, so the
- * two never disagree. Otherwise the status of the last version is read once per version;
- * while it is not known the label keeps its earlier wording.
+ * label describes the version that panel shows, with the status the panel has read or else
+ * the release list's, so the two never disagree; with neither it says the status is
+ * unavailable. Otherwise the status of the last version is read once per version; while it is
+ * not known the label keeps its earlier wording.
  */
 export function VersionBadge({
   api,
@@ -17,7 +18,7 @@ export function VersionBadge({
   api: <T>(path: string) => Promise<T>;
   release: { id: string; version: number } | null;
   dirty: boolean;
-  /** The version a release panel shows, and its status as that panel last read it. */
+  /** The version a release panel shows, and its status as that panel or the list gives it. */
   panel?: { release: { id: string; version: number }; status: unknown } | null;
 }) {
   const [known, setKnown] = useState<{ id: string; status: string }>();
@@ -40,7 +41,7 @@ export function VersionBadge({
     };
   }, [api, id]);
   const { label, state } = panel
-    ? headingVersion(dirty, panel.release, panel.status)
+    ? headingVersion(dirty, panel.release, panel.status, true)
     : headingVersion(
         dirty,
         release,
