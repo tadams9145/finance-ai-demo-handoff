@@ -319,11 +319,11 @@ def create_app(
         actor = sessions.lookup(request.cookies.get("studio_session"))
         return reviews.decide(service, team, actor["subject"], review_id, body)
 
-    @app.get("/api/pricing-review/blueprint")
+    @app.get("/api/pricing-review/blueprint", response_model=pricing_demo.PricingBlueprint)
     def pricing_blueprint(team: Team) -> dict[str, Any]:
         return {"workflow": pricing_demo.workflow(), "cases": pricing_demo.example_cases()}
 
-    @app.post("/api/pricing-review/example-input")
+    @app.post("/api/pricing-review/example-input", response_model=pricing_demo.PricingInput)
     def pricing_example(body: pricing_demo.RequestExample, team: Team) -> dict[str, Any]:
         return pricing_demo.fresh_input(
             service.clock(), requested=body.requested, opa_status=body.opa_status

@@ -165,6 +165,7 @@ def _request_examples() -> dict[str, Any]:
     }
     import_example = {"document": WorkflowBundle.build(logic_workflow, []).model_dump(mode="json")}
     return {
+        "/api/pricing-review/example-input": {"requested": "120.00", "opa_status": "none"},
         "/api/logic/runs/{run_id}/reconcile": {"node_id": "write"},
         "/api/logic/assistance/import": {
             "definition": import_base,

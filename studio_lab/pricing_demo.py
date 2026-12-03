@@ -5,6 +5,7 @@ from typing import Annotated, Any, Literal
 from uuid import uuid4
 
 from eva_workflow_sdk.contracts import Name, Wire
+from eva_workflow_sdk.finance_models import SourceDossier
 from pydantic import Field
 
 from . import finance_domain, fixtures
@@ -30,6 +31,16 @@ class PricingCases(Wire):
 class RequestExample(Wire):
     requested: Annotated[str, Field(pattern=r"^(0|[1-9][0-9]{0,17})\.[0-9]{1,6}$")] = "120.00"
     opa_status: Literal["none", "in_flight"] = "none"
+
+
+class PricingInput(Wire):
+    generation: Literal[1]
+    dossier: SourceDossier
+
+
+class PricingBlueprint(Wire):
+    workflow: Workflow
+    cases: list[PricingCase]
 
 
 def operations(*, include_summary: bool = True) -> list[Operation]:
