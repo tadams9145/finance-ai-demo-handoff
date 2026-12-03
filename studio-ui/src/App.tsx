@@ -2,6 +2,7 @@ import { PricingCases } from "./PricingCases";
 import { PricingRelease } from "./PricingRelease";
 import { PricingCanvas } from "./PricingCanvas";
 import { emptyPricingWorkflow, type PricingBlueprint } from "./pricing-authoring";
+import { PricingRunDetails } from "./PricingRunDetails";
 import { PricingRequester } from "./PricingRequester";
 import { findActiveRelease } from "./active-release";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
@@ -646,6 +647,20 @@ function StudioApp() {
     }
     return () => { current = false; };
   }, [api, canAuthor, identity, isPricing, loading, release, view]);
+  const [pricingHistoryRelease, setPricingHistoryRelease] = useState<string>();
+  useEffect(() => {
+    let current = true;
+    if (view === "history" && run?.release_id && run.inputs?.dossier) {
+      const id = run.release_id;
+      void api<Release[]>("/releases").then(
+        (versions) => { if (current) setPricingHistoryRelease(
+          versions.find((v) => v.id === id && v.workflow_id === pricingWorkflowId)?.id,
+        ); },
+        () => { if (current) setPricingHistoryRelease(undefined); },
+      );
+    }
+    return () => { current = false; };
+  }, [api, view, run?.release_id, identity.subject]);
   useEffect(() => {
     if (!run || !["queued", "running", "recovering"].includes(run.status))
       return;
@@ -3270,6 +3285,9 @@ function StudioApp() {
                     <p>Open the builder and publish your first workflow.</p>
                   </div>
                 </div>
+              )}
+              {run && run.id === routeRunId && pricingHistoryRelease === run.release_id && (
+                <PricingRunDetails api={api} run={run} />
               )}
               {routeRunId && unavailableRun === routeRunId ? (
                 <p role="alert" className="run-empty">
