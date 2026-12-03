@@ -5,6 +5,8 @@ from typing import TYPE_CHECKING
 from . import finance
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable, Sequence
+
     from .runtime import Studio
 
 
@@ -15,14 +17,32 @@ PERMISSIONS = {
     "requester": ("read", "submit"),
     "reviewer": ("read", "review"),
 }
+# Sets an earlier version seeded. A principal holding exactly one of them is upgraded to the
+# current set; any other set was changed deliberately and is left alone.
+SUPERSEDED: dict[str, tuple[frozenset[str], ...]] = {
+    "developer": (frozenset({"read", "submit"}),),
+    "release-owner": (frozenset({"read", "approve_tool", "activate"}),),
+}
+
+
+def seed_principal(
+    service: "Studio",
+    team: str,
+    subject: str,
+    permissions: "Sequence[str]",
+    superseded: "Iterable[frozenset[str]]" = (),
+) -> None:
+    """Create a missing principal, or bring one still holding a superseded set up to date."""
+    record = service.get("principal", subject, team, required=False)
+    if record is None:
+        service.put("principal", subject, team, {"enabled": True, "permissions": list(permissions)})
+    elif set(record["permissions"]) in superseded:
+        service.put("principal", subject, team, {**record, "permissions": list(permissions)})
 
 
 def seed_local_roles(service: "Studio", team: str) -> None:
     for subject, permissions in PERMISSIONS.items():
-        if service.get("principal", subject, team, required=False) is None:
-            service.put(
-                "principal", subject, team, {"enabled": True, "permissions": list(permissions)}
-            )
+        seed_principal(service, team, subject, permissions, SUPERSEDED.get(subject, ()))
     finance.provision(
         service,
         team,

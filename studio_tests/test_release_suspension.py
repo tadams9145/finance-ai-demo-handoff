@@ -392,3 +392,56 @@ def test_run_route_returns_only_an_exact_retry_on_a_suspended_version(tmp_path):
             )
     finally:
         studio.close()
+
+
+def permissions(studio: Studio, subject: str) -> set[str]:
+    return set(studio.get("principal", subject, "lab")["permissions"])
+
+
+def test_role_records_seeded_by_an_earlier_version_are_upgraded(tmp_path):
+    from studio_lab.demo_identities import PERMISSIONS
+
+    earlier = {
+        "developer": ["read", "submit"],
+        "release-owner": ["read", "approve_tool", "activate"],
+    }
+    legacy = {
+        "author": ["read", "author", "publish", "submit", "synthetic_ledger_write"],
+        "publisher": ["read", "publish", "activate", "manage_releases"],
+    }
+    studio = Studio(tmp_path / "upgraded.sqlite")
+    for subject, rights in {**earlier, **legacy}.items():
+        studio.put("principal", subject, "lab", {"enabled": True, "permissions": rights})
+    studio.close()
+
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "upgraded")
+        for subject in earlier:
+            assert permissions(space.studio, subject) == set(PERMISSIONS[subject])
+        assert "author_uncertified" in permissions(space.studio, "author")
+        assert "author_uncertified" in permissions(space.studio, "publisher")
+        release_id, _ = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        space["release-owner"].client.quarantine(release_id)
+        assert space["release-owner"].client.restore(release_id)["status"] == "published"
+
+
+def test_role_records_changed_by_hand_are_left_alone(tmp_path):
+    changed = {
+        "release-owner": ["read", "approve_tool"],
+        "developer": ["read", "submit", "review"],
+        "author": ["read", "author", "publish", "submit"],
+        "publisher": ["read", "publish", "activate"],
+    }
+    studio = Studio(tmp_path / "changed.sqlite")
+    for subject, rights in changed.items():
+        studio.put("principal", subject, "lab", {"enabled": True, "permissions": rights})
+    studio.close()
+
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "changed")
+        for subject, rights in changed.items():
+            assert space.studio.get("principal", subject, "lab") == {
+                "enabled": True,
+                "permissions": rights,
+            }

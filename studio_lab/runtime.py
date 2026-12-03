@@ -33,6 +33,7 @@ from . import (
     __version__,
     child_calls,
     custom_logic,
+    demo_identities,
     extension_calls,
     finance,
     freshness,
@@ -76,6 +77,37 @@ def _model_refusal(status: str) -> _FixtureRefusal:
 
 class DatabaseInUse(RuntimeError):
     """A different Studio runtime already owns the file."""
+
+
+# Principals every local workspace starts with.
+_PRINCIPALS: dict[str, list[str]] = {
+    "author": [
+        "read",
+        "author",
+        "author_uncertified",
+        "publish",
+        "submit",
+        "synthetic_ledger_write",
+    ],
+    "approver": ["read", "approve_tool"],
+    "publisher": [
+        "read",
+        "publish",
+        "author_uncertified",
+        "activate",
+        "manage_releases",
+    ],
+    "grant_admin": ["read", "manage_grants"],
+    "reviewer": ["read", "review"],
+    "observer": ["read"],
+    "supervisor": ["read", "submit", "finance_assign"],
+}
+# Sets an earlier version seeded. A principal holding exactly one of them is upgraded to the
+# current set; any other set was changed deliberately and is left alone.
+_SUPERSEDED_PRINCIPALS: dict[str, tuple[frozenset[str], ...]] = {
+    "author": (frozenset({"read", "author", "publish", "submit", "synthetic_ledger_write"}),),
+    "publisher": (frozenset({"read", "publish", "activate", "manage_releases"}),),
+}
 
 
 class Studio:
@@ -135,32 +167,10 @@ class Studio:
         self._store_id = identity["id"]
         self._event_key = cursor_key(self._mac_key, self._store_id)
         for team in ("lab", "other"):
-            for subject, permissions in {
-                "author": [
-                    "read",
-                    "author",
-                    "author_uncertified",
-                    "publish",
-                    "submit",
-                    "synthetic_ledger_write",
-                ],
-                "approver": ["read", "approve_tool"],
-                "publisher": [
-                    "read",
-                    "publish",
-                    "author_uncertified",
-                    "activate",
-                    "manage_releases",
-                ],
-                "grant_admin": ["read", "manage_grants"],
-                "reviewer": ["read", "review"],
-                "observer": ["read"],
-                "supervisor": ["read", "submit", "finance_assign"],
-            }.items():
-                if self.get("principal", subject, team, required=False) is None:
-                    self.put(
-                        "principal", subject, team, {"enabled": True, "permissions": permissions}
-                    )
+            for subject, permissions in _PRINCIPALS.items():
+                demo_identities.seed_principal(
+                    self, team, subject, permissions, _SUPERSEDED_PRINCIPALS.get(subject, ())
+                )
             finance.provision(self, team)
             for op in operations():
                 if self.get("operation", op.id, team, required=False) is None:
