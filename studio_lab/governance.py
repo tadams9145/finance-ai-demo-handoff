@@ -88,7 +88,12 @@ def publication(s: "Studio", team: str, record: dict[str, Any], actor: str, revi
 def state(s: "Studio", team: str, release_id: str) -> dict[str, Any]:
     release = s.release(team, release_id)
     record = s.get("release_governance", release_id, team, required=False)
-    if record is None or record["release_digest"] != release["digest"]:
+    try:
+        # A record that does not fit the schema has no state any route may act on.
+        parsed = None if record is None else ReleaseGovernance.model_validate(record)
+    except ValueError:
+        parsed = None
+    if record is None or parsed is None or parsed.release_digest != release["digest"]:
         raise Denied(
             "release_inactive", "This release requires attributed publication and activation.", 409
         )

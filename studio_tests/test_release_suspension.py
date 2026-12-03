@@ -539,3 +539,33 @@ def test_a_new_workspace_starts_at_the_current_role_table(tmp_path):
         assert "author_uncertified" not in permissions(studio, "author")
     finally:
         studio.close()
+
+
+def test_a_malformed_governance_record_is_refused_everywhere(tmp_path):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, "malformed-governance")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        accepted = space["requester"].client.submit_run(release_id, inputs, key="malformed-0001")
+        record = space.studio.get("release_governance", release_id, "lab")
+        space.studio.put("release_governance", release_id, "lab", {**record, "status": "retired"})
+
+        listed = space["requester"].get("/api/releases")
+        assert listed.status_code == 200, listed.text
+        (item,) = [item for item in listed.json() if item["id"] == release_id]
+        assert "status" not in item
+
+        runs_before = {run["id"] for run in space.studio.items("run", "lab")}
+        for key in ("malformed-0001", "malformed-0002"):
+            with pytest.raises(StudioRequestError) as refused:
+                space["requester"].client.submit_run(release_id, inputs, key=key)
+            assert (refused.value.code, refused.value.status_code) == ("release_inactive", 409)
+        assert {run["id"] for run in space.studio.items("run", "lab")} == runs_before
+        assert space.studio.view("lab", accepted.id)["id"] == accepted.id
+
+        governance = space["requester"].get(f"/api/releases/{release_id}/governance")
+        assert (governance.status_code, governance.json()["code"]) == (409, "release_inactive")
+        for action in ("activate", "quarantine", "restore"):
+            response = space["release-owner"].post(f"/api/releases/{release_id}/{action}")
+            assert (response.status_code, response.json()["code"]) == (409, "release_inactive")
+        assert space.studio.get("release_governance", release_id, "lab")["status"] == "retired"
