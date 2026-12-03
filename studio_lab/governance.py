@@ -20,11 +20,6 @@ class ReleaseGovernance(Wire):
     changed_at: str | None = None
 
 
-_LOCAL_CONNECTIONS = frozenset(
-    {"snowflake-fixture", "azure-function-fixture", "synthetic-fixture", "scripted-model"}
-)
-
-
 def audit(s: "Studio", team: str, actor: str, action: str, target: str, content: str) -> None:
     s._insert(
         "security_audit",
@@ -70,27 +65,11 @@ def author(s: "Studio", team: str, workflow: str, actor: str, revision: int) -> 
     )
 
 
-def is_live(material: dict[str, Any]) -> bool:
-    if any(op["connection"] not in _LOCAL_CONNECTIONS for op in material["operations"].values()):
-        return True
-    spec = material["spec"]
-    if any(
-        e["kind"] not in {"synthetic_service", "wasm_i32"}
-        for e in spec.get("extensions", {}).values()
-    ):
-        return True
-    return any(is_live(child["material"]) for child in spec.get("child_releases", {}).values())
-
-
 def publication(s: "Studio", team: str, record: dict[str, Any], actor: str, revision: int) -> None:
     reviews.authorize(s, team, actor, "publish")
     owner = s.get("draft_governance", record["workflow_id"], team, required=False)
     if owner is None or owner["revision"] != revision:
         raise Denied("author_unknown", "Re-save the draft with an attributed author.", 409)
-    if is_live(record["material"]) and actor in owner["authors"]:
-        raise Denied(
-            "independent_publisher_required", "A live release needs an independent publisher.", 403
-        )
     s._insert(
         "release_governance",
         record["id"],
@@ -125,6 +104,10 @@ def transition(s: "Studio", team: str, release_id: str, actor: str, action: str)
     with finance.transaction(s):
         reviews.authorize(s, team, actor, "activate" if action == "activate" else "manage_releases")
         record = state(s, team, release_id)
+        if action == "activate" and actor in record["authors"]:
+            raise Denied(
+                "independent_activator_required", "Another person must activate this release.", 403
+            )
         expected, target = {
             "activate": ({"published", "active"}, "active"),
             "quarantine": ({"published", "active"}, "quarantined"),

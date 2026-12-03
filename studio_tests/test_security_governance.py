@@ -1,6 +1,7 @@
 """ST-04: independent approval, explicit activation and atomic authority audit."""
 
 import pytest
+from eva_workflow_sdk import Client, StudioRequestError
 from fastapi.testclient import TestClient
 
 from studio_lab.api import create_app
@@ -97,21 +98,31 @@ def test_st04_even_dual_grant_cannot_self_approve(tmp_path):
         s.close()
 
 
-def test_st04_live_publication_requires_independent_actor(tmp_path, monkeypatch):
+def test_st04_release_author_with_activation_permission_cannot_activate(tmp_path):
     from studio_lab import governance
 
-    s = Studio(tmp_path / "live.sqlite")
+    s = Studio(tmp_path / "independent.sqlite")
     try:
-        # A future live binding must retain this check even when its adapter is added.
-        monkeypatch.setattr(governance, "is_live", lambda material: True)
-        with pytest.raises(Denied, match="independent"):
-            s.publish("lab", "service-brief", 1, actor="author")
-        assert not s.items("release", "lab")
-        release = s.publish("lab", "service-brief", 1, actor="publisher")
+        s.grant("lab", "author", "activate", actor="grant_admin")
+        with TestClient(create_app(s)) as transport:
+            enroll_test_principal(transport)
+            client = Client(transport)
+            draft = s.get("draft", "service-brief", "lab")
+            spec = {**draft["spec"], "name": "Synthetic review"}
+            revision = client.save(spec, draft["revision"])["revision"]
+            release = client.publish(spec["id"], revision)
+            with pytest.raises(StudioRequestError) as denied:
+                client.activate(release["id"])
+            assert (denied.value.status_code, denied.value.code) == (
+                403,
+                "independent_activator_required",
+            )
         record = governance.state(s, "lab", release["id"])
-        assert record["publisher"] == "publisher"
-        assert record["release_digest"] == release["digest"]
-        assert record["published_at"] and record["authors"] == ["author"]
+        assert record["status"] == "published"
+        assert record["publisher"] == "author" and record["authors"] == ["author"]
+        assert record["published_at"] and record["release_digest"] == release["digest"]
+        s.activate("lab", release["id"], actor="publisher")
+        assert governance.state(s, "lab", release["id"])["changed_by"] == "publisher"
     finally:
         s.close()
 
