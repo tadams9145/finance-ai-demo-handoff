@@ -11,6 +11,7 @@ import {
 import {
   readReviewStatus,
   requesterStatus,
+  statusNotReported,
   type ReviewStatusEntry,
 } from "./review-status";
 import type { ReviewRecord, Run } from "./types";
@@ -58,8 +59,9 @@ export function PricingRequester({
     if (!runId) return;
     let current = true;
     let timer: ReturnType<typeof setTimeout>;
-    // Review status is optional. After one failed read it is not asked for again until the
-    // requester refreshes, so a server without it is not polled for it.
+    // Review status is optional. A server without it is not asked again until the requester
+    // refreshes. Any other failed read keeps what was last shown and is tried again on the
+    // next poll.
     let statusOffered = true;
     const read = async () => {
       try {
@@ -74,18 +76,21 @@ export function PricingRequester({
           setReview(packet);
         }
         const waiting = next.status === "awaiting_review" && next.approval;
-        const entry =
-          waiting && statusOffered
-            ? await api<unknown>(`/review-status/${waiting.review_id}`).then(
-                readReviewStatus,
-                () => {
-                  statusOffered = false;
-                  return null;
-                },
-              )
-            : null;
-        if (!current) return;
-        setReviewStatus(entry);
+        if (!waiting) setReviewStatus(null);
+        else if (statusOffered) {
+          const id = waiting.review_id;
+          const read = await api<unknown>(`/review-status/${id}`).then(
+            (value) => ({ entry: readReviewStatus(value) }),
+            (failure: unknown) => ({ failure }),
+          );
+          if (!current) return;
+          if ("failure" in read) {
+            if (statusNotReported(read.failure)) {
+              statusOffered = false;
+              setReviewStatus(null);
+            }
+          } else if (read.entry?.review_id === id) setReviewStatus(read.entry);
+        }
         setReadError("");
         if (
           ["queued", "running", "recovering", "awaiting_review"].includes(

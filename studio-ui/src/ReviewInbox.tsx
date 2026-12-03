@@ -27,11 +27,13 @@ import { ReviewPacketField } from "./ReviewPacketField";
 import { pricingWorkflowId } from "./pricing-request";
 import { ReviewPacketPreview } from "./ReviewPacketPreview";
 import {
+  afterStatusRead,
+  knownStatus,
+  nextDeadline,
   readReviewStatus,
-  readReviewStatuses,
   refusalWords,
   reviewerStatus,
-  type ReviewStatusEntry,
+  type ReviewStatuses,
 } from "./review-status";
 import type { ReviewRecord, Receipt, DecisionRequest } from "./types";
 
@@ -102,10 +104,21 @@ export function ReviewInbox({
   openRun: (id: string) => void;
 }) {
   const [items, setItems] = useState<ReviewRecord[]>([]);
-  const [statuses, setStatuses] = useState(
-    new Map<string, ReviewStatusEntry>(),
-  );
+  // What the server last said about each review. A failed read keeps what is held here.
+  const [statuses, setStatuses] = useState<ReviewStatuses>({
+    reported: false,
+    current: false,
+    entries: new Map(),
+  });
+  const held = useRef(statuses);
+  const hold = (next: ReviewStatuses) => {
+    held.current = next;
+    setStatuses(next);
+  };
+  const [deadlinesPassed, setDeadlinesPassed] = useState(0);
   const selected = reviewId ?? items[0]?.packet.id ?? "";
+  const selectedNow = useRef(selected);
+  selectedNow.current = selected;
   const [detail, setDetail] = useState<{
     id: string;
     available: boolean;
@@ -150,39 +163,68 @@ export function ReviewInbox({
   );
   const decisionReplay = active && decisionReplays[active.packet_digest];
 
+  /** One review's own status, or null when it could not be read. */
+  const readOwnStatus = async (id: string) => {
+    const entry = readReviewStatus(
+      await api<unknown>(`/review-status/${id}`).catch(() => null),
+    );
+    return entry?.review_id === id ? entry : null;
+  };
+  /**
+   * Holds what one read of the status list established. The open review's own status is read
+   * when the list did not supply it. `superseded` says a later reload has taken over.
+   */
+  const settleStatuses = async (
+    read: { value: unknown } | { error: unknown },
+    target: string | undefined,
+    superseded: () => boolean,
+  ) => {
+    let next = afterStatusRead(held.current, read);
+    if (
+      next.reported &&
+      target &&
+      (!next.current || !next.entries.has(target))
+    ) {
+      const entry = await readOwnStatus(target);
+      if (superseded()) return;
+      if (entry)
+        next = { ...next, entries: new Map(next.entries).set(target, entry) };
+    }
+    hold(next);
+  };
+  const settled = <T,>(reading: Promise<T>) =>
+    reading.then(
+      (value) => ({ value }),
+      (error: unknown) => ({ error }),
+    );
+
+  /** Reads reviews and their status again. Returns the status now held, or nothing on failure. */
   const reload = async () => {
     const generation = ++sequence.current;
+    const superseded = () => generation !== sequence.current;
     setFailure("");
     setFresh(false);
     try {
-      const [list, packet, status] = await Promise.allSettled([
-        api<ReviewRecord[]>("/reviews"),
-        reviewId
-          ? api<ReviewRecord>(`/reviews/${reviewId}`)
-          : Promise.resolve(null),
-        api<unknown>("/review-status"),
+      const [list, packet, status] = await Promise.all([
+        settled(api<ReviewRecord[]>("/reviews")),
+        settled(
+          reviewId
+            ? api<ReviewRecord>(`/reviews/${reviewId}`)
+            : Promise.resolve(null),
+        ),
+        settled(api<unknown>("/review-status")),
       ]);
-      if (generation !== sequence.current) return;
-      if (list.status === "rejected") throw list.reason;
+      if (superseded()) return;
+      if ("error" in list) throw list.error;
       const results = list.value;
-      // A server that does not report review status leaves this empty: no deadline, no block.
-      const entries =
-        status.status === "fulfilled"
-          ? readReviewStatuses(status.value)
-          : new Map<string, ReviewStatusEntry>();
-      if (reviewId && status.status === "fulfilled" && !entries.has(reviewId)) {
-        const entry = readReviewStatus(
-          await api<unknown>(`/review-status/${reviewId}`).catch(() => null),
-        );
-        if (generation !== sequence.current) return;
-        if (entry) entries.set(entry.review_id, entry);
-      }
-      setStatuses(entries);
+      await settleStatuses(
+        status,
+        reviewId ?? results[0]?.packet.id,
+        superseded,
+      );
+      if (superseded()) return;
       if (reviewId) {
-        if (
-          packet.status === "fulfilled" &&
-          packet.value?.packet.id === reviewId
-        ) {
+        if ("value" in packet && packet.value?.packet.id === reviewId) {
           const record = packet.value;
           const index = results.findIndex((r) => r.packet.id === reviewId);
           if (index === -1) results.push(record);
@@ -203,6 +245,7 @@ export function ReviewInbox({
         );
       });
       setFresh(true);
+      return held.current;
     } catch {
       if (generation === sequence.current)
         setFailure(
@@ -230,9 +273,32 @@ export function ReviewInbox({
     if (activeView) recordedDecisionRef.current?.focus();
   }, [activeView, decisionId]);
 
+  // When a deadline passes the controls stop offering a decision at once, and the status is
+  // read again for the reason.
+  const upcoming = nextDeadline(statuses.entries.values(), new Date());
+  useEffect(() => {
+    if (!activeView || upcoming === null) return;
+    const timer = setTimeout(
+      () => {
+        setDeadlinesPassed((count) => count + 1);
+        if (Date.now() < upcoming) return;
+        const generation = sequence.current;
+        const superseded = () => generation !== sequence.current;
+        void settled(api<unknown>("/review-status")).then((read) =>
+          superseded()
+            ? undefined
+            : settleStatuses(read, selectedNow.current, superseded),
+        );
+      },
+      // A delay longer than a timer can hold wakes early and is set again.
+      Math.min(upcoming - Date.now(), 2 ** 31 - 1),
+    );
+    return () => clearTimeout(timer);
+  }, [activeView, upcoming, deadlinesPassed]);
+
   const checkedStatus = (item?: ReviewRecord) =>
     item?.status === "pending"
-      ? reviewerStatus(statuses.get(item.packet.id), new Date())
+      ? reviewerStatus(knownStatus(statuses, item.packet.id), new Date())
       : null;
   const checked = checkedStatus(active);
   /** The list shows a deadline only for a review that can still be decided. */
@@ -240,7 +306,8 @@ export function ReviewInbox({
     const status = checkedStatus(item);
     return status && !status.blocked ? status.deadline : null;
   };
-  const blockedReason = !canReview
+  // What stops any decision on this review, a replay of an earlier one included.
+  const reviewBlocked = !canReview
     ? "This identity can read packets but cannot decide. Use an authorized reviewer fixture."
     : active?.packet.submitter === subject
       ? "The submitter cannot approve or reject their own proposal. Use a different reviewer."
@@ -250,15 +317,32 @@ export function ReviewInbox({
           ? "This packet has expired. Start a new run with current evidence."
           : !fresh
             ? "Refresh this inbox before deciding."
-            : guardedDecision && !businessCase.snapshot
-              ? "Refresh the case to verify current eligibility."
-              : guardedDecision &&
-                  businessCase.snapshot?.current_run?.run_id !==
-                    active.packet.run_id
-                ? "This assessment is historical. Open the current assessment to record a decision."
-                : guardedDecision && !businessCase.snapshot?.source_fresh
-                  ? "The case source is stale or incomplete. Review requires a current source dossier."
-                  : "";
+            : "";
+  const blockedReason =
+    reviewBlocked ||
+    (guardedDecision && !businessCase.snapshot
+      ? "Refresh the case to verify current eligibility."
+      : guardedDecision &&
+          businessCase.snapshot?.current_run?.run_id !== active.packet.run_id
+        ? "This assessment is historical. Open the current assessment to record a decision."
+        : guardedDecision && !businessCase.snapshot?.source_fresh
+          ? "The case source is stale or incomplete. Review requires a current source dossier."
+          : "");
+
+  /**
+   * Reads one review's status immediately before a decision is sent. Returns why the decision
+   * cannot be sent, or nothing. A server that does not report review status is not asked.
+   */
+  const blockedBeforeSending = async (id: string) => {
+    if (!held.current.reported) return null;
+    const entry = await readOwnStatus(id);
+    if (entry)
+      hold({
+        ...held.current,
+        entries: new Map(held.current.entries).set(id, entry),
+      });
+    return reviewerStatus(entry ?? "unchecked", new Date()).blocked;
+  };
 
   const decide = async (
     decision: "approve" | "reject",
@@ -269,7 +353,7 @@ export function ReviewInbox({
       !active ||
       active.status !== "pending" ||
       (!replay && Boolean(blockedReason || decisionReplay)) ||
-      (replay && (!canReview || active.packet.submitter === subject)) ||
+      (replay && Boolean(reviewBlocked)) ||
       busy
     )
       return;
@@ -294,6 +378,8 @@ export function ReviewInbox({
       idempotency_key: key,
     };
     await work("Recording decision", async () => {
+      const blocked = await blockedBeforeSending(active.packet.id);
+      if (blocked) throw new Error(blocked);
       let result: ReviewRecord;
       try {
         result = await api<ReviewRecord>(
@@ -302,20 +388,23 @@ export function ReviewInbox({
           body,
         );
       } catch (error) {
-        // A refusal for a suspended version, old evidence or an expired review is explained
-        // in plain words, and the status is read again. The typed reason is kept.
-        const explained =
-          error instanceof StudioRequestError ? refusalWords(error.code) : null;
+        const code =
+          error instanceof StudioRequestError ? error.code : undefined;
         if (
           guardedDecision &&
           (!(error instanceof StudioRequestError) ||
             error.outcome === "unknown")
         ) {
+          // The decision may have been recorded. Its reason and request key are kept, and the
+          // recorded outcome is read again before the replay is offered.
           setDecisionReplays((current) => ({
             ...current,
             [active.packet_digest]: body,
           }));
-        } else if (guardedDecision) {
+          void reload();
+          throw error;
+        }
+        if (guardedDecision)
           setDecisionReplays((current) =>
             Object.fromEntries(
               Object.entries(current).filter(
@@ -323,10 +412,14 @@ export function ReviewInbox({
               ),
             ),
           );
-          void reload();
-        } else if (explained) {
-          void reload();
-        }
+        else if (!refusalWords(code)) throw error;
+        // A refusal for a version that is not active, old evidence or an expired review is
+        // explained in plain words once the status has been read again. The typed reason is kept.
+        const after = await reload();
+        const explained = refusalWords(
+          code,
+          after?.entries.get(active.packet.id)?.release_status,
+        );
         throw explained ? new Error(explained) : error;
       }
       acknowledgedDecision.current = result.decision?.id ?? null;
@@ -359,7 +452,11 @@ export function ReviewInbox({
         <Button
           variant="outline"
           disabled={!!busy || loading}
-          onClick={() => void work("Refreshing reviews", reload)}
+          onClick={() =>
+            void work("Refreshing reviews", async () => {
+              await reload();
+            })
+          }
         >
           <RefreshCw size={15} aria-hidden="true" /> Refresh reviews
         </Button>
@@ -463,8 +560,9 @@ export function ReviewInbox({
                 {checked?.deadline && (
                   <p className="review-packet-context">
                     <time
-                      dateTime={statuses.get(active.packet.id)?.decide_by ?? ""}
-                      title={statuses.get(active.packet.id)?.decide_by ?? ""}
+                      dateTime={
+                        statuses.entries.get(active.packet.id)?.decide_by ?? ""
+                      }
                     >
                       {checked.deadline}
                     </time>
@@ -770,7 +868,7 @@ export function ReviewInbox({
                       </p>
                       <Button
                         type="button"
-                        disabled={!!busy || !canReview}
+                        disabled={!!busy || !!reviewBlocked}
                         onClick={() =>
                           void decide(decisionReplay.decision, decisionReplay)
                         }
