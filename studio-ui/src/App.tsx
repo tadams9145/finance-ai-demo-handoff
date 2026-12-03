@@ -1,3 +1,4 @@
+import { PricingCases } from "./PricingCases";
 import { PricingCanvas } from "./PricingCanvas";
 import { emptyPricingWorkflow, type PricingBlueprint } from "./pricing-authoring";
 import { PricingRequester } from "./PricingRequester";
@@ -1914,6 +1915,12 @@ function StudioApp() {
                 setDirty(false);
               }}
             />
+            {draft && draft.revision > 0 && !dirty && (
+              <PricingCases key={spec.id + draft.revision} api={api}
+                workflowId={spec.id} revision={draft.revision} canAuthor={canAuthor}
+                canPublish={identity.permissions.includes("publish")}
+                onSubmit={async () => { await publish(); }} />
+            )}
             </>
           ) : view === "build" && isPricing && canSubmit && !canAuthor ? (
             <PricingRequester

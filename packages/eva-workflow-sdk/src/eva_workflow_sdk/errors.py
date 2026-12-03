@@ -99,7 +99,21 @@ _CODES_BY_STATUS[409].update(
 _CODES_BY_STATUS[422].update(["finance_invalid_dossier", "finance_reason_required"])
 _CODES_BY_STATUS[410].update(["finance_cursor_expired"])
 
+_PRICING_CONFLICTS = {
+    "pricing_cases_required",
+    "pricing_cases_failing",
+    "pricing_results_changed",
+    "pricing_summary_changed",
+    "pricing_rehearsal_failed",
+    "operation_revoked",
+}
+_CODES_BY_STATUS[404].update({"pricing_cases_unavailable", "pricing_evidence_unavailable"})
+_CODES_BY_STATUS[409].update(_PRICING_CONFLICTS)
+_CODES_BY_STATUS[422].add("invalid_cases")
+
 _REJECTED = {
+    *_PRICING_CONFLICTS,
+    "invalid_cases",
     "origin_denied",
     "request_too_large",
     "session_expired",

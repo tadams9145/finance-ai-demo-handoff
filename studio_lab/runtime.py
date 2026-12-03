@@ -38,6 +38,7 @@ from . import (
     freshness,
     governance,
     logic_extensions,
+    pricing_cases,
     reviews,
 )
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
@@ -83,9 +84,12 @@ class Studio:
         *,
         key_provider: Callable[[], bytes] | None = None,
         model_adapter: ModelAdapter | None = None,
+        _case_rehearsal: bool = False,
     ):
         # Deployment configuration chooses the adapter here. Nothing in a workflow can.
         self._model_adapter: ModelAdapter = model_adapter or ScriptedAdapter()
+        # Only disposable offline test workspaces can publish the draft they are rehearsing.
+        self._case_rehearsal = _case_rehearsal
         self._mac_key = (key_provider or environment_key)()
         if not isinstance(self._mac_key, bytes) or len(self._mac_key) < 32:
             raise ValueError("The external store MAC key is invalid.")
@@ -609,12 +613,21 @@ class Studio:
                 n.operation: catalog[n.operation].model_dump() for n in spec.nodes if n.operation
             }
             finance_pin = finance.release_pin(spec, pinned)
+            capture_cases = workflow_id == finance.DEMO_WORKFLOW_ID and not self._case_rehearsal
+            confirmation = None
+            if capture_cases:
+                finance.authorize(self, team, actor, "publish")
+                confirmation = pricing_cases.require_submission(self, team, workflow_id, revision)
             material = {"spec": spec.model_dump(), "operations": pinned, "team": team}
             existing = [
                 r for r in self.items("release", team, -1) if r["workflow_id"] == workflow_id
             ]
             for old in existing:
                 if old["digest"] == digest(material):
+                    if confirmation is not None:
+                        evidence = self.get(pricing_cases.EVIDENCE, old["id"], team, required=False)
+                        if not evidence or evidence["confirmation"] != confirmation.model_dump():
+                            continue
                     if finance_pin is not None:
                         finance.verify_release(self, team, old)
                     return old
@@ -645,6 +658,8 @@ class Studio:
                     self._assert_approved(team, Operation.model_validate(op))
                 governance.publication(self, team, record, actor, revision)
                 self._insert("release", record["id"], team, record)
+                if capture_cases:
+                    pricing_cases.snapshot_release(self, team, record, revision)
                 if finance_pin is not None:
                     self._insert(
                         "finance_release",

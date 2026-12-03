@@ -1,0 +1,127 @@
+.pricing-cases,
+.pricing-release {
+  display: grid;
+  gap: 0.75rem;
+}
+.pricing-cases h3,
+.pricing-release h3 {
+  font-size: 1rem;
+  font-weight: 600;
+}
+.pricing-notice {
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-control);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+.pricing-error {
+  border: 1px solid var(--danger);
+  background: var(--danger-surface);
+  border-radius: var(--radius-control);
+  padding: 0.5rem 0.75rem;
+  font-size: 0.875rem;
+}
+.pricing-meta {
+  color: var(--muted);
+  font-size: 0.8125rem;
+}
+.pricing-case-list {
+  display: grid;
+  gap: 0.75rem;
+}
+.pricing-case {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(11rem, 1fr));
+  gap: 0.5rem 0.75rem;
+  align-items: end;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  padding: 0.75rem;
+}
+.pricing-case legend {
+  font-weight: 600;
+  font-size: 0.875rem;
+  padding: 0 0.25rem;
+}
+.pricing-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.pricing-results {
+  overflow-x: auto;
+}
+.pricing-results table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.8125rem;
+}
+.pricing-results th,
+.pricing-results td {
+  border-bottom: 1px solid var(--border);
+  padding: 0.375rem 0.5rem;
+  text-align: left;
+  vertical-align: top;
+}
+.pricing-pass,
+.pricing-fail {
+  display: inline-flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.pricing-pass {
+  color: var(--success);
+}
+.pricing-fail {
+  color: var(--danger);
+}
+.pricing-pass svg,
+.pricing-fail svg {
+  width: 1rem;
+  height: 1rem;
+}
+.pricing-summary,
+.pricing-release-evidence {
+  display: grid;
+  gap: 0.5rem;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-panel);
+  background: var(--surface);
+  padding: 0.75rem;
+  font-size: 0.875rem;
+}
+.pricing-summary h4,
+.pricing-release-evidence h4 {
+  font-weight: 600;
+}
+.pricing-summary h5 {
+  font-weight: 600;
+  font-size: 0.8125rem;
+}
+.pricing-summary ul,
+.pricing-release-evidence ul,
+.pricing-blockers {
+  list-style: disc;
+  padding-left: 1.25rem;
+}
+.pricing-summary summary {
+  cursor: pointer;
+  font-weight: 500;
+}
+.pricing-blockers {
+  color: var(--danger);
+  font-size: 0.875rem;
+}
+.pricing-ready {
+  color: var(--success);
+  font-size: 0.875rem;
+}
+.pricing-governance {
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 0.25rem 0.75rem;
+}
+.pricing-governance dt {
+  color: var(--muted);
+}

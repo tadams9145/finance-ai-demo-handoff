@@ -33,6 +33,10 @@ _STRICT_JSON_SCHEMA = {
     "additionalProperties": False,
 }
 _DYNAMIC = {
+    "/api/workflows/{workflow_id}/pricing-cases": "Reads the cases and evidence for this pricing draft revision under the viewer's current Finance grant.",
+    "/api/workflows/{workflow_id}/pricing-cases/test": "Runs the supplied synthetic cases against the current draft and approved operations.",
+    "/api/workflows/{workflow_id}/pricing-cases/confirm": "Confirms the exact results and summary the analyst read.",
+    "/api/releases/{release_id}/pricing-cases": "Reads the immutable case and summary evidence submitted with this release.",
     "/api/logic/definitions": "Returns the current author's drafts and published shared rule pointers.",
     "/api/logic/definitions/{logic_id}": "The definition is bounded JSON and may embed synthetic independent test cases.",
     "/api/logic/definitions/{logic_id}/test": "Runs retained or independently supplied cases against the exact revision and digest.",
@@ -82,6 +86,7 @@ _DYNAMIC = {
 
 def _request_examples() -> dict[str, Any]:
     from .finance_domain import example_dossier
+    from .pricing_demo import example_cases
 
     workflow = template().model_dump(mode="json")
     operation = (
@@ -165,6 +170,15 @@ def _request_examples() -> dict[str, Any]:
     }
     import_example = {"document": WorkflowBundle.build(logic_workflow, []).model_dump(mode="json")}
     return {
+        "/api/workflows/{workflow_id}/pricing-cases/test": {
+            "revision": 1,
+            "cases": [c.model_dump(mode="json") for c in example_cases()],
+        },
+        "/api/workflows/{workflow_id}/pricing-cases/confirm": {
+            "revision": 1,
+            "results_digest": "a" * 64,
+            "summary_digest": "b" * 64,
+        },
         "/api/pricing-review/example-input": {"requested": "120.00", "opa_status": "none"},
         "/api/logic/runs/{run_id}/reconcile": {"node_id": "write"},
         "/api/logic/assistance/import": {

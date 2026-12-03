@@ -34,7 +34,7 @@ _SUBMISSION_FAULTS = {"malformed_ack", "pre_dispatch_timeout", "post_dispatch_ti
 def _workspace(
     path: Path, key_provider: Callable[[], bytes]
 ) -> Iterator[tuple[Studio, Client, Client, TestClient]]:
-    studio = Studio(path, key_provider=key_provider)
+    studio = Studio(path, key_provider=key_provider, _case_rehearsal=True)
     code = token_urlsafe(24)
     try:
         app = create_app(

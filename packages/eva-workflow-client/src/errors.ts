@@ -154,7 +154,19 @@ statusCodes[422] = [
 ];
 statusCodes[503] = ["evaluation_deadline", "extension_unavailable"];
 
+const pricingConflicts = [
+  "pricing_cases_required",
+  "pricing_cases_failing",
+  "pricing_results_changed",
+  "pricing_summary_changed",
+  "pricing_rehearsal_failed",
+  "operation_revoked",
+];
+statusCodes[404] = [...statusCodes[404], "pricing_cases_unavailable", "pricing_evidence_unavailable"];
+statusCodes[409] = [...statusCodes[409], ...pricingConflicts];
+
 const admissionCodes = new Set([
+  ...pricingConflicts,
   ...logicAdmissionCodes,
   "session_expired",
   "origin_denied",

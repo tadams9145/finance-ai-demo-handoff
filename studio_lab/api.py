@@ -26,6 +26,7 @@ from . import (
     finance_events,
     governance,
     logic_assistance_api,
+    pricing_cases,
     pricing_demo,
     reviews,
 )
@@ -531,6 +532,32 @@ def create_app(
         return extension_calls.reconcile(
             service, team, subject(request), run_id, body.node_id, commit=True
         )
+
+    @app.get("/api/workflows/{workflow_id}/pricing-cases", response_model=pricing_cases.CaseState)
+    def pricing_case_panel(workflow_id: str, revision: int, request: Request, team: Team):
+        return pricing_cases.state(service, team, subject(request), workflow_id, revision)
+
+    @app.post(
+        "/api/workflows/{workflow_id}/pricing-cases/test", response_model=pricing_cases.CaseState
+    )
+    def test_pricing_cases(
+        workflow_id: str, body: pricing_cases.CaseRunRequest, request: Request, team: Team
+    ):
+        return pricing_cases.run_tests(service, team, subject(request), workflow_id, body)
+
+    @app.post(
+        "/api/workflows/{workflow_id}/pricing-cases/confirm", response_model=pricing_cases.CaseState
+    )
+    def confirm_pricing_summary(
+        workflow_id: str, body: pricing_cases.ConfirmRequest, request: Request, team: Team
+    ):
+        return pricing_cases.confirm(service, team, subject(request), workflow_id, body)
+
+    @app.get(
+        "/api/releases/{release_id}/pricing-cases", response_model=pricing_cases.ReleaseEvidence
+    )
+    def pricing_release_evidence(release_id: ReleaseId, request: Request, team: Team):
+        return pricing_cases.release_evidence(service, team, subject(request), release_id)
 
     @app.post("/api/workflows/{workflow_id}/publish", response_model=ReleaseRecord)
     def publish(

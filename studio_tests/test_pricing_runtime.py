@@ -20,6 +20,7 @@ from studio_lab.finance_models import CaseUpdate, RequestIntent
 from studio_lab.model_adapter import AzureAdapter, Reply, ScriptedAdapter, from_setting
 from studio_lab.row_auth import disposable_store_key
 from studio_lab.runtime import Studio
+from studio_tests.pricing_fixtures import qualify_pricing_draft
 from studio_tests.security_fixtures import publish_active
 
 NOW = "2026-12-03T15:00:00+00:00"
@@ -59,6 +60,7 @@ def _studio(tmp_path, adapter=None, *, include_summary=True, name="runs"):
         service.approve("lab", op.id, actor="release-owner")
     spec = pricing_demo.workflow(include_summary=include_summary)
     service.save("lab", spec, 0, actor="analyst")
+    qualify_pricing_draft(service, 1)
     release = service.publish("lab", spec.id, 1, actor="analyst")
     service.activate("lab", release["id"], actor="release-owner")
     return service, release

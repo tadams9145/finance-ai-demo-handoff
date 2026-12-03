@@ -5,6 +5,7 @@ from fastapi.testclient import TestClient
 from studio_lab import demo_identities, pricing_demo
 from studio_lab.api import create_app
 from studio_lab.runtime import Studio
+from studio_tests.pricing_fixtures import qualify_pricing_draft
 from studio_tests.security_fixtures import enroll_test_principal
 
 
@@ -14,6 +15,7 @@ def test_demo_review_read_and_list_require_current_finance_grant(tmp_path):
         demo_identities.seed_demo(s, "lab")
         spec = pricing_demo.workflow()
         revision = s.save("lab", spec, 0, actor="analyst")["revision"]
+        qualify_pricing_draft(s, revision)
         release = s.publish("lab", spec.id, revision, actor="analyst")
         s.activate("lab", release["id"], actor="release-owner")
         with TestClient(create_app(s)) as client:

@@ -2,14 +2,19 @@
 
 import argparse
 import json
+from collections.abc import Callable
 from pathlib import Path
+from secrets import token_urlsafe
 from tempfile import TemporaryDirectory
 from typing import Any, cast
 from uuid import uuid4
 
-from eva_workflow_sdk import Client, FinanceClient, WorkflowBundle
+from eva_workflow_sdk import Client, FinanceClient, Scenario, WorkflowBundle
 from eva_workflow_sdk.client import Transport
 from eva_workflow_sdk.contracts import comparison_key, digest
+from eva_workflow_sdk.models import RunView
+
+ReviewHook = Callable[[Scenario, RunView, Client, Client, Callable[[], bool]], dict[str, Any]]
 
 
 def publish_test_bundle(
@@ -37,7 +42,7 @@ def publish_test_bundle(
     return release
 
 
-def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
+def run_bundle_tests(bundle: WorkflowBundle, *, review: ReviewHook | None = None) -> dict[str, Any]:
     from fastapi.testclient import TestClient
 
     from . import pricing_demo
@@ -46,22 +51,31 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
     from .row_auth import disposable_store_key
     from .runtime import Studio
 
+    reviewer_code = token_urlsafe(24)
+    access = {
+        "explicit-offline-test-author": ("lab", "author"),
+        "explicit-offline-test-approver": ("lab", "approver"),
+        "explicit-offline-test-publisher": ("lab", "publisher"),
+    }
+    if review:
+        access[reviewer_code] = ("lab", "reviewer")
     reports = []
     with TemporaryDirectory(prefix="eva-bundle-test-") as directory:
-        service = Studio(Path(directory) / "runs.sqlite", key_provider=disposable_store_key())
+        service = Studio(
+            Path(directory) / "runs.sqlite",
+            key_provider=disposable_store_key(),
+            _case_rehearsal=True,
+        )
         try:
-            with TestClient(
-                create_app(
-                    service,
-                    fixture_access={
-                        "explicit-offline-test-author": ("lab", "author"),
-                        "explicit-offline-test-approver": ("lab", "approver"),
-                        "explicit-offline-test-publisher": ("lab", "publisher"),
-                    },
-                )
-            ) as transport:
+            with (
+                TestClient(create_app(service, fixture_access=access)) as transport,
+                TestClient(transport.app) as rt,
+            ):
                 client = Client(cast(Transport, transport))
                 client.sign_in_fixture("explicit-offline-test-author")
+                reviewer = Client(cast(Transport, rt))
+                if review:
+                    reviewer.sign_in_fixture(reviewer_code)
                 workflow = bundle.content.workflow
                 with TestClient(transport.app) as at, TestClient(transport.app) as pt:
                     approver, activator = Client(at), Client(pt)
@@ -133,6 +147,8 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
                             good = good and digest(receipt.payload) == digest(run.result.fields)
                             publish_node = receipt.node_id
                     report = {"name": case.name, "passed": bool(good), "status": run.status}
+                    if review is not None and good and run.status == "awaiting_review":
+                        report.update(review(case, run, reviewer, client, service.work_next))
                     if publish_node is not None:
                         report["publish_node"] = publish_node
                     reports.append(report)
