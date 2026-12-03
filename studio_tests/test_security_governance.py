@@ -123,6 +123,10 @@ def test_st04_release_author_with_activation_permission_cannot_activate(tmp_path
         assert record["published_at"] and record["release_digest"] == release["digest"]
         s.activate("lab", release["id"], actor="publisher")
         assert governance.state(s, "lab", release["id"])["changed_by"] == "publisher"
+        before = s.db.execute("SELECT * FROM documents ORDER BY kind,id,team").fetchall()
+        with pytest.raises(Denied, match="independent_activator_required"):
+            s.activate("lab", release["id"], actor="author")
+        assert s.db.execute("SELECT * FROM documents ORDER BY kind,id,team").fetchall() == before
     finally:
         s.close()
 
