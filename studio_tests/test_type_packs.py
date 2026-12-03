@@ -152,10 +152,43 @@ def test_a_pack_that_does_not_fit_its_type_is_refused(broken, message):
         type_packs.check(broken(pack))
 
 
-def test_a_pack_must_ship_exactly_the_rules_its_type_uses():
-    with pytest.raises(ValueError, match="exactly the rules"):
-        type_packs.check(replace(sample_type.PACK, rules=()))
-    with pytest.raises(ValueError, match="exactly the rules"):
-        type_packs.check(
-            replace(sample_type.PACK, rules=(sample_type.rule(1), sample_type.rule(2)))
-        )
+def test_a_pack_must_ship_exactly_the_rule_versions_its_type_pins():
+    for rules in ((), (sample_type.rule(2),), (sample_type.rule(1), sample_type.rule(2))):
+        with pytest.raises(ValueError, match="exactly the rule versions"):
+            type_packs.check(replace(sample_type.PACK, rules=rules))
+
+
+def test_a_pack_s_starting_cases_can_pass_the_gate():
+    pack = type_packs.get("pricing-review")
+    approved = tuple(
+        case.model_copy(update={"action": "approve", "expected_outcome": "approved"})
+        for case in pack.cases
+    )
+    with pytest.raises(ValueError, match="approved and one returned"):
+        type_packs.check(replace(pack, cases=approved))
+
+
+def test_a_case_written_as_a_complete_request_keeps_every_line_of_it():
+    pack = type_packs.get("pricing-review")
+    stored = pricing_demo.example_cases()[0].inputs
+    two_lines = {**stored, "dossier": {**stored["dossier"]}}
+    second = {**stored["dossier"]["changes"][0], "id": "LINE-2"}
+    two_lines["dossier"]["changes"] = [stored["dossier"]["changes"][0], second]
+    case = type_packs.ExampleCase(
+        name="two-lines", inputs=two_lines, action="approve", expected_outcome="approved"
+    )
+    later = "2026-12-03T15:10:00+00:00"
+    built = type_packs.build(pack, case, later)
+    assert [line["id"] for line in built["dossier"]["changes"]] == [
+        stored["dossier"]["changes"][0]["id"],
+        "LINE-2",
+    ]
+    assert built["dossier"]["source_as_of"] == later
+    assert pack.read_form is not None
+    with pytest.raises(ValueError):  # the form cannot express it, so it is not reduced to one
+        pack.read_form(two_lines)
+    for both_or_neither in ({"form": {}, "inputs": stored}, {}):
+        with pytest.raises(ValueError):
+            type_packs.ExampleCase(
+                name="odd", action="approve", expected_outcome="approved", **both_or_neither
+            )

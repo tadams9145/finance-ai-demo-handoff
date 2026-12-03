@@ -1,0 +1,1366 @@
+{
+ "changed-condition|with-summary": [
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 650' does not use the pricing-review settings of the Condition block. Replace it with a new Condition block from the palette.",
+   "node_id": "node-8b529b4a"
+  }
+ ],
+ "changed-condition|without-summary": [
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 654' does not use the pricing-review settings of the Condition block. Replace it with a new Condition block from the palette.",
+   "node_id": "node-8b529b4a"
+  }
+ ],
+ "changed-inputs|with-summary": [
+  {
+   "code": "pricing_inputs",
+   "field": null,
+   "message": "The request fields of this workflow are not the pricing-review request fields. Choose the pricing-review type again to restore them.",
+   "node_id": null
+  }
+ ],
+ "changed-inputs|without-summary": [
+  {
+   "code": "pricing_inputs",
+   "field": null,
+   "message": "The request fields of this workflow are not the pricing-review request fields. Choose the pricing-review type again to restore them.",
+   "node_id": null
+  }
+ ],
+ "changed-model-inputs|with-summary": [
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 795' does not use the pricing-review settings of the AI summary block. Replace it with a new AI summary block from the palette.",
+   "node_id": "node-3bfd1d33"
+  }
+ ],
+ "foreign-operation|with-summary": [
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 759' is not connected the way a pricing review requires. Connect it to the AI summary, or straight to the Review when there is no AI summary.",
+   "node_id": "node-d6645fa9"
+  },
+  {
+   "code": "operation_unavailable",
+   "field": null,
+   "message": "'Block 795' uses an operation that has not been approved in this workspace. Remove this block or choose an approved pricing operation.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "bindings",
+   "field": null,
+   "message": "Map every required input, and remove undeclared fields.",
+   "node_id": "node-3bfd1d33"
+  }
+ ],
+ "loop|with-summary": [
+  {
+   "code": "cycle",
+   "field": null,
+   "message": "'Block 795' connects back to an earlier block. A pricing review runs each block once, so loops are not allowed. Remove that connection. Only the reviewer may see the AI draft. It cannot decide a route or enter the saved result. Connect the AI summary to Review.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "review_binding",
+   "field": null,
+   "message": "Every result must use the exact reviewed fields and follow review.",
+   "node_id": "node-268ecc45"
+  }
+ ],
+ "no-condition|with-summary": [
+  {
+   "code": "pricing_block_missing",
+   "field": null,
+   "message": "This pricing review has no Condition block. Every pricing review needs one. Add the Condition block and connect it.",
+   "node_id": null
+  }
+ ],
+ "no-condition|without-summary": [
+  {
+   "code": "pricing_block_missing",
+   "field": null,
+   "message": "This pricing review has no Condition block. Every pricing review needs one. Add the Condition block and connect it.",
+   "node_id": null
+  }
+ ],
+ "no-in-flight-check|with-summary": [
+  {
+   "code": "pricing_block_missing",
+   "field": null,
+   "message": "This pricing review has no In-flight check block. Every pricing review needs one. Add the In-flight check block and connect it.",
+   "node_id": null
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 650' is not connected the way a pricing review requires. Connect its Yes exit to the In-flight check and its No exit to the Finance rules.",
+   "node_id": "node-8b529b4a"
+  },
+  {
+   "code": "connections",
+   "field": null,
+   "message": "Conditions need Yes and No exits; operations need one Next exit; saved results are terminal.",
+   "node_id": "node-8b529b4a"
+  }
+ ],
+ "no-in-flight-check|without-summary": [
+  {
+   "code": "pricing_block_missing",
+   "field": null,
+   "message": "This pricing review has no In-flight check block. Every pricing review needs one. Add the In-flight check block and connect it.",
+   "node_id": null
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 654' is not connected the way a pricing review requires. Connect its Yes exit to the In-flight check and its No exit to the Finance rules.",
+   "node_id": "node-8b529b4a"
+  },
+  {
+   "code": "connections",
+   "field": null,
+   "message": "Conditions need Yes and No exits; operations need one Next exit; saved results are terminal.",
+   "node_id": "node-8b529b4a"
+  }
+ ],
+ "no-review|with-summary": [
+  {
+   "code": "pricing_block_missing",
+   "field": null,
+   "message": "This pricing review has no Review block. Every pricing review needs one. Add the Review block and connect it.",
+   "node_id": null
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 795' is not connected the way a pricing review requires. Connect it to the Review only. Only the reviewer may see the AI draft. It cannot decide a route or enter the saved result. Connect the AI summary to Review.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "entry_count",
+   "field": null,
+   "message": "Connect every step into one workflow with a single starting step.",
+   "node_id": null
+  },
+  {
+   "code": "binding_order",
+   "field": "acr_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "acr_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "revision",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "revision",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "agreement_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "agreement_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_digest",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_digest",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "recommendation",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "recommendation",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "findings",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "findings",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "route",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "route",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "note",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "note",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "source_as_of",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "source_as_of",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "synthetic",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "synthetic",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "context",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "context",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "connections",
+   "field": null,
+   "message": "Conditions need Yes and No exits; operations need one Next exit; saved results are terminal.",
+   "node_id": "node-3bfd1d33"
+  }
+ ],
+ "no-review|without-summary": [
+  {
+   "code": "pricing_block_missing",
+   "field": null,
+   "message": "This pricing review has no Review block. Every pricing review needs one. Add the Review block and connect it.",
+   "node_id": null
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 888' is not connected the way a pricing review requires. Connect it to the AI summary, or straight to the Review when there is no AI summary.",
+   "node_id": "node-d6645fa9"
+  },
+  {
+   "code": "entry_count",
+   "field": null,
+   "message": "Connect every step into one workflow with a single starting step.",
+   "node_id": null
+  },
+  {
+   "code": "binding_order",
+   "field": "acr_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "acr_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "revision",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "revision",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "agreement_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "agreement_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_digest",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_digest",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "recommendation",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "recommendation",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "findings",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "findings",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "route",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "route",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "note",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "note",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "source_as_of",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "source_as_of",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "synthetic",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "synthetic",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "context",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "context",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "connections",
+   "field": null,
+   "message": "Conditions need Yes and No exits; operations need one Next exit; saved results are terminal.",
+   "node_id": "node-d6645fa9"
+  }
+ ],
+ "no-rules|with-summary": [
+  {
+   "code": "pricing_block_missing",
+   "field": null,
+   "message": "This pricing review has no Finance rules block. Every pricing review needs one. Add the Finance rules block and connect it.",
+   "node_id": null
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 650' is not connected the way a pricing review requires. Connect its Yes exit to the In-flight check and its No exit to the Finance rules.",
+   "node_id": "node-8b529b4a"
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 948' is not connected the way a pricing review requires. Connect it to the Finance rules only.",
+   "node_id": "node-9a9a80fd"
+  },
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 308' does not use the pricing-review settings of the Save result block. Replace it with a new Save result block from the palette.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 776' does not use the pricing-review settings of the Review block. Replace it with a new Review block from the palette.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "entry_count",
+   "field": null,
+   "message": "Connect every step into one workflow with a single starting step.",
+   "node_id": null
+  },
+  {
+   "code": "connections",
+   "field": null,
+   "message": "Conditions need Yes and No exits; operations need one Next exit; saved results are terminal.",
+   "node_id": "node-8b529b4a"
+  },
+  {
+   "code": "connections",
+   "field": null,
+   "message": "Conditions need Yes and No exits; operations need one Next exit; saved results are terminal.",
+   "node_id": "node-9a9a80fd"
+  },
+  {
+   "code": "binding_order",
+   "field": "acr_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "acr_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "revision",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "revision",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "agreement_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "agreement_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_digest",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_digest",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "recommendation",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "recommendation",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "findings",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "findings",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "route",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "route",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "note",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "note",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "source_as_of",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "source_as_of",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "synthetic",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "synthetic",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "context",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "context",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "acr_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "acr_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "revision",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "revision",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "agreement_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "agreement_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_digest",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_digest",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "recommendation",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "recommendation",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "findings",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "findings",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "route",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "route",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "note",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "note",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "source_as_of",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "source_as_of",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "synthetic",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "synthetic",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_order",
+   "field": "context",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "binding_field",
+   "field": "context",
+   "message": "Choose an existing output field.",
+   "node_id": "node-268ecc45"
+  }
+ ],
+ "no-rules|without-summary": [
+  {
+   "code": "pricing_block_missing",
+   "field": null,
+   "message": "This pricing review has no Finance rules block. Every pricing review needs one. Add the Finance rules block and connect it.",
+   "node_id": null
+  },
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 759' does not use the pricing-review settings of the Review block. Replace it with a new Review block from the palette.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 237' is not connected the way a pricing review requires. Connect it to the Finance rules only.",
+   "node_id": "node-9a9a80fd"
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 654' is not connected the way a pricing review requires. Connect its Yes exit to the In-flight check and its No exit to the Finance rules.",
+   "node_id": "node-8b529b4a"
+  },
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 795' does not use the pricing-review settings of the Save result block. Replace it with a new Save result block from the palette.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "entry_count",
+   "field": null,
+   "message": "Connect every step into one workflow with a single starting step.",
+   "node_id": null
+  },
+  {
+   "code": "binding_order",
+   "field": "acr_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "acr_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "revision",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "revision",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "agreement_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "agreement_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_digest",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_digest",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "recommendation",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "recommendation",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "findings",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "findings",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "route",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "route",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "note",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "note",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "source_as_of",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "source_as_of",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "synthetic",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "synthetic",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_order",
+   "field": "context",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "binding_field",
+   "field": "context",
+   "message": "Choose an existing output field.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "connections",
+   "field": null,
+   "message": "Conditions need Yes and No exits; operations need one Next exit; saved results are terminal.",
+   "node_id": "node-8b529b4a"
+  },
+  {
+   "code": "binding_order",
+   "field": "acr_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "acr_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "revision",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "revision",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "agreement_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "agreement_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_id",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_id",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "policy_digest",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "policy_digest",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "recommendation",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "recommendation",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "findings",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "findings",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "route",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "route",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "note",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "note",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "source_as_of",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "source_as_of",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "synthetic",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "synthetic",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_order",
+   "field": "context",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "binding_field",
+   "field": "context",
+   "message": "Choose an existing output field.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "connections",
+   "field": null,
+   "message": "Conditions need Yes and No exits; operations need one Next exit; saved results are terminal.",
+   "node_id": "node-9a9a80fd"
+  }
+ ],
+ "no-save|with-summary": [
+  {
+   "code": "pricing_block_missing",
+   "field": null,
+   "message": "This pricing review has no Save result block. Every pricing review needs one. Add the Save result block and connect it.",
+   "node_id": null
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 776' is not connected the way a pricing review requires. Connect its Approved exit to the Save result only.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "connections",
+   "field": null,
+   "message": "Conditions need Yes and No exits; operations need one Next exit; saved results are terminal.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "review_exit",
+   "field": null,
+   "message": "Approval must lead directly to a saved result; rejection ends the run.",
+   "node_id": "node-79f248b0"
+  }
+ ],
+ "no-save|without-summary": [
+  {
+   "code": "pricing_block_missing",
+   "field": null,
+   "message": "This pricing review has no Save result block. Every pricing review needs one. Add the Save result block and connect it.",
+   "node_id": null
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 759' is not connected the way a pricing review requires. Connect its Approved exit to the Save result only.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "connections",
+   "field": null,
+   "message": "Conditions need Yes and No exits; operations need one Next exit; saved results are terminal.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "review_exit",
+   "field": null,
+   "message": "Approval must lead directly to a saved result; rejection ends the run.",
+   "node_id": "node-3bfd1d33"
+  }
+ ],
+ "save-drops-a-field|with-summary": [
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 308' does not use the pricing-review settings of the Save result block. Replace it with a new Save result block from the palette.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 776' does not use the pricing-review settings of the Review block. Replace it with a new Review block from the palette.",
+   "node_id": "node-79f248b0"
+  }
+ ],
+ "save-drops-a-field|without-summary": [
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 759' does not use the pricing-review settings of the Review block. Replace it with a new Review block from the palette.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "pricing_block_settings",
+   "field": null,
+   "message": "'Block 795' does not use the pricing-review settings of the Save result block. Replace it with a new Save result block from the palette.",
+   "node_id": "node-79f248b0"
+  }
+ ],
+ "second-review|with-summary": [
+  {
+   "code": "pricing_block_duplicate",
+   "field": null,
+   "message": "'Second opinion' is a second Review block. A pricing review has exactly one. Remove this block.",
+   "node_id": "second-review"
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 776' is not connected the way a pricing review requires. Connect its Approved exit to the Save result only.",
+   "node_id": "node-79f248b0"
+  }
+ ],
+ "second-review|without-summary": [
+  {
+   "code": "pricing_block_duplicate",
+   "field": null,
+   "message": "'Second opinion' is a second Review block. A pricing review has exactly one. Remove this block.",
+   "node_id": "second-review"
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 759' is not connected the way a pricing review requires. Connect its Approved exit to the Save result only.",
+   "node_id": "node-3bfd1d33"
+  }
+ ],
+ "summary-before-rules|with-summary": [
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 650' is not connected the way a pricing review requires. Connect its Yes exit to the In-flight check and its No exit to the Finance rules.",
+   "node_id": "node-8b529b4a"
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 948' is not connected the way a pricing review requires. Connect it to the Finance rules only.",
+   "node_id": "node-9a9a80fd"
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 795' is not connected the way a pricing review requires. Connect it to the Review only. Only the reviewer may see the AI draft. It cannot decide a route or enter the saved result. Connect the AI summary to Review.",
+   "node_id": "node-3bfd1d33"
+  },
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 759' is not connected the way a pricing review requires. Connect it to the AI summary, or straight to the Review when there is no AI summary.",
+   "node_id": "node-d6645fa9"
+  }
+ ],
+ "summary-into-condition|with-summary": [
+  {
+   "code": "draft_authority",
+   "field": "value",
+   "message": "'Block 650' reads the AI summary. An AI draft is shown to the reviewer as a labelled draft and may not decide a condition. Disconnect the AI summary from this block.",
+   "node_id": "node-8b529b4a"
+  },
+  {
+   "code": "binding_order",
+   "field": "value",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-8b529b4a"
+  },
+  {
+   "code": "binding_field",
+   "field": "value",
+   "message": "Choose an existing output field.",
+   "node_id": "node-8b529b4a"
+  }
+ ],
+ "summary-into-review|with-summary": [
+  {
+   "code": "draft_authority",
+   "field": "ai_summary",
+   "message": "'Block 776' reads the AI summary. An AI draft is shown to the reviewer as a labelled draft and may not be mapped into the review as a fact. Disconnect the AI summary from this block.",
+   "node_id": "node-79f248b0"
+  },
+  {
+   "code": "review_binding",
+   "field": null,
+   "message": "Every result must use the exact reviewed fields and follow review.",
+   "node_id": "node-268ecc45"
+  }
+ ],
+ "summary-into-rules|with-summary": [
+  {
+   "code": "draft_authority",
+   "field": "dossier",
+   "message": "'Block 759' reads the AI summary. An AI draft is shown to the reviewer as a labelled draft and may not feed the Finance rules. Disconnect the AI summary from this block.",
+   "node_id": "node-d6645fa9"
+  },
+  {
+   "code": "binding_order",
+   "field": "dossier",
+   "message": "The source must finish before this step on every possible path.",
+   "node_id": "node-d6645fa9"
+  },
+  {
+   "code": "binding_field",
+   "field": "dossier",
+   "message": "Choose an existing output field.",
+   "node_id": "node-d6645fa9"
+  }
+ ],
+ "summary-into-save|with-summary": [
+  {
+   "code": "draft_authority",
+   "field": "ai_summary",
+   "message": "'Block 308' reads the AI summary. An AI draft is shown to the reviewer as a labelled draft and may not be saved in the result. Disconnect the AI summary from this block.",
+   "node_id": "node-268ecc45"
+  },
+  {
+   "code": "review_binding",
+   "field": null,
+   "message": "Every result must use the exact reviewed fields and follow review.",
+   "node_id": "node-268ecc45"
+  }
+ ],
+ "swapped-exits|with-summary": [
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 650' is not connected the way a pricing review requires. Connect its Yes exit to the In-flight check and its No exit to the Finance rules.",
+   "node_id": "node-8b529b4a"
+  }
+ ],
+ "swapped-exits|without-summary": [
+  {
+   "code": "pricing_connection",
+   "field": null,
+   "message": "'Block 654' is not connected the way a pricing review requires. Connect its Yes exit to the In-flight check and its No exit to the Finance rules.",
+   "node_id": "node-8b529b4a"
+  }
+ ]
+}

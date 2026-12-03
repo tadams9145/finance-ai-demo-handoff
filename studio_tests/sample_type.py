@@ -97,6 +97,14 @@ TYPE = CertifiedType.model_validate(
 )
 
 
+def pinned_document(**options: Any) -> dict[str, Any]:
+    """A ticket review as it is stored once workflows carry their type: its JSON with the pin."""
+    return {
+        **workflow(**options).model_dump(mode="json"),
+        "certified_type": TYPE.pin().model_dump(),
+    }
+
+
 def _build_input(form: Mapping[str, str], now: str) -> dict[str, Any]:
     return {
         "age_minutes": int(form["age_minutes"]),

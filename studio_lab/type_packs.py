@@ -21,7 +21,7 @@ from eva_workflow_sdk.certified_types import CertifiedType, applicable, check_pa
 from eva_workflow_sdk.contracts import TypePin
 from eva_workflow_sdk.logic_contract import FrozenLogic
 from eva_workflow_sdk.validation import validate
-from pydantic import Field
+from pydantic import Field, model_validator
 
 from .contracts import Name, Operation, Wire, Workflow, check_payload, digest
 
@@ -58,17 +58,25 @@ class ObservedField(Wire):
 
 
 class ExampleCase(Wire):
-    """Made-up form values, the reviewer's action, and what the workflow should then do.
+    """A made-up request, the reviewer's action, and what the workflow should then do.
 
-    A case keeps the form values, never the request built from them, so a case can be
-    edited later and its request is built fresh each time it is rehearsed.
+    A case normally keeps form values, so it can be edited later and its request is built
+    fresh each time it is rehearsed. A case written as a complete request keeps that
+    request instead, and is re-stamped for rehearsal by the pack's `refresh_input`.
     """
 
     name: Name
-    form: Annotated[dict[Name, str], Field(max_length=12)]
+    form: Annotated[dict[Name, str], Field(max_length=12)] | None = None
+    inputs: dict[str, Any] | None = None
     action: Literal["approve", "reject"]
     expected_outcome: Literal["approved", "returned"]
     expected: Annotated[dict[Name, str], Field(max_length=8)] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def one_request(self) -> "ExampleCase":
+        if (self.form is None) == (self.inputs is None):
+            raise ValueError("A case keeps form values or a complete request, never both.")
+        return self
 
 
 def _unchanged(inputs: dict[str, Any], now: str) -> dict[str, Any]:
@@ -134,19 +142,32 @@ def form_values(pack: TypePack, form: Mapping[str, str]) -> dict[str, str]:
     return values
 
 
+def build(pack: TypePack, case: ExampleCase, now: str) -> dict[str, Any]:
+    """The request a case stands for at the given moment; raise ValueError if it has none."""
+    if case.inputs is not None:
+        return pack.refresh_input(case.inputs, now)
+    return pack.build_input(form_values(pack, case.form or {}), now)
+
+
 def check(pack: TypePack) -> None:
     """Refuse a pack whose operations, rules, form or cases do not fit its type."""
     kind = pack.descriptor
     parts = {operation.id: operation for operation in pack.operations}
     used = {role.operation for role in kind.roles if role.kind == "operation"}
-    rules = {role.logic_id for role in kind.roles if role.kind == "logic"}
+    pinned_rules = {
+        (node.logic.id, node.logic.version, node.logic.digest)
+        for variant in kind.templates()
+        for node in variant.nodes
+        if node.logic is not None
+    }
     if len(parts) != len(pack.operations) or set(parts) != used:
         raise ValueError(f"The {kind.id} pack must supply exactly the operations its type uses.")
-    if not _unique([rule.id for rule in pack.rules]) or {rule.id for rule in pack.rules} != rules:
-        raise ValueError(f"The {kind.id} pack must supply exactly the rules its type uses.")
+    shipped = [(rule.id, rule.version, rule.digest) for rule in pack.rules]
+    if not _unique(shipped) or set(shipped) != pinned_rules:
+        raise ValueError(f"The {kind.id} pack must supply exactly the rule versions its type pins.")
     if check_parts(kind, parts):
         raise ValueError(f"The {kind.id} type must mark exactly its AI operations as drafts.")
-    for variant in kind.variants:
+    for variant in kind.templates():
         present = {node.operation for node in variant.nodes if node.operation}
         if validate(variant, {name: parts[name] for name in present}):
             raise ValueError(f"A variant of the {kind.id} type is not valid for its operations.")
@@ -155,14 +176,16 @@ def check(pack: TypePack) -> None:
         raise ValueError(f"The {kind.id} pack repeats a form field or an observed value.")
     if not _unique([case.name for case in pack.cases]) or not 3 <= len(pack.cases) <= 12:
         raise ValueError(f"The {kind.id} pack needs three to twelve differently named cases.")
+    if {case.expected_outcome for case in pack.cases} != {"approved", "returned"}:
+        # The starting cases must be able to pass the gate: one approved, one returned.
+        raise ValueError(f"The {kind.id} pack needs a case that is approved and one returned.")
     for case in pack.cases:
         try:
             for name, value in case.expected.items():
                 choices = {choice.value for choice in observed[name].choices}
                 if choices and value not in choices:
                     raise ValueError("A case expects a value the workflow cannot report.")
-            built = pack.build_input(form_values(pack, case.form), _CHECKED_AT)
-            check_payload(list(kind.variants[0].inputs), built)
+            check_payload(list(kind.templates()[0].inputs), build(pack, case, _CHECKED_AT))
         except (ValueError, KeyError, TypeError):
             raise ValueError(f"The {kind.id} pack's example cases do not fit its type.") from None
 
@@ -182,11 +205,14 @@ def _registry() -> tuple[tuple[TypePack, ...], dict[TypePin, TypePack]]:
     reserved = [pack.descriptor.workflow_id for pack in found if pack.descriptor.workflow_id]
     if not _unique(ids) or not _unique(reserved):
         raise ValueError("Certified types need distinct IDs and distinct reserved workflow IDs.")
-    documents: dict[str, str] = {}
+    documents: dict[Any, str] = {}
     for pack in found:
         for operation in pack.operations:
             if documents.setdefault(operation.id, digest(operation)) != digest(operation):
                 raise ValueError("Two certified types define the same operation differently.")
+        for rule in pack.rules:
+            if documents.setdefault((rule.id, rule.version), rule.digest) != rule.digest:
+                raise ValueError("Two certified types define the same rule version differently.")
     return tuple(found), {pack.descriptor.pin(): pack for pack in found}
 
 

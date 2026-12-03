@@ -97,7 +97,10 @@ DESCRIPTOR = CertifiedType(
 
 
 def _read_form(inputs: dict[str, Any]) -> dict[str, str]:
+    """The form values of a one-line request; a request the form cannot express is refused."""
     dossier = inputs["dossier"]
+    if len(dossier["changes"]) != 1:
+        raise ValueError("The request form describes a single price change.")
     return {"requested": dossier["changes"][0]["requested"], "opa_status": dossier["opa_status"]}
 
 
