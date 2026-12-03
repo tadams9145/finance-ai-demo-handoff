@@ -130,6 +130,7 @@ _REJECTED = {
     "operation_exists",
     "operation_conflict",
     "invalid_import",
+    "invalid_workflow",
     "workflow_exists",
     "draft_conflict",
     "invalid_inputs",
