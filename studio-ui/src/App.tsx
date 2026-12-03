@@ -5,6 +5,7 @@ import { emptyPricingWorkflow, type PricingBlueprint } from "./pricing-authoring
 import { PricingRunDetails } from "./PricingRunDetails";
 import { PricingRequester } from "./PricingRequester";
 import { findActiveRelease } from "./active-release";
+import { VersionBadge } from "./VersionBadge";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Handle,
@@ -375,6 +376,8 @@ function StudioApp() {
   const canAuthor = identity.permissions.includes("author");
   const canApproveTool = identity.permissions.includes("approve_tool");
   const canSubmit = identity.permissions.includes("submit");
+  const canActivate = identity.permissions.includes("activate");
+  const canManageReleases = identity.permissions.includes("manage_releases");
   const registerTrigger = useRef<HTMLButtonElement>(null);
   const [workflows, setWorkflows] = useState<Draft[]>([]);
   const [draft, setDraft] = useState<Draft | null>(null),
@@ -638,7 +641,7 @@ function StudioApp() {
     let current = true;
     setPricingCandidate(null);
     if (isPricing && !loading && view === "build" &&
-      (canAuthor || identity.permissions.includes("activate"))) {
+      (canAuthor || canActivate || canManageReleases)) {
       if (release?.workflow_id === pricingWorkflowId) {
         setPricingCandidate(release);
         return () => { current = false; };
@@ -650,7 +653,7 @@ function StudioApp() {
       }, () => { if (current) setError("Unable to load submitted pricing reviews."); });
     }
     return () => { current = false; };
-  }, [api, canAuthor, identity, isPricing, loading, release, view]);
+  }, [api, canAuthor, canActivate, canManageReleases, identity, isPricing, loading, release, view]);
   const [pricingHistoryRelease, setPricingHistoryRelease] = useState<string>();
   useEffect(() => {
     let current = true;
@@ -1479,18 +1482,7 @@ function StudioApp() {
                 </h1>
               )}
               {showWorkflowContext && (
-                <Badge
-                  variant="outline"
-                  data-draft-state={
-                    dirty ? "unsaved" : release ? "published" : "draft"
-                  }
-                >
-                  {dirty
-                    ? "Unsaved draft"
-                    : release
-                      ? `Published · v${release.version}`
-                      : "Draft"}
-                </Badge>
+                <VersionBadge api={api} release={release} dirty={dirty} />
               )}
             </div>
           </div>
@@ -1967,11 +1959,12 @@ function StudioApp() {
                 onSubmit={async () => { await publish(); }} />
             )}
             {pricingCandidate && <PricingRelease api={api} releaseId={pricingCandidate.id}
-              canActivate={identity.permissions.includes("activate")} />}
+              canActivate={canActivate} canManage={canManageReleases} />}
             </>
-          ) : view === "build" && isPricing && identity.permissions.includes("activate") ? (
+          ) : view === "build" && isPricing && (canActivate || canManageReleases) ? (
             pricingCandidate ? <PricingRelease key={pricingCandidate.id}
-              api={api} releaseId={pricingCandidate.id} canActivate /> :
+              api={api} releaseId={pricingCandidate.id}
+              canActivate={canActivate} canManage={canManageReleases} /> :
               <p className="section-description">No pricing review has been submitted for activation.</p>
           ) : view === "build" && isPricing && canSubmit && !canAuthor ? (
             <PricingRequester

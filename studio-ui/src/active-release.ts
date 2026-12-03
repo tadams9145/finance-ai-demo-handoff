@@ -1,15 +1,23 @@
 import type { Release } from "./types";
 
+/**
+ * The newest active version of a workflow. The release list's own status is used when it is
+ * present; a release listed without one is checked with its governance read.
+ */
 export async function findActiveRelease(
   api: <T>(path: string) => Promise<T>,
   workflowId: string,
 ): Promise<Release | null> {
-  const versions = (await api<Release[]>("/releases"))
+  const versions = (await api<(Release & { status?: string })[]>("/releases"))
     .filter((version) => version.workflow_id === workflowId)
     .sort((a, b) => b.version - a.version);
   for (const version of versions) {
-    const record = await api<{ status: string }>(`/releases/${version.id}/governance`);
-    if (record.status === "active") return version;
+    const status =
+      typeof version.status === "string"
+        ? version.status
+        : (await api<{ status: string }>(`/releases/${version.id}/governance`))
+            .status;
+    if (status === "active") return version;
   }
   return null;
 }

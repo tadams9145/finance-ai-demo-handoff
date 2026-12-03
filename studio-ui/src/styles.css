@@ -1158,12 +1158,14 @@ textarea.run-json {
   margin: 7px 0 14px;
 }
 .result-state [data-review-state="pending"],
-.title-line [data-draft-state="unsaved"] {
+.title-line [data-draft-state="unsaved"],
+.title-line [data-draft-state="suspended"] {
   background: var(--warning-surface);
   color: var(--warning);
 }
 .result-state [data-review-state="approved"],
-.title-line [data-draft-state="published"] {
+.title-line [data-draft-state="published"],
+.title-line [data-draft-state="active"] {
   background: var(--success-surface);
   color: var(--success);
 }
