@@ -102,11 +102,11 @@ _REFUSAL_NOTES = {
     (
         "post",
         "/api/submissions",
-    ): "A retry with an accepted request key returns its saved run. A new request for a version that is not active is refused with release_inactive and nothing is written.",
+    ): "An exact retry of an accepted request (same caller, key, release and inputs) returns its saved run, even when the version is no longer active. Any other request for a version that is not active is refused with release_inactive before a run, request or request-ownership record is written. In hosted mode the sign-in layer still refreshes the caller's role record; that is not part of the request.",
     (
         "post",
         "/api/runs",
-    ): "A retry with an accepted request key returns its saved run. A new request for a version that is not active is refused with release_inactive and nothing is written.",
+    ): "An exact retry of an accepted request (same caller, key, release and inputs) returns its saved run, even when the version is no longer active. Any other request for a version that is not active is refused with release_inactive before a run, request or request-ownership record is written. In hosted mode the sign-in layer still refreshes the caller's role record; that is not part of the request.",
     **{
         route: _UNCERTIFIED
         for route in (
