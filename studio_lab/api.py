@@ -446,6 +446,25 @@ def create_app(
                 visible.append(reviews.record(service, team, packet["id"]))
         return visible
 
+    def listed_statuses(team: str, actor: str) -> list[dict[str, Any]]:
+        """Each review whose visibility can be established; one unreadable record hides only itself."""
+        reviews.authorize(service, team, actor, "read")
+        entries = []
+        for review_id in service.keys("review", team):
+            try:
+                review = reviews.record(service, team, review_id)
+                packet = review["packet"]
+                if packet["workflow_id"] in {
+                    finance.WORKFLOW_ID,
+                    pricing_demo.WORKFLOW_ID,
+                } and not may_read_run(team, actor, service.get("run", packet["run_id"], team)):
+                    continue
+            except Denied:
+                # Never shown to someone who may not be entitled to it.
+                continue
+            entries.append(review_deadlines.entry(service, team, review))
+        return entries
+
     def readable_review(team: str, actor: str, review_id: str) -> dict[str, Any]:
         reviews.authorize(service, team, actor, "read")
         review = reviews.record(service, team, review_id)
@@ -469,10 +488,7 @@ def create_app(
     @app.get("/api/review-status", response_model=list[ReviewStatus])
     def review_statuses(request: Request, team: Team) -> list[dict[str, Any]]:
         with service.lock:
-            return [
-                review_deadlines.entry(service, team, review)
-                for review in visible_reviews(team, subject(request))
-            ]
+            return listed_statuses(team, subject(request))
 
     @app.get("/api/review-status/{review_id}", response_model=ReviewStatus)
     def review_status(review_id: str, request: Request, team: Team) -> dict[str, Any]:

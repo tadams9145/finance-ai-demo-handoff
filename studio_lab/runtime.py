@@ -300,13 +300,18 @@ class Studio:
                 (kind, key, team, encoded(body), self.row_mac(kind, key, team, body)),
             )
 
-    def items(self, kind: str, team: str, limit: int = 100) -> list[dict[str, Any]]:
+    def keys(self, kind: str, team: str, limit: int = 100) -> list[str]:
+        """Newest first, without reading or verifying the records."""
         with self.lock:
-            keys = self.db.execute(
+            rows = self.db.execute(
                 "SELECT id FROM documents WHERE kind=? AND team=? ORDER BY rowid DESC LIMIT ?",
                 (kind, team, limit),
             ).fetchall()
-            return [self.get(kind, key[0], team) for key in keys]
+        return [row[0] for row in rows]
+
+    def items(self, kind: str, team: str, limit: int = 100) -> list[dict[str, Any]]:
+        with self.lock:
+            return [self.get(kind, key, team) for key in self.keys(kind, team, limit)]
 
     def _verified_run(self, team: str, run_id: str) -> dict[str, Any] | None:
         try:

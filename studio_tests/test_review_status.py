@@ -6,6 +6,8 @@ Every expectation is checked against what the decision route actually does at th
 from contextlib import ExitStack
 from datetime import timedelta
 
+import pytest
+
 from studio_lab import finance, freshness, pricing_demo
 from studio_lab.finance_models import CaseUpdate
 from studio_tests.pricing_fixtures import qualify_pricing_draft
@@ -294,6 +296,40 @@ def test_a_missing_governance_record_leaves_the_rest_of_the_review_status_readab
         assert status(space, supplier) == entries[supplier]
         assert refused(space, supplier) == "release_inactive"
         agrees(space, priced, None)
+
+
+@pytest.mark.parametrize("damage", ["removed", "overwritten"])
+def test_an_unreadable_finance_run_leaves_only_its_review_out_of_the_list(tmp_path, damage):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, f"finance-run-{damage}")
+        supplier_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(supplier_id)
+        _, supplier = waiting_review(space, supplier_id, inputs, "kept-supplier-01")
+        pricing_id = pricing_release(space)
+        broken = pricing_review(space, pricing_id, "ACR-0300")
+        kept = pricing_review(space, pricing_id, "ACR-0301")
+        run_id = space.studio.get("review", broken, "lab")["packet"]["run_id"]
+        with space.studio.lock, space.studio.db:
+            if damage == "removed":
+                space.studio.db.execute(
+                    "DELETE FROM documents WHERE kind='run' AND id=? AND team='lab'", (run_id,)
+                )
+            else:
+                space.studio.db.execute(
+                    "UPDATE documents SET body=json_set(body, '$.status', 'completed') "
+                    "WHERE kind='run' AND id=? AND team='lab'",
+                    (run_id,),
+                )
+
+        for role in ("reviewer", "requester"):
+            response = space[role].get("/api/review-status")
+            assert response.status_code == 200, response.text
+            entries = {entry["review_id"]: entry for entry in response.json()}
+            assert set(entries) == {supplier, kept}
+            assert entries[kept]["can_decide"] is True
+            assert status(space, kept, role) == entries[kept]
+            assert status(space, supplier, role) == entries[supplier]
+        assert space["reviewer"].get(f"/api/review-status/{broken}").status_code in {404, 409}
 
 
 def test_evidence_dated_after_the_clock_is_reported_as_stale(tmp_path):
