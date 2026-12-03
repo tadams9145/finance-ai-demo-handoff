@@ -592,10 +592,13 @@ function StudioApp() {
           signal: controller.signal,
         });
         if (response.ok && decode) return await decode(await response.text());
+        // A refusal keeps its status whatever its body is, so a missing address is recognised.
+        let unreadable = "";
         const data = await response.json().catch(() => {
-          throw new Error(
-            "Studio returned an unreadable response. Check run history before retrying.",
-          );
+          unreadable =
+            "Studio returned an unreadable response. Check run history before retrying.";
+          if (response.ok) throw new Error(unreadable);
+          return null;
         });
         if (!response.ok) {
           const failure = responseError(
@@ -606,9 +609,10 @@ function StudioApp() {
             new Set(),
           );
           failure.message =
-            typeof data?.message === "string"
+            unreadable ||
+            (typeof data?.message === "string"
               ? data.message
-              : "The request could not be completed.";
+              : "The request could not be completed.");
           if (path.startsWith("/logic/") && response.status === 422) {
             const locator = [data?.field, data?.clause_id].filter(
               (item) =>

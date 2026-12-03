@@ -9,8 +9,11 @@ import {
   type PricingApi,
 } from "./pricing-request";
 import {
-  readReviewStatus,
+  afterOwnRead,
+  afterStatusRead,
+  nothingHeld,
   requesterStatus,
+  sinceOpened,
   statusNotReported,
   type ReviewStatusEntry,
 } from "./review-status";
@@ -53,6 +56,9 @@ export function PricingRequester({
   const [canRestart, setCanRestart] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const submitting = useRef(false);
+  // What the status reads made on this screen have established, and how many have started.
+  const statuses = useRef(nothingHeld);
+  const statusReads = useRef(0);
   const runId = run?.id;
 
   useEffect(() => {
@@ -63,6 +69,11 @@ export function PricingRequester({
     // refreshes. Any other failed read keeps what was last shown and is tried again on the
     // next poll.
     let statusOffered = true;
+    const settled = (reading: Promise<unknown>) =>
+      reading.then(
+        (value) => ({ value }),
+        (error: unknown) => ({ error }),
+      );
     const read = async () => {
       try {
         const next = await api<Run>(`/runs/${runId}`);
@@ -79,17 +90,35 @@ export function PricingRequester({
         if (!waiting) setReviewStatus(null);
         else if (statusOffered) {
           const id = waiting.review_id;
-          const read = await api<unknown>(`/review-status/${id}`).then(
-            (value) => ({ entry: readReviewStatus(value) }),
-            (failure: unknown) => ({ failure }),
-          );
+          const number = ++statusReads.current;
+          const own = await settled(api<unknown>(`/review-status/${id}`));
           if (!current) return;
-          if ("failure" in read) {
-            if (statusNotReported(read.failure)) {
-              statusOffered = false;
-              setReviewStatus(null);
-            }
-          } else if (read.entry?.review_id === id) setReviewStatus(read.entry);
+          statuses.current = afterOwnRead(
+            statuses.current,
+            id,
+            own,
+            number,
+            sinceOpened,
+          );
+          // Before any status read has succeeded, a review that is not found may mean a server
+          // without review status. Only the list tells: it is missing there too.
+          if (
+            "error" in own &&
+            statusNotReported(own.error) &&
+            !statuses.current.answered
+          ) {
+            const number = ++statusReads.current;
+            const list = await settled(api<unknown>("/review-status"));
+            if (!current) return;
+            statuses.current = afterStatusRead(
+              statuses.current,
+              list,
+              number,
+              sinceOpened,
+            );
+            statusOffered = statuses.current.reported;
+          }
+          setReviewStatus(statuses.current.entries.get(id) ?? null);
         }
         setReadError("");
         if (
@@ -165,7 +194,7 @@ export function PricingRequester({
 
   const waiting =
     run?.status === "awaiting_review"
-      ? requesterStatus(reviewStatus, new Date())
+      ? requesterStatus(reviewStatus, sinceOpened)
       : null;
 
   return (
