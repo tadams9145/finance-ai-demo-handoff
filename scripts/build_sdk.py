@@ -14,6 +14,12 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
+def runtime_packages() -> list[Path]:
+    """Every package of the runtime, so a new one is installed without being listed here."""
+    runtime = ROOT / "studio_lab"
+    return sorted(path.parent for path in runtime.rglob("__init__.py"))
+
+
 def run(arguments: list[str], cwd: Path) -> None:
     subprocess.run(arguments, cwd=cwd, check=True, timeout=120)
 
@@ -101,7 +107,7 @@ def main() -> None:
         runtime = staging / "dev"
         package = runtime / "src/studio_lab"
         runtime_sources = ROOT / "studio_lab"
-        for source_dir in (runtime_sources, runtime_sources / "m1_fixtures"):
+        for source_dir in runtime_packages():
             target_dir = package / source_dir.relative_to(runtime_sources)
             target_dir.mkdir(parents=True)
             for source in sorted(source_dir.glob("*.py")):
