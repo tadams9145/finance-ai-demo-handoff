@@ -96,25 +96,26 @@ DESCRIPTOR = CertifiedType(
 )
 
 
-def _cases() -> list[ExampleCase]:
-    return [
-        ExampleCase(
-            name=case.name,
-            inputs=case.inputs,
-            action=case.action,
-            expected_outcome=case.expected_outcome,
-            expected={"route": case.expected_route},
-        )
-        for case in pricing_demo.example_cases()
-    ]
+def _read_form(inputs: dict[str, Any]) -> dict[str, str]:
+    dossier = inputs["dossier"]
+    return {"requested": dossier["changes"][0]["requested"], "opa_status": dossier["opa_status"]}
+
+
+CASES = tuple(
+    ExampleCase(
+        name=case.name,
+        form=_read_form(case.inputs),
+        action=case.action,
+        expected_outcome=case.expected_outcome,
+        expected={"route": case.expected_route},
+    )
+    for case in pricing_demo.example_cases()
+)
 
 
 def _build_input(form: Mapping[str, str], now: str) -> dict[str, Any]:
-    return pricing_demo.fresh_input(
-        now,
-        requested=form.get("requested", "120.00"),
-        opa_status="in_flight" if form.get("opa_status") == "in_flight" else "none",
-    )
+    request = pricing_demo.RequestExample.model_validate(dict(form))
+    return pricing_demo.fresh_input(now, requested=request.requested, opa_status=request.opa_status)
 
 
 def _register_source(service: "Studio", team: str, actor: str, inputs: dict[str, Any]) -> None:
@@ -132,10 +133,17 @@ def _register_source(service: "Studio", team: str, actor: str, inputs: dict[str,
     )
 
 
+def _authorize(service: "Studio", team: str, actor: str, permission: str) -> None:
+    """Cases and requests carry Finance dossiers, so the Finance grant applies as well."""
+    from .. import finance
+
+    finance.authorize(service, team, actor, permission)
+
+
 PACK = TypePack(
     descriptor=DESCRIPTOR,
-    operations=pricing_demo.operations,
-    example_cases=_cases,
+    operations=tuple(pricing_demo.operations()),
+    cases=CASES,
     form=(
         FormField(name="requested", label="Requested price", kind="decimal", default="120.00"),
         FormField(
@@ -158,6 +166,9 @@ PACK = TypePack(
         ),
     ),
     build_input=_build_input,
+    read_form=_read_form,
     refresh_input=pricing_demo.refresh_test_input,
     before_submit=_register_source,
+    authorize=_authorize,
+    access_notes=("Reviewers need the review permission and the pricing approval level.",),
 )

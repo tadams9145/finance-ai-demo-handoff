@@ -1,9 +1,10 @@
 """The certified workflow types this Studio offers, and what each needs beyond its definition.
 
-A pack pairs a certified type with the parts it uses, its starting example cases, the form a
-requester or an example case fills in, and the values of a review packet that a case may
-assert on. Every module in `studio_lab.packs` that defines `PACK` is offered, so adding a
-type adds a module and changes no other.
+A pack pairs a certified type with the operations and rules it uses, its starting example
+cases, the form a requester or an example case fills in, and the values of a review packet
+that a case may assert on. Every module in `studio_lab.packs` must define `PACK`; adding a
+type adds a module and changes no other. A pack that does not fit its own type is refused
+when the packs are loaded, so a type an analyst can choose can always complete its examples.
 
 An analyst may build only certified types. Any other workflow is uncertified and needs the
 separate right to author one.
@@ -16,16 +17,20 @@ from importlib import import_module
 from pkgutil import iter_modules
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from eva_workflow_sdk.certified_types import CertifiedType, applicable
-from eva_workflow_sdk.origins import classify_origin
+from eva_workflow_sdk.certified_types import CertifiedType, applicable, check_parts
+from eva_workflow_sdk.contracts import TypePin
+from eva_workflow_sdk.logic_contract import FrozenLogic
+from eva_workflow_sdk.validation import validate
 from pydantic import Field
 
-from .contracts import Name, Operation, Wire, Workflow
+from .contracts import Name, Operation, Wire, Workflow, check_payload, digest
 
 if TYPE_CHECKING:
     from .runtime import Studio
 
 Label = Annotated[str, Field(min_length=1, max_length=40)]
+# Any moment will do for checking that a pack's own examples build valid requests.
+_CHECKED_AT = "2026-01-01T00:00:00+00:00"
 
 
 class Choice(Wire):
@@ -53,13 +58,17 @@ class ObservedField(Wire):
 
 
 class ExampleCase(Wire):
-    """A made-up request, the reviewer's action, and what the workflow should then do."""
+    """Made-up form values, the reviewer's action, and what the workflow should then do.
+
+    A case keeps the form values, never the request built from them, so a case can be
+    edited later and its request is built fresh each time it is rehearsed.
+    """
 
     name: Name
-    inputs: dict[str, Any]
+    form: Annotated[dict[Name, str], Field(max_length=12)]
     action: Literal["approve", "reject"]
     expected_outcome: Literal["approved", "returned"]
-    expected: dict[Name, str] = Field(default_factory=dict, max_length=8)
+    expected: Annotated[dict[Name, str], Field(max_length=8)] = Field(default_factory=dict)
 
 
 def _unchanged(inputs: dict[str, Any], now: str) -> dict[str, Any]:
@@ -70,19 +79,33 @@ def _nothing(service: "Studio", team: str, actor: str, inputs: dict[str, Any]) -
     return None
 
 
+def _anyone(service: "Studio", team: str, actor: str, permission: str) -> None:
+    return None
+
+
 @dataclass(frozen=True)
 class TypePack:
     descriptor: CertifiedType
-    operations: Callable[[], list[Operation]]
-    example_cases: Callable[[], list[ExampleCase]]
+    operations: tuple[Operation, ...]
+    cases: tuple[ExampleCase, ...]
     form: tuple[FormField, ...]
     observed: tuple[ObservedField, ...]
-    # Turn filled-in form values into the workflow's inputs at the given moment.
+    # Turn complete form values into the workflow's inputs at the given moment. Raise
+    # ValueError for a value the form does not allow. Called once for each request; a
+    # retry of the request reuses the inputs built the first time.
     build_input: Callable[[Mapping[str, str], str], dict[str, Any]]
-    # Re-stamp time-sensitive inputs so a stored example can be rehearsed later.
+    # The rule versions the type ships, each to be approved by a second person before use.
+    rules: tuple[FrozenLogic, ...] = ()
+    # Recover form values from inputs built earlier, for a type that has stored requests.
+    read_form: Callable[[dict[str, Any]], dict[str, str]] | None = None
+    # Re-stamp time-sensitive inputs so a stored scenario can be rehearsed later.
     refresh_input: Callable[[dict[str, Any], str], dict[str, Any]] = _unchanged
-    # Whatever the type's own domain needs in place before these inputs are submitted.
+    # Whatever the type's own domain needs in place before new inputs are first submitted.
     before_submit: Callable[["Studio", str, str, dict[str, Any]], None] = _nothing
+    # Refuse a person the type's own domain does not entitle to this permission.
+    authorize: Callable[["Studio", str, str, str], None] = _anyone
+    # What a reviewer or reader needs beyond the general rights, said in plain words.
+    access_notes: tuple[str, ...] = ()
 
     def observe(self, fields: Mapping[str, Any]) -> dict[str, str | None]:
         """Read each observed value from a review packet's fields; absent values are None."""
@@ -95,40 +118,81 @@ class TypePack:
         return seen
 
 
-def _check(pack: TypePack) -> None:
-    """Refuse a pack whose parts do not match its type, above all an unmarked AI operation."""
+def _unique(values: list[Any]) -> bool:
+    return len(set(values)) == len(values)
+
+
+def form_values(pack: TypePack, form: Mapping[str, str]) -> dict[str, str]:
+    """Complete form values with the form's defaults, refusing what the form does not allow."""
+    fields = {field.name: field for field in pack.form}
+    if not set(form) <= set(fields):
+        raise ValueError("The form has no such field.")
+    values = {name: form.get(name, field.default) for name, field in fields.items()}
+    for name, value in values.items():
+        if fields[name].kind == "choice" and value not in {c.value for c in fields[name].choices}:
+            raise ValueError("The form does not offer that choice.")
+    return values
+
+
+def check(pack: TypePack) -> None:
+    """Refuse a pack whose operations, rules, form or cases do not fit its type."""
     kind = pack.descriptor
-    parts = {operation.id: operation for operation in pack.operations()}
-    roles = [role for role in kind.roles if role.kind == "operation"]
-    if set(parts) != {role.operation for role in roles}:
+    parts = {operation.id: operation for operation in pack.operations}
+    used = {role.operation for role in kind.roles if role.kind == "operation"}
+    rules = {role.logic_id for role in kind.roles if role.kind == "logic"}
+    if len(parts) != len(pack.operations) or set(parts) != used:
         raise ValueError(f"The {kind.id} pack must supply exactly the operations its type uses.")
-    for role in roles:
-        drafts = classify_origin(parts[role.operation or ""].connection) == "ai_draft"
-        if drafts != role.ai_draft:
-            raise ValueError(f"The {kind.id} type must mark exactly its AI operations as drafts.")
-    observed = {item.name for item in pack.observed}
-    fields = {field.name for field in kind.variants[0].inputs}
-    for case in pack.example_cases():
-        if not set(case.expected) <= observed or set(case.inputs) - fields:
-            raise ValueError(f"The {kind.id} pack's example cases do not fit its type.")
+    if not _unique([rule.id for rule in pack.rules]) or {rule.id for rule in pack.rules} != rules:
+        raise ValueError(f"The {kind.id} pack must supply exactly the rules its type uses.")
+    if check_parts(kind, parts):
+        raise ValueError(f"The {kind.id} type must mark exactly its AI operations as drafts.")
+    for variant in kind.variants:
+        present = {node.operation for node in variant.nodes if node.operation}
+        if validate(variant, {name: parts[name] for name in present}):
+            raise ValueError(f"A variant of the {kind.id} type is not valid for its operations.")
+    observed = {item.name: item for item in pack.observed}
+    if not _unique([field.name for field in pack.form]) or len(observed) != len(pack.observed):
+        raise ValueError(f"The {kind.id} pack repeats a form field or an observed value.")
+    if not _unique([case.name for case in pack.cases]) or not 3 <= len(pack.cases) <= 12:
+        raise ValueError(f"The {kind.id} pack needs three to twelve differently named cases.")
+    for case in pack.cases:
+        try:
+            for name, value in case.expected.items():
+                choices = {choice.value for choice in observed[name].choices}
+                if choices and value not in choices:
+                    raise ValueError("A case expects a value the workflow cannot report.")
+            built = pack.build_input(form_values(pack, case.form), _CHECKED_AT)
+            check_payload(list(kind.variants[0].inputs), built)
+        except (ValueError, KeyError, TypeError):
+            raise ValueError(f"The {kind.id} pack's example cases do not fit its type.") from None
 
 
 @cache
-def packs() -> tuple[TypePack, ...]:
+def _registry() -> tuple[tuple[TypePack, ...], dict[TypePin, TypePack]]:
     from . import packs as package
 
     found = []
     for module in sorted(iter_modules(package.__path__), key=lambda item: item.name):
         pack = getattr(import_module(f"{package.__name__}.{module.name}"), "PACK", None)
-        if isinstance(pack, TypePack):
-            found.append(pack)
-    for pack in found:
-        _check(pack)
+        if not isinstance(pack, TypePack):
+            raise ValueError(f"The module packs.{module.name} must define PACK as a type pack.")
+        check(pack)
+        found.append(pack)
     ids = [pack.descriptor.id for pack in found]
     reserved = [pack.descriptor.workflow_id for pack in found if pack.descriptor.workflow_id]
-    if len(set(ids)) != len(ids) or len(set(reserved)) != len(reserved):
+    if not _unique(ids) or not _unique(reserved):
         raise ValueError("Certified types need distinct IDs and distinct reserved workflow IDs.")
-    return tuple(found)
+    documents: dict[str, str] = {}
+    for pack in found:
+        for operation in pack.operations:
+            if documents.setdefault(operation.id, digest(operation)) != digest(operation):
+                raise ValueError("Two certified types define the same operation differently.")
+    return tuple(found), {pack.descriptor.pin(): pack for pack in found}
+
+
+def packs() -> tuple[TypePack, ...]:
+    """Every certified type this Studio offers, each checked against its own definition."""
+    return _registry()[0]
 
 
 def get(type_id: str) -> TypePack:
@@ -137,6 +201,11 @@ def get(type_id: str) -> TypePack:
         if pack.descriptor.id == type_id:
             return pack
     raise KeyError(type_id)
+
+
+def pinned(pin: TypePin) -> TypePack | None:
+    """Return the offered pack with exactly this pin, or None."""
+    return _registry()[1].get(pin)
 
 
 def for_workflow(spec: Workflow) -> TypePack | None:

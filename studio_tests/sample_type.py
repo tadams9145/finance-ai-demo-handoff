@@ -1,0 +1,145 @@
+"""A second certified type for tests: a rule, an optional AI draft, a review and a saved result.
+
+It reserves no workflow ID, so any workflow that carries its pin belongs to it. Tests of the
+certified journey share it, so every part of the product is proved on the same second type.
+"""
+
+from collections.abc import Mapping
+from typing import Any
+
+from eva_workflow_sdk.certified_types import CertifiedType
+from eva_workflow_sdk.logic_contract import FrozenLogic, definition_digest
+
+from examples.custom_logic import fixtures as rules
+from studio_lab import fixtures
+from studio_lab.contracts import Workflow
+from studio_lab.type_packs import Choice, ExampleCase, FormField, ObservedField, TypePack
+
+MODEL = next(op for op in fixtures.operations() if op.id == "model.summary.v1")
+RULE_ID = "choose-support-queue"
+
+
+def rule(version: int = 1) -> FrozenLogic:
+    """Version 1 allows 60 minutes before a ticket is urgent; version 2 allows 45."""
+    definition = rules.support(version)
+    return FrozenLogic.model_validate(
+        {
+            "id": definition["id"],
+            "version": version,
+            "digest": definition_digest(definition),
+            "definition": definition,
+        }
+    )
+
+
+def workflow(
+    *, include_summary: bool = True, version: int = 1, workflow_id: str = "ticket-review"
+) -> Workflow:
+    data = rules.workflow(workflow_id, rule(version).model_dump(mode="json"), review=True)
+    if include_summary:
+        source = {"source": "input", "field": "severity"}
+        data["nodes"].insert(
+            1,
+            {
+                "id": "summary",
+                "kind": "operation",
+                "label": "Draft a ticket summary",
+                "operation": MODEL.id,
+                "bindings": {"description": source, "customer_name": source},
+            },
+        )
+        data["edges"] = [
+            {"source": "calculate", "target": "summary"},
+            {"source": "summary", "target": "review"},
+            {"source": "review", "target": "publish", "port": "approved"},
+        ]
+    return Workflow.model_validate(data)
+
+
+def _role(name: str, node: str, label: str, kind: str, **more: Any) -> dict[str, Any]:
+    return {
+        "role": name,
+        "node": node,
+        "label": label,
+        "detail": f"The {label} block.",
+        "kind": kind,
+        "connect": f"Connect the {label} block as the template shows.",
+        "draft_use": "feed another block",
+        **more,
+    }
+
+
+TYPE = CertifiedType.model_validate(
+    {
+        "id": "ticket-review",
+        "version": 1,
+        "label": "Ticket review",
+        "noun": "ticket review",
+        "roles": [
+            _role("rule", "calculate", "Queue rule", "logic", logic_id=RULE_ID),
+            _role(
+                "summary",
+                "summary",
+                "AI summary",
+                "operation",
+                operation=MODEL.id,
+                required=False,
+                ai_draft=True,
+            ),
+            _role("review", "review", "Review", "review"),
+            _role("save", "publish", "Save result", "publish"),
+        ],
+        "variants": [
+            workflow(include_summary=True).model_dump(mode="json"),
+            workflow(include_summary=False).model_dump(mode="json"),
+        ],
+    }
+)
+
+
+def _build_input(form: Mapping[str, str], now: str) -> dict[str, Any]:
+    return {
+        "age_minutes": int(form["age_minutes"]),
+        "severity": form["severity"],
+        "contract_tier": form["contract_tier"],
+    }
+
+
+def _case(name: str, age: int, action: str, outcome: str, queue: str) -> ExampleCase:
+    return ExampleCase.model_validate(
+        {
+            "name": name,
+            "form": {"age_minutes": str(age)},
+            "action": action,
+            "expected_outcome": outcome,
+            "expected": {"queue": queue},
+        }
+    )
+
+
+PACK = TypePack(
+    descriptor=TYPE,
+    operations=(MODEL,),
+    rules=(rule(1),),
+    cases=(
+        _case("new-ticket", 0, "approve", "approved", "standard"),
+        _case("aging-ticket", 50, "approve", "approved", "standard"),
+        _case("disputed-ticket", 10, "reject", "returned", "standard"),
+    ),
+    form=(
+        FormField(name="age_minutes", label="Age in minutes", kind="text", default="10"),
+        FormField(
+            name="severity",
+            label="Severity",
+            kind="choice",
+            default="normal",
+            choices=[
+                Choice(value="normal", label="Normal"),
+                Choice(value="critical", label="Critical"),
+            ],
+        ),
+        FormField(name="contract_tier", label="Contract tier", kind="text", default="standard"),
+    ),
+    observed=(ObservedField(name="queue", label="Queue", path=["queue"]),),
+    build_input=_build_input,
+)

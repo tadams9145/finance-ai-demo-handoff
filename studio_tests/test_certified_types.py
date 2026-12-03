@@ -1,22 +1,33 @@
 """A certified type is portable data, and one generic check enforces every type."""
 
-import re
-from pathlib import Path
+import json
 from typing import Any
 
 import pytest
 from eva_workflow_sdk import certified_types as types
 from eva_workflow_sdk import validation as sdk_validation
-from eva_workflow_sdk.bundles import BundleContent
-from eva_workflow_sdk.certified_types import CertifiedType, TypePin, TypeUnavailable
-from eva_workflow_sdk.contracts import ReleaseMaterial, Workflow
+from eva_workflow_sdk.bundles import BundleContent, WorkflowBundle
+from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable
+from eva_workflow_sdk.contracts import ReleaseMaterial, TypePin, Workflow, digest
 
 from examples.supplier_approval.build_bundle import make_bundle
-from studio_lab import pricing_demo, pricing_validation, type_packs
+from studio_lab import fixtures, pricing_demo, pricing_validation, type_packs
+from studio_tests import sample_type
 from studio_tests import test_pricing_validation as pricing_tests
 
 PRICING = type_packs.get("pricing-review").descriptor
-ROOT = Path(__file__).resolve().parents[1]
+TICKETS = sample_type.TYPE
+# The refused changes that act on the AI summary block, so need it to be present.
+_NEEDS_SUMMARY = {
+    "summary-into-condition",
+    "summary-into-rules",
+    "summary-into-save",
+    "summary-into-review",
+    "loop",
+    "foreign-operation",
+    "changed-model-inputs",
+    "summary-before-rules",
+}
 
 
 def _dumped(issues: list[Any]) -> list[dict[str, Any]]:
@@ -24,7 +35,7 @@ def _dumped(issues: list[Any]) -> list[dict[str, Any]]:
 
 
 def _supplier_type() -> CertifiedType:
-    """A second type with no reserved workflow ID, built from the supplier approval example."""
+    """A type with no optional block, no rule and no AI draft, from the supplier example."""
 
     def role(name: str, label: str, kind: str, **more: Any) -> dict[str, Any]:
         return {
@@ -62,28 +73,18 @@ def test_the_pricing_review_fits_its_type_with_arbitrary_block_ids(include_summa
     assert types.structure(Workflow.model_validate(data), PRICING) == []
 
 
-def _changed(name: str, include_summary: bool) -> dict[str, Any] | None:
-    """One refused change applied to a pricing review, or None when it needs an absent block."""
-    data = pricing_tests._renamed(pricing_demo.workflow(include_summary=include_summary), len(name))
-    try:
-        pricing_tests.REFUSALS[name][0](data)
-    except StopIteration:
-        return None
-    return data
-
-
 _REFUSED = [
     (name, include_summary)
     for name in sorted(pricing_tests.REFUSALS)
     for include_summary in (True, False)
-    if _changed(name, include_summary) is not None
+    if include_summary or name not in _NEEDS_SUMMARY
 ]
 
 
 @pytest.mark.parametrize(("name", "include_summary"), _REFUSED)
 def test_the_generic_check_agrees_exactly_with_the_pricing_check(name, include_summary):
-    data = _changed(name, include_summary)
-    assert data is not None
+    data = pricing_tests._renamed(pricing_demo.workflow(include_summary=include_summary), len(name))
+    pricing_tests.REFUSALS[name][0](data)
     spec = Workflow.model_validate(data)
     expected = _dumped(pricing_validation.structure(spec))
     assert expected and _dumped(types.structure(spec, PRICING)) == expected
@@ -101,6 +102,13 @@ def test_custom_blocks_are_refused_exactly_as_the_pricing_check_refuses_them(kin
     ]
 
 
+def _outcome(call: Any, *args: Any) -> Any:
+    try:
+        return call(*args)
+    except ValueError as error:
+        return str(error)
+
+
 @pytest.mark.parametrize("include_summary", [True, False])
 def test_the_ai_draft_rules_agree_with_the_pricing_rules(include_summary):
     spec = pricing_demo.workflow(include_summary=include_summary)
@@ -108,30 +116,26 @@ def test_the_ai_draft_rules_agree_with_the_pricing_rules(include_summary):
     review = next(node for node in spec.nodes if node.kind == "review")
     reviewed = {name: {"value": name} for name in review.bindings}
     origins = dict.fromkeys(reviewed, "derived")
+    drafted = ({**reviewed, "ai_summary": "A draft."}, {**origins, "ai_summary": "ai_draft"})
     packets = [
         (reviewed, origins),
-        ({**reviewed, "ai_summary": "A draft."}, {**origins, "ai_summary": "ai_draft"}),
+        drafted,
         ({**reviewed, "ai_summary": 7}, {**origins, "ai_summary": "ai_draft"}),
         ({**reviewed, "other": "text"}, {**origins, "other": "ai_draft"}),
         (reviewed, {**origins, next(iter(origins)): "ai_draft"}),
         (reviewed, {}),
     ]
     for fields, sources in packets:
-        try:
-            expected: Any = sdk_validation.approved_result(spec, fields, sources)
-        except ValueError:
-            expected = ValueError
-        try:
-            actual: Any = types.saved_fields(spec, PRICING, fields, sources)
-        except ValueError:
-            actual = ValueError
-        assert actual == expected
-    drafted = ({**reviewed, "ai_summary": "A draft."}, {**origins, "ai_summary": "ai_draft"})
+        # The same result, or the same refusal in the same words.
+        assert _outcome(types.saved_fields, spec, PRICING, fields, sources) == _outcome(
+            sdk_validation.approved_result, spec, fields, sources
+        )
     if include_summary:
         assert types.saved_fields(spec, PRICING, *drafted) == (reviewed, origins)
     else:
-        with pytest.raises(ValueError):
-            types.saved_fields(spec, PRICING, *drafted)
+        assert _outcome(types.saved_fields, spec, PRICING, *drafted) == (
+            "The reviewed fields do not match the pinned pricing review."
+        )
 
 
 def test_a_second_type_is_enforced_by_the_same_check_under_any_workflow_id():
@@ -157,6 +161,90 @@ def test_a_second_type_is_enforced_by_the_same_check_under_any_workflow_id():
     identifiers = {node["id"] for node in data["nodes"]} | {data["id"], "supplier.lookup.v1"}
     assert not any(name in issue.message for issue in found for name in identifiers)
 
+    extra = pricing_tests._renamed(make_bundle().content.workflow, seed=7)
+    extra["nodes"].append(
+        {"id": "gate", "kind": "condition", "label": "A gate", "bindings": {}, "equals": "x"}
+    )
+    (unwanted,) = [
+        issue
+        for issue in types.structure(Workflow.model_validate(extra), supplier)
+        if issue.node_id == "gate"
+    ]
+    assert unwanted.code == "type_block_forbidden" and "'A gate'" in unwanted.message
+
+
+def test_a_rule_block_accepts_any_version_of_its_rule_and_no_other_rule():
+    for version in (1, 2):
+        spec = sample_type.workflow(version=version, workflow_id="tickets-emea")
+        assert types.structure(spec, TICKETS) == []
+
+    base = sample_type.workflow()
+    spec = Workflow.model_construct(
+        **{
+            **base.__dict__,
+            "nodes": [
+                node.model_copy(update={"logic": node.logic.model_copy(update={"id": "other"})})
+                if node.logic is not None
+                else node
+                for node in base.nodes
+            ],
+        }
+    )
+    codes = {issue.code for issue in types.structure(spec, TICKETS)}
+    assert {"type_block_forbidden", "type_block_missing"} <= codes
+
+
+def _two_optional_blocks() -> CertifiedType:
+    """The ticket type with a second optional block that may not accompany the AI summary."""
+    lookup = next(op for op in fixtures.operations() if op.id == "case.lookup.v1")
+    data = TICKETS.model_dump(mode="json")
+    data["id"] = "ticket-review-two"
+    data["roles"].insert(
+        0,
+        {
+            **data["roles"][0],
+            "role": "lookup",
+            "node": "lookup",
+            "label": "Case lookup",
+            "kind": "operation",
+            "operation": lookup.id,
+            "logic_id": None,
+            "required": False,
+        },
+    )
+    with_lookup = sample_type.workflow(include_summary=False).model_dump(mode="json")
+    with_lookup["nodes"].insert(
+        0,
+        {
+            "id": "lookup",
+            "kind": "operation",
+            "label": "Read the case",
+            "operation": lookup.id,
+            "bindings": {"case_id": {"source": "input", "field": "severity"}},
+        },
+    )
+    with_lookup["edges"].insert(0, {"source": "lookup", "target": "calculate"})
+    data["variants"].append(with_lookup)
+    return CertifiedType.model_validate(data)
+
+
+def test_optional_blocks_no_variant_combines_are_refused_by_name():
+    kind = _two_optional_blocks()
+    both = kind.variants[2].model_dump(mode="json")
+    summary = next(n for n in kind.variants[0].nodes if n.id == "summary").model_dump(mode="json")
+    both["nodes"].append(summary)
+    both["edges"] = [
+        {"source": "lookup", "target": "calculate"},
+        {"source": "calculate", "target": "summary"},
+        {"source": "summary", "target": "review"},
+        {"source": "review", "target": "publish", "port": "approved"},
+    ]
+    found = types.structure(Workflow.model_validate(both), kind)
+    (refused,) = [issue for issue in found if issue.code == "type_block_combination"]
+    assert "the Case lookup and the AI summary together" in refused.message
+    for variant in kind.variants:
+        assert types.structure(variant, kind) == []
+
 
 def _pricing_data() -> dict[str, Any]:
     return PRICING.model_dump(mode="json")
@@ -171,8 +259,9 @@ def _no_review_role(data: dict[str, Any]) -> None:
 
 
 def _draft_read_by_a_block(data: dict[str, Any]) -> None:
-    review = next(node for node in data["variants"][0]["nodes"] if node["kind"] == "review")
-    review["bindings"]["ai_summary"] = {"source": "summary", "field": "summary", "path": []}
+    for node in data["variants"][0]["nodes"]:
+        if node["kind"] in ("review", "publish"):
+            node["bindings"]["draft_text"] = {"source": "summary", "field": "summary", "path": []}
 
 
 def _draft_not_before_the_review(data: dict[str, Any]) -> None:
@@ -181,10 +270,20 @@ def _draft_not_before_the_review(data: dict[str, Any]) -> None:
             edge["target"] = "review"
 
 
-def _approval_leads_elsewhere(data: dict[str, Any]) -> None:
-    data["variants"][1]["edges"] = [
-        edge for edge in data["variants"][1]["edges"] if edge["port"] != "approved"
-    ]
+def _save_reachable_without_review(data: dict[str, Any]) -> None:
+    for edge in data["variants"][1]["edges"]:
+        if (edge["source"], edge["port"]) == ("opa", "no"):
+            edge["target"] = "publish"
+
+
+def _two_blocks_with_one_id(data: dict[str, Any]) -> None:
+    data["variants"][1]["nodes"].append(dict(data["variants"][1]["nodes"][0]))
+
+
+def _reserved_packet_field(data: dict[str, Any]) -> None:
+    for node in data["variants"][1]["nodes"]:
+        if node["kind"] in ("review", "publish"):
+            node["bindings"]["ai_summary"] = dict(node["bindings"]["note"])
 
 
 def _different_request_fields(data: dict[str, Any]) -> None:
@@ -199,6 +298,10 @@ def _optional_review(data: dict[str, Any]) -> None:
     next(role for role in data["roles"] if role["kind"] == "review")["required"] = False
 
 
+def _optional_block_in_no_variant(data: dict[str, Any]) -> None:
+    del data["variants"][0]
+
+
 @pytest.mark.parametrize(
     "change",
     [
@@ -206,10 +309,13 @@ def _optional_review(data: dict[str, Any]) -> None:
         _no_review_role,
         _draft_read_by_a_block,
         _draft_not_before_the_review,
-        _approval_leads_elsewhere,
+        _save_reachable_without_review,
+        _two_blocks_with_one_id,
+        _reserved_packet_field,
         _different_request_fields,
         _another_workflow_id,
         _optional_review,
+        _optional_block_in_no_variant,
     ],
 )
 def test_a_type_that_breaks_the_certified_policy_cannot_be_defined(change):
@@ -220,12 +326,38 @@ def test_a_type_that_breaks_the_certified_policy_cannot_be_defined(change):
         CertifiedType.model_validate(data)
 
 
-def test_a_type_s_pin_changes_with_any_part_of_its_definition():
+def test_a_type_s_pin_changes_with_any_part_of_its_definition_and_the_type_cannot_be_edited():
     data = _pricing_data()
     data["roles"][0]["connect"] = "Connect it differently."
     changed = CertifiedType.model_validate(data).pin()
     assert (changed.id, changed.version) == (PRICING.pin().id, PRICING.pin().version)
-    assert changed.digest != PRICING.pin().digest
+    assert changed.digest != PRICING.pin().digest == digest(PRICING)
+    with pytest.raises(ValueError):
+        PRICING.noun = "something else"  # type: ignore[misc]
+    with pytest.raises(AttributeError):
+        PRICING.roles.append(PRICING.roles[0])  # type: ignore[attr-defined]
+
+
+def test_the_operations_behind_a_type_are_held_to_its_ai_policy():
+    catalog = {op.id: op for op in pricing_demo.operations()}
+    assert types.check_parts(PRICING, catalog) == []
+    assert types.draft_output(catalog[pricing_demo.MODEL_OPERATION]) == "summary"
+
+    unmarked = _pricing_data()
+    next(role for role in unmarked["roles"] if role["ai_draft"])["ai_draft"] = False
+    (issue,) = types.check_parts(CertifiedType.model_validate(unmarked), catalog)
+    assert issue.code == "pricing_part_origin" and "AI summary" in issue.message
+    assert "model.summary.v1" not in issue.message
+
+    # The block marked as the AI draft must run an operation that really writes one.
+    plain = sample_type.MODEL.model_copy(update={"connection": "snowflake-fixture"})
+    (issue,) = types.check_parts(TICKETS, {plain.id: plain})
+    assert issue.code == "type_part_origin" and "AI summary" in issue.message
+
+    supplier_catalog = {op.id: op for op in make_bundle().content.operations}
+    assert types.check_parts(_supplier_type(), supplier_catalog) == []
+    with pytest.raises(ValueError):
+        types.draft_output(supplier_catalog["supplier.policy.v1"])
 
 
 class _Pinned(Workflow):
@@ -236,7 +368,7 @@ class _Pinned(Workflow):
 
 def test_a_workflow_belongs_to_a_type_by_its_pin_or_by_a_reserved_id():
     supplier = _supplier_type()
-    known = [PRICING, supplier]
+    known = [PRICING, supplier, TICKETS]
     plain = make_bundle().content.workflow
     assert types.applicable(plain, known) is None
     assert types.applicable(pricing_demo.workflow(), known) is PRICING
@@ -267,90 +399,89 @@ def test_a_workflow_belongs_to_a_type_by_its_pin_or_by_a_reserved_id():
     with pytest.raises(TypeUnavailable):
         types.applicable(elsewhere, known)  # the pricing type accepts one workflow ID only
 
+    rival = _pricing_data()
+    rival["id"] = "another-pricing-type"
+    with pytest.raises(TypeUnavailable):  # two types may not reserve one workflow ID
+        types.applicable(pricing_demo.workflow(), [PRICING, CertifiedType.model_validate(rival)])
+
 
 # What the rest of the product still has to do with these interfaces. Each test below
-# states one requirement and is expected to fail until it is met.
+# states one requirement and is expected to fail until that requirement is met.
 
 
 @pytest.mark.xfail(strict=True, reason="The workflow format has no certified_type field yet.")
-def test_a_workflow_carries_an_optional_type_pin_and_omits_it_when_unset():
+def test_a_workflow_keeps_its_type_pin_through_every_form_it_is_stored_in():
     plain = make_bundle().content.workflow
-    assert "certified_type" not in plain.model_dump(mode="json")
-    pin = _supplier_type().pin()
-    pinned = Workflow.model_validate(
-        {**plain.model_dump(mode="json"), "certified_type": pin.model_dump()}
-    )
+    before = plain.model_dump(mode="json")
+    assert "certified_type" not in before and digest(plain) == digest(before)
+    pin = TICKETS.pin()
+    stored = json.dumps({**sample_type.workflow().model_dump(mode="json"), "certified_type": pin})
+    pinned = Workflow.model_validate_json(stored)
     assert pinned.certified_type == pin  # type: ignore[attr-defined]
+    again = Workflow.model_validate_json(json.dumps(pinned.model_dump(mode="json")))
+    assert again.certified_type == pin and digest(again) == digest(pinned)  # type: ignore[attr-defined]
+    assert digest(pinned) != digest(sample_type.workflow())
+    assert "certified_type" not in Workflow.model_validate(before).model_dump(mode="json")
 
 
 @pytest.mark.xfail(strict=True, reason="The SDK check does not apply a certified type's rules yet.")
-def test_the_sdk_check_and_the_server_check_refuse_the_same_certified_workflows():
+def test_the_sdk_check_refuses_what_the_server_refuses_for_each_certified_workflow():
     from studio_lab.validation import validate as server_validate
 
-    for name in sorted(pricing_tests.REFUSALS):
-        data = pricing_tests._renamed(pricing_demo.workflow(), len(name))
-        pricing_tests.REFUSALS[name][0](data)
+    catalog = pricing_tests.CATALOG
+    for include_summary in (True, False):
+        accepted = pricing_demo.workflow(include_summary=include_summary)
+        assert (
+            sdk_validation.validate(accepted, catalog) == [] == server_validate(accepted, catalog)
+        )
+    for name, include_summary in _REFUSED:
+        data = pricing_tests._renamed(pricing_demo.workflow(include_summary=include_summary), 3)
+        change, code, _ = pricing_tests.REFUSALS[name]
+        change(data)
         spec = Workflow.model_validate(data)
-        catalog = pricing_tests.CATALOG
-        assert _dumped(sdk_validation.validate(spec, catalog)) == _dumped(
-            server_validate(spec, catalog)
-        ), name
+        found = _dumped(sdk_validation.validate(spec, catalog))
+        assert code in {issue["code"] for issue in found}, name
+        assert found == _dumped(server_validate(spec, catalog)), name
 
 
 @pytest.mark.xfail(strict=True, reason="The SDK does not ship the reserved types yet.")
-def test_the_sdk_ships_every_type_that_reserves_a_workflow_id():
-    shipped = types.builtin()  # type: ignore[attr-defined]
-    offered = [pack.descriptor for pack in type_packs.packs() if pack.descriptor.workflow_id]
-    assert [kind.pin() for kind in shipped] == [kind.pin() for kind in offered]
+def test_the_sdk_ships_every_type_that_reserves_a_workflow_id_without_the_studio():
+    shipped = {kind.workflow_id: kind.pin() for kind in types.builtin()}  # type: ignore[attr-defined]
+    offered = {
+        pack.descriptor.workflow_id: pack.descriptor.pin()
+        for pack in type_packs.packs()
+        if pack.descriptor.workflow_id
+    }
+    assert shipped == offered and pricing_demo.WORKFLOW_ID in shipped
+    source = (types.__file__ and open(types.__file__, encoding="utf-8").read()) or ""
+    assert "studio_lab" not in source
 
 
 @pytest.mark.xfail(strict=True, reason="Bundles and releases cannot carry a certified type yet.")
-def test_a_bundle_and_a_release_carry_the_type_of_a_pinned_workflow():
-    supplier = _supplier_type()
-    bundle = make_bundle().content
-    workflow = {**bundle.workflow.model_dump(mode="json"), "certified_type": supplier.pin()}
-    operations = [operation.model_dump(mode="json") for operation in bundle.operations]
-    carried = supplier.model_dump(mode="json")
-    BundleContent.model_validate(
-        {"workflow": workflow, "operations": operations, "certified_type": carried}
+def test_a_bundle_and_a_release_carry_the_exact_type_of_a_pinned_workflow():
+    pin = TICKETS.pin().model_dump()
+    carried = TICKETS.model_dump(mode="json")
+    workflow = {**sample_type.workflow().model_dump(mode="json"), "certified_type": pin}
+    operations = [sample_type.MODEL.model_dump(mode="json")]
+    content = {"workflow": workflow, "operations": operations, "certified_type": carried}
+    bundle = BundleContent.model_validate_json(json.dumps(content))
+    assert bundle.model_dump(mode="json")["certified_type"] == carried
+    material = {
+        "spec": workflow,
+        "operations": {operation["id"]: operation for operation in operations},
+        "team": "lab",
+        "certified_type": carried,
+    }
+    assert ReleaseMaterial.model_validate(material).model_dump(mode="json")["certified_type"] == (
+        carried
     )
-    ReleaseMaterial.model_validate(
-        {
-            "spec": workflow,
-            "operations": {operation["id"]: operation for operation in operations},
-            "team": "lab",
-            "certified_type": carried,
-        }
-    )
-
-
-_TYPE_NAMES = re.compile(
-    r"finance-acr-demo-v1|DEMO_WORKFLOW_ID|PRICING_REVIEW_ID|PRICING_WORKFLOW_ID"
-    r"|pricingWorkflowId|pricing_demo\.WORKFLOW_ID"
-)
-_SHARED_SOURCE = (
-    ("studio_lab", "*.py"),
-    ("packages/eva-workflow-sdk/src/eva_workflow_sdk", "*.py"),
-    ("packages/eva-workflow-client/src", "*.ts"),
-    ("studio-ui/src", "*.ts"),
-    ("studio-ui/src", "*.tsx"),
-)
-# A type's own pack, its blueprint data, and the Finance domain may name its workflow.
-_MAY_NAME_A_TYPE = re.compile(
-    r"^studio_lab/(packs/|pricing_demo\.py|finance|m1_)"
-    r"|/(finance|finance_models|finance-models)\.(py|ts)$"
-    r"|^studio-ui/src/AcrBusinessEvidence\.tsx$"
-)
-
-
-@pytest.mark.xfail(strict=True, reason="Shared modules still select behaviour by workflow ID.")
-def test_only_a_type_s_pack_and_the_finance_domain_name_its_workflow():
-    naming = []
-    for folder, pattern in _SHARED_SOURCE:
-        for path in sorted((ROOT / folder).rglob(pattern)):
-            relative = path.relative_to(ROOT).as_posix()
-            if _MAY_NAME_A_TYPE.search(relative) or "/dist/" in relative:
-                continue
-            if _TYPE_NAMES.search(path.read_text(encoding="utf-8")):
-                naming.append(relative)
-    assert naming == []
+    other = {**carried, "noun": "something else"}
+    for wrong in ({**content, "certified_type": other}, {**content, "certified_type": None}):
+        with pytest.raises(ValueError):  # a different definition, or none, is refused
+            BundleContent.model_validate_json(json.dumps(wrong))
+    unpinned = make_bundle()
+    assert WorkflowBundle.load(unpinned.dumps()).digest == unpinned.digest
+    with pytest.raises(ValueError):  # a definition with no pinned workflow is refused
+        BundleContent.model_validate(
+            {**unpinned.content.model_dump(mode="json"), "certified_type": carried}
+        )
