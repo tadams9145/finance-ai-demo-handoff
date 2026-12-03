@@ -9,6 +9,7 @@ from fastapi.testclient import TestClient
 from examples.supplier_approval.build_bundle import make_bundle
 from studio_lab import pricing_demo, type_packs
 from studio_lab.api import create_app
+from studio_lab.contracts import Workflow
 from studio_lab.demo_identities import PERMISSIONS, seed_demo
 from studio_lab.runtime import Studio
 from studio_tests.pricing_fixtures import qualify_pricing_draft
@@ -231,3 +232,100 @@ def test_suspending_a_version_is_not_a_release_power_that_excludes_building():
     assert {"approve_tool", "activate", "manage_releases"} <= owner
     without = set(entra.PERMISSIONS["release-owner"]) - {"manage_releases"}
     assert without & entra._RELEASING == {"approve_tool", "activate"}
+
+
+def _documents(studio):
+    with studio.lock:
+        return set(studio.db.execute("SELECT kind, id, team, digest FROM documents").fetchall())
+
+
+def _logic_workflow(raw):
+    """A developer's schema-4 workflow built on a published rule; returns it and its bundle."""
+    from studio_tests.test_custom_logic_runtime import (
+        create_workflow,
+        publish_rule,
+        save_rule,
+        save_workflow,
+        support,
+    )
+
+    developer = raw["developer"]
+    draft = save_rule(developer, support(), workflow=None)
+    assert draft.status_code == 200, draft.text
+    frozen = publish_rule(developer, draft.json())
+    assert frozen.status_code == 200, frozen.text
+    workflow = create_workflow(frozen.json())
+    saved = save_workflow(developer, workflow)
+    assert saved.status_code == 200, saved.text
+    bundle = developer.get(f"/api/workflows/{workflow['id']}/bundle")
+    assert bundle.status_code == 200, bundle.text
+    return frozen.json(), bundle.json()
+
+
+def test_analyst_cannot_save_a_logic_workflow_on_the_logic_route(lab):
+    from studio_tests.test_custom_logic_runtime import create_workflow
+
+    studio, _sdk, raw = lab
+    frozen, _bundle = _logic_workflow(raw)
+    workflow = create_workflow(frozen, "analyst-intake")
+    before = _documents(studio)
+
+    _refused(
+        raw["analyst"].put(
+            f"/api/logic/workflows/{workflow['id']}", json={"spec": workflow, "revision": 0}
+        )
+    )
+
+    assert studio.get("draft", workflow["id"], "lab", required=False) is None
+    assert _documents(studio) == before
+
+
+def test_analyst_cannot_import_a_logic_workflow(lab):
+    studio, _sdk, raw = lab
+    _frozen, bundle = _logic_workflow(raw)
+    workflow_id = bundle["content"]["workflow"]["id"]
+    with studio.lock, studio.db:
+        studio.db.execute(
+            "DELETE FROM documents WHERE kind IN ('draft', 'draft_governance') AND id=?",
+            (workflow_id,),
+        )
+    before = _documents(studio)
+
+    _refused(raw["analyst"].post("/api/logic/import", json={"document": bundle}))
+
+    assert studio.get("draft", workflow_id, "lab", required=False) is None
+    assert _documents(studio) == before
+
+
+def test_analyst_cannot_save_the_pricing_review_under_another_workflow_id(lab):
+    studio, sdk, raw = lab
+    spec = pricing_demo.workflow().model_copy(update={"id": "pricing-review-copy"})
+    assert type_packs.certified_type_of(spec) is None
+    before = _documents(studio)
+
+    _refused(
+        raw["analyst"].put(
+            f"/api/workflows/{spec.id}", json={"spec": spec.model_dump(mode="json"), "revision": 0}
+        )
+    )
+    _sdk_refused(lambda: sdk["analyst"].save(spec, 0))
+
+    assert studio.get("draft", spec.id, "lab", required=False) is None
+    assert _documents(studio) == before
+
+
+def test_analyst_cannot_publish_the_seeded_service_brief_draft(lab):
+    studio, sdk, raw = lab
+    draft = studio.get("draft", "service-brief", "lab")
+    assert type_packs.certified_type_of(Workflow.model_validate(draft["spec"])) is None
+    before = _documents(studio)
+
+    _refused(
+        raw["analyst"].post(
+            "/api/workflows/service-brief/publish", json={"revision": draft["revision"]}
+        )
+    )
+    _sdk_refused(lambda: sdk["analyst"].publish("service-brief", draft["revision"]))
+
+    assert studio.items("release", "lab") == []
+    assert _documents(studio) == before
