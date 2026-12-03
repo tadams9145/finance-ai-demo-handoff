@@ -26,6 +26,8 @@ _TEMPLATES = {
         "BACKEND.md": "BACKEND.md",
     },
 }
+# The pricing review refuses a stale source, so its Python project makes each request fresh.
+_PRICING_WORKFLOW_ID = "finance-acr-demo-v1"
 
 
 def _pretty_json(value: object) -> str:
@@ -69,6 +71,11 @@ def generate_integration_project(
         (".gitignore", "gitignore.txt"),
     ):
         project[name] = root.joinpath("common", template).read_text(encoding="utf-8")
+    if language == "python" and contract.release.workflow_id == _PRICING_WORKFLOW_ID:
+        project["pricing_request.py"] = source.joinpath("pricing_request.py.txt").read_text(
+            encoding="utf-8"
+        )
+        project["README.md"] += source.joinpath("PRICING.md").read_text(encoding="utf-8")
     return project
 
 

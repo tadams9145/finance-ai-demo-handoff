@@ -600,6 +600,7 @@ def create_app(
                 raise Denied(
                     "release_integrity", "The published version failed its integrity check.", 409
                 ) from None
+            governance.require_active(service, team, release_id)
         return contract
 
     @app.get("/api/releases/{release_id}/contract")
@@ -608,7 +609,10 @@ def create_app(
 
     @app.get("/api/releases/{release_id}/integration")
     def release_integration(
-        release_id: str, request: Request, team: Team, language: Literal["python", "typescript"]
+        release_id: str,
+        request: Request,
+        team: Team,
+        language: Literal["python", "typescript"] = "python",
     ) -> IntegrationProjectResponse:
         contract = read_release_contract(release_id, request, team)
         return IntegrationProjectResponse.model_validate(
