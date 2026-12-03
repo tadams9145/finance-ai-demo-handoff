@@ -117,7 +117,7 @@ def create_app(
     service: Studio, *, fixture_access: dict[str, tuple[str, str]] | None = None
 ) -> FastAPI:
     app = AuditedAPI(
-        title="EVA Studio · synthetic API",
+        title="Workflow Studio · synthetic API",
         version=__version__,
         docs_url=None,
         redoc_url=None,

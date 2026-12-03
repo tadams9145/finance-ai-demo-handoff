@@ -13,8 +13,8 @@ from studio_lab.runtime import Studio  # noqa: E402
 
 HTML = """<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width">
-<title>EVA offline API reference</title><link rel="stylesheet" href="reference.css">
-<main><p>EVA Studio · synthetic and offline</p><h1>API reference</h1>
+<title>Workflow Studio offline API reference</title><link rel="stylesheet" href="reference.css">
+<main><p>Workflow Studio · synthetic and offline</p><h1>API reference</h1>
 <p>Generated from the packaged runtime. Dynamic workflow payloads still require the
 immutable release contract and runtime validation. This reference grants no permissions.</p>
 <p><a href="../index.html#/api">Open Studio</a> · <a href="openapi.json">OpenAPI JSON</a>

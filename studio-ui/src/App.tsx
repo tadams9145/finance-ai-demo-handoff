@@ -475,7 +475,7 @@ function StudioApp() {
         : view === "build"
           ? spec.name
           : workspaceViews.find((item) => item.id === view)?.label;
-    document.title = `${page} | EVA Studio`;
+    document.title = `${page} | Workflow Studio`;
   }, [loading, spec?.name, view]);
   const operations = useMemo(
     () =>
@@ -1451,12 +1451,12 @@ function StudioApp() {
         <a
           className="brand"
           href={workspaceHash({ view: "build", workflowId: spec?.id })}
-          aria-label="EVA Studio home"
+          aria-label="Workflow Studio home"
         >
           <span className="brand-mark">
             <WorkflowIcon size={17} aria-hidden="true" />
           </span>
-          <strong className="brand-wordmark">EVA Studio</strong>
+          <strong className="brand-wordmark">Workflow Studio</strong>
         </a>
         {!loading && spec && (
           <div className="product-context">

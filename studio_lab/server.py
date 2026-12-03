@@ -307,8 +307,10 @@ def run_server(
         stack.callback(stop)
         if not no_worker:
             worker.start()
+        # The existing Finance desk launcher uses the legacy readiness banner.
+        title = "Workflow Studio" if demo else "EVA Studio"
         print(
-            f"EVA Studio: http://127.0.0.1:{port} · synthetic data only · Ctrl-C to stop",
+            f"{title}: http://127.0.0.1:{port} · synthetic data only · Ctrl-C to stop",
             flush=True,
         )
         if access:
