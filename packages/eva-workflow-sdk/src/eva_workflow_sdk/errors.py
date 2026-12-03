@@ -22,6 +22,7 @@ _CODES_BY_STATUS = {
         "review_denied",
         "checkpoint_scope",
         "worker_fenced",
+        "uncertified_workflow",
     },
     404: {"unavailable"},
     409: {
@@ -142,6 +143,7 @@ _REJECTED = {
     "review_conflict",
     "review_not_waiting",
     "release_inactive",
+    "uncertified_workflow",
 }
 
 _REJECTED.update(
@@ -222,6 +224,10 @@ _MESSAGES = {
         "This version, or a version it uses, is not active. Ask a release owner to check it."
     ),
     "draft_conflict": "Read the latest saved draft before editing it again.",
+    "uncertified_workflow": (
+        "This role can build certified workflow types only. "
+        "Choose a certified type, or ask a developer."
+    ),
     "idempotency_conflict": "Inspect the request already associated with this key.",
     "review_conflict": "Inspect the existing review and its decision.",
     "review_expired": "Inspect the current review status before proceeding.",

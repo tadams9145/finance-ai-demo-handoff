@@ -40,6 +40,7 @@ from . import (
     logic_extensions,
     pricing_cases,
     reviews,
+    type_packs,
 )
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
@@ -135,9 +136,22 @@ class Studio:
         self._event_key = cursor_key(self._mac_key, self._store_id)
         for team in ("lab", "other"):
             for subject, permissions in {
-                "author": ["read", "author", "publish", "submit", "synthetic_ledger_write"],
+                "author": [
+                    "read",
+                    "author",
+                    "author_uncertified",
+                    "publish",
+                    "submit",
+                    "synthetic_ledger_write",
+                ],
                 "approver": ["read", "approve_tool"],
-                "publisher": ["read", "publish", "activate", "manage_releases"],
+                "publisher": [
+                    "read",
+                    "publish",
+                    "author_uncertified",
+                    "activate",
+                    "manage_releases",
+                ],
                 "grant_admin": ["read", "manage_grants"],
                 "reviewer": ["read", "review"],
                 "observer": ["read"],
@@ -477,9 +491,10 @@ class Studio:
             if logic:
                 reviews.authorize(self, team, actor, "author")
             preview = self.import_preview(team, document, logic=logic, actor=actor)
+            spec = Workflow.model_validate(preview["workflow"])
+            self._authorize_type(team, actor, spec)
             if not preview["valid"]:
                 raise Denied("invalid_workflow", "Resolve the workflow issues before importing.")
-            spec = Workflow.model_validate(preview["workflow"])
             if self.get("draft", spec.id, team, required=False):
                 raise Denied(
                     "workflow_exists",
@@ -562,6 +577,7 @@ class Studio:
     ) -> dict[str, Any]:
         with self.lock:
             reviews.authorize(self, team, actor, "author")
+            self._authorize_type(team, actor, spec)
             if spec.schema_version == 4:
                 custom_logic.workflow_access(self, team, actor, spec)
                 child_calls.verify_releases(self, team, spec, author=actor)
@@ -601,6 +617,7 @@ class Studio:
                     "draft_conflict", "Save and validate the latest draft before publishing.", 409
                 )
             spec = Workflow.model_validate(draft["spec"])
+            self._authorize_type(team, actor, spec)
             if spec.schema_version == 4:
                 custom_logic.workflow_access(self, team, actor, spec, qualify=True)
                 child_calls.verify_releases(self, team, spec, author=actor)
@@ -654,6 +671,7 @@ class Studio:
                     ) from None
             with finance.transaction(self):
                 reviews.authorize(self, team, actor, "publish")
+                self._authorize_type(team, actor, spec)
                 for op in pinned.values():
                     self._assert_approved(team, Operation.model_validate(op))
                 governance.publication(self, team, record, actor, revision)
@@ -668,6 +686,22 @@ class Studio:
                         {"release_digest": record["digest"], "pin": finance_pin},
                     )
             return record
+
+    def _authorize_type(self, team: str, actor: str, spec: Workflow) -> None:
+        """A workflow that is not a certified type needs the right to author any workflow."""
+        if type_packs.certified_type_of(spec) is not None:
+            return
+        try:
+            reviews.authorize(self, team, actor, "author_uncertified")
+        except Denied as error:
+            if error.code != "permission_denied":
+                raise
+            raise Denied(
+                "uncertified_workflow",
+                "This role can build certified workflow types only. "
+                "Choose a certified type, or ask a developer.",
+                403,
+            ) from None
 
     def release(self, team: str, release_id: str) -> dict[str, Any]:
         release = self.get("release", release_id, team)

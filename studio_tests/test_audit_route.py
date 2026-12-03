@@ -23,7 +23,7 @@ def test_audit_lists_governance_actions_newest_first(tmp_path):
         assert recent[:3] == [
             ("quarantine", "release-owner"),
             ("activate", "release-owner"),
-            ("publish", "analyst"),
+            ("publish", "developer"),
         ]
         assert set(recent[3:]) == {("approve", "release-owner")}
         assert {r["target"] for r in records[:3]} == {release_id}

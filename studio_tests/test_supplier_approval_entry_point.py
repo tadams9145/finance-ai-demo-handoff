@@ -4,7 +4,8 @@ import ast
 import inspect
 from contextlib import ExitStack
 
-from eva_workflow_sdk import Client
+import pytest
+from eva_workflow_sdk import Client, StudioRequestError
 from fastapi.testclient import TestClient
 
 from examples.supplier_approval import consumer
@@ -49,6 +50,36 @@ def test_supplier_entry_point_runs_with_demo_identities(tmp_path, forbid_network
         assert report["rejected_status"] == "rejected"
         assert report["stale_reason"] == "stale_source"
         assert report["forbidden_attempts"] == 0
+    finally:
+        service.close()
+
+
+def test_supplier_entry_point_refuses_the_analyst_as_builder(tmp_path):
+    service = Studio(tmp_path / "supplier-analyst.sqlite")
+    try:
+        demo_identities.seed_demo(service, "lab")
+        codes = {role: f"synthetic-{role}-code" for role in demo_identities.PERMISSIONS}
+        app = create_app(
+            service, fixture_access={code: ("lab", role) for role, code in codes.items()}
+        )
+        with ExitStack() as stack:
+            clients = {}
+            for role, code in codes.items():
+                client = Client(stack.enter_context(TestClient(app)))
+                client.sign_in_fixture(code)
+                clients[role] = client
+            with pytest.raises(StudioRequestError) as refused:
+                consumer.run_demo(
+                    make_bundle(),
+                    developer=clients["analyst"],
+                    release_owner=clients["release-owner"],
+                    requester=clients["requester"],
+                    reviewer=clients["reviewer"],
+                )
+        assert (refused.value.code, refused.value.outcome) == ("uncertified_workflow", "rejected")
+        workflow = make_bundle().content.workflow
+        assert service.get("draft", workflow.id, "lab", required=False) is None
+        assert service.items("release", "lab", -1) == []
     finally:
         service.close()
 

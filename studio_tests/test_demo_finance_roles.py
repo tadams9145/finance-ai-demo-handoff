@@ -29,7 +29,7 @@ def test_demo_finance_grants_and_permissions_are_both_required(tmp_path):
             assert role in {grant["subject"] for grant in policy["roles"]}
 
         owner = clients["release-owner"]
-        release = install(clients["analyst"], approver=owner, activator=owner)
+        release = install(clients["developer"], approver=owner, activator=owner)
         requester, reviewer = clients["requester"], clients["reviewer"]
         dossier = finance_domain.example_dossier(studio.clock())
         source = FinanceClient(requester).update_case(

@@ -338,7 +338,7 @@ def test_under_minimum_and_non_demo_case_runs_are_refused(studio: Studio) -> Non
         CaseRunRequest(revision=revision, cases=pricing_demo.example_cases()[:2])
     other = finance_domain.business_workflow()
     other.id = "another-pricing-copy"
-    other_revision = studio.save(TEAM, other, 0, actor="analyst")["revision"]
+    other_revision = studio.save(TEAM, other, 0, actor="developer")["revision"]
     refused(
         lambda: run_tests(
             studio,

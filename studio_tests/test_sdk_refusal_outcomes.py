@@ -17,16 +17,16 @@ def test_invalid_workflow_publish_is_rejected_without_creating_release(tmp_path)
     studio = Studio(tmp_path / "refusals.sqlite")
     try:
         seed_demo(studio, "lab")
-        code = "synthetic-analyst-code"
-        app = create_app(studio, fixture_access={code: ("lab", "analyst")})
+        code = "synthetic-developer-code"
+        app = create_app(studio, fixture_access={code: ("lab", "developer")})
         with TestClient(app) as transport:
-            analyst = Client(transport)
-            analyst.sign_in_fixture(code)
+            developer = Client(transport)
+            developer.sign_in_fixture(code)
             spec = make_bundle().content.workflow.model_copy(update={"edges": []})
-            draft = analyst.save(spec, 0)
+            draft = developer.save(spec, 0)
 
             with pytest.raises(StudioRequestError) as refused:
-                analyst.publish(spec.id, draft["revision"])
+                developer.publish(spec.id, draft["revision"])
 
         assert studio.items("release", "lab") == []
         assert (refused.value.code, refused.value.status_code) == ("invalid_workflow", 422)
@@ -51,7 +51,7 @@ INACTIVE = "This version, or a version it uses, is not active. Ask a release own
 def _supplier_release(studio, stack):
     """Publish the supplier example without activating it; return its clients and release."""
     seed_demo(studio, "lab")
-    codes = {role: f"synthetic-{role}-code" for role in ("analyst", "release-owner", "requester")}
+    codes = {role: f"synthetic-{role}-code" for role in ("developer", "release-owner", "requester")}
     app = create_app(studio, fixture_access={code: ("lab", role) for role, code in codes.items()})
     clients = {}
     for role, code in codes.items():
@@ -60,10 +60,10 @@ def _supplier_release(studio, stack):
         clients[role] = client
     bundle = make_bundle()
     workflow = bundle.content.workflow
-    draft = clients["analyst"].import_bundle(bundle)
+    draft = clients["developer"].import_bundle(bundle)
     for operation in bundle.content.operations:
         clients["release-owner"].approve(operation.id)
-    release = clients["analyst"].publish(workflow.id, draft["revision"])
+    release = clients["developer"].publish(workflow.id, draft["revision"])
     return clients, release["id"], workflow.example_input
 
 

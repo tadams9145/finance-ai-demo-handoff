@@ -42,8 +42,8 @@ ROLE_LABELS = {
     "reviewer": "Reviewer",
 }
 # Rights that may never be held together: whoever builds a release may not approve
-# its tools or activate it.
-_AUTHORING = frozenset({"author", "publish"})
+# its tools or activate it. Authoring an uncertified workflow is building one too.
+_AUTHORING = frozenset({"author", "author_uncertified", "publish"})
 _RELEASING = frozenset({"approve_tool", "activate", "manage_releases"})
 # Hosted responses keep each code but describe it without local-fixture wording.
 HOSTED_MESSAGES = {

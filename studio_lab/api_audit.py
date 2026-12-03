@@ -93,6 +93,7 @@ _TYPED_NOTES = {
     "/api/review-status/{review_id}": "Uses the access rule of GET /api/reviews/{review_id}. can_decide and blocker describe whether a correct decision by an entitled reviewer would be accepted at checked_at; blocker reports the first of not_pending, release_inactive, review_expired and evidence_stale. decide_by is the earlier of the expiry and the evidence limit while the review is pending.",
     "/api/audit": "Lists security audit records for the caller's workspace, newest first. limit is 1 to 100 and defaults to 50.",
 }
+_UNCERTIFIED = "Saving or importing a workflow that is not a certified type also requires author_uncertified. Refused with uncertified_workflow and nothing is written."
 _REFUSAL_NOTES = {
     (
         "post",
@@ -106,6 +107,19 @@ _REFUSAL_NOTES = {
         "post",
         "/api/runs",
     ): "A retry with an accepted request key returns its saved run. A new request for a version that is not active is refused with release_inactive and nothing is written.",
+    **{
+        route: _UNCERTIFIED
+        for route in (
+            ("put", "/api/workflows/{workflow_id}"),
+            ("put", "/api/logic/workflows/{workflow_id}"),
+            ("post", "/api/imports"),
+            ("post", "/api/logic/import"),
+        )
+    },
+    (
+        "post",
+        "/api/workflows/{workflow_id}/publish",
+    ): "Publishing a workflow that is not a certified type also requires author_uncertified. Refused with uncertified_workflow and nothing is written.",
 }
 
 

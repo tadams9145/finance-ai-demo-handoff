@@ -69,7 +69,7 @@ def workspace(tmp_path, stack: ExitStack, name: str = "workspace") -> Workspace:
     return Workspace(studio, clock, roles)
 
 
-def supplier_release(space: Workspace, *, builder: str = "analyst") -> tuple[str, dict]:
+def supplier_release(space: Workspace, *, builder: str = "developer") -> tuple[str, dict]:
     """Import, approve and publish the supplier example; return its release and inputs."""
     bundle = make_bundle()
     workflow = bundle.content.workflow
@@ -181,7 +181,7 @@ def test_release_owner_suspends_and_restores_a_version(tmp_path):
             space["requester"].client.submit_run(release_id, inputs, key="restored-0001")
         assert still_inactive.value.code == "release_inactive"
         with pytest.raises(StudioRequestError) as author_refused:
-            space["analyst"].client.activate(release_id)
+            space["developer"].client.activate(release_id)
         assert author_refused.value.code == "permission_denied"
         space["release-owner"].client.activate(release_id)
         assert statuses(space)[release_id] == "active"
