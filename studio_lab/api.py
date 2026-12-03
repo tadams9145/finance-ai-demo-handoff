@@ -35,6 +35,7 @@ from . import (
     logic_assistance_api,
     pricing_cases,
     pricing_demo,
+    review_deadlines,
     reviews,
 )
 from .api_audit import AuditedAPI
@@ -48,6 +49,7 @@ from .api_models import (
     IntegrationProjectResponse,
     OperationRecord,
     ReleaseSummary,
+    ReviewStatus,
     RunSummary,
     SessionResponse,
     ValidationRecord,
@@ -431,33 +433,51 @@ def create_app(
     def capabilities(team: Team) -> Capabilities:
         return runtime_capabilities()
 
+    def visible_reviews(team: str, actor: str) -> list[dict[str, Any]]:
+        reviews.authorize(service, team, actor, "read")
+        visible = []
+        for r in service.items("review", team):
+            packet = r["packet"]
+            if packet["workflow_id"] not in {
+                finance.WORKFLOW_ID,
+                pricing_demo.WORKFLOW_ID,
+            } or may_read_run(team, actor, service.get("run", packet["run_id"], team)):
+                visible.append(reviews.record(service, team, packet["id"]))
+        return visible
+
+    def readable_review(team: str, actor: str, review_id: str) -> dict[str, Any]:
+        reviews.authorize(service, team, actor, "read")
+        review = reviews.record(service, team, review_id)
+        packet = review["packet"]
+        if packet["workflow_id"] in {finance.WORKFLOW_ID, pricing_demo.WORKFLOW_ID}:
+            authorize_run_read(team, actor, service.get("run", packet["run_id"], team))
+        return review
+
     @app.get("/api/reviews", response_model=list[ReviewRecord], response_model_exclude_unset=True)
     def review_inbox(request: Request, team: Team) -> list[dict[str, Any]]:
         with service.lock:
-            actor = subject(request)
-            reviews.authorize(service, team, actor, "read")
-            visible = []
-            for r in service.items("review", team):
-                packet = r["packet"]
-                if packet["workflow_id"] not in {
-                    finance.WORKFLOW_ID,
-                    pricing_demo.WORKFLOW_ID,
-                } or may_read_run(team, actor, service.get("run", packet["run_id"], team)):
-                    visible.append(reviews.record(service, team, packet["id"]))
-            return visible
+            return visible_reviews(team, subject(request))
 
     @app.get(
         "/api/reviews/{review_id}", response_model=ReviewRecord, response_model_exclude_unset=True
     )
     def review_packet(review_id: str, request: Request, team: Team) -> dict[str, Any]:
         with service.lock:
-            actor = subject(request)
-            reviews.authorize(service, team, actor, "read")
-            review = reviews.record(service, team, review_id)
-            packet = review["packet"]
-            if packet["workflow_id"] in {finance.WORKFLOW_ID, pricing_demo.WORKFLOW_ID}:
-                authorize_run_read(team, actor, service.get("run", packet["run_id"], team))
-            return review
+            return readable_review(team, subject(request), review_id)
+
+    @app.get("/api/review-status", response_model=list[ReviewStatus])
+    def review_statuses(request: Request, team: Team) -> list[dict[str, Any]]:
+        with service.lock:
+            return [
+                review_deadlines.entry(service, team, review)
+                for review in visible_reviews(team, subject(request))
+            ]
+
+    @app.get("/api/review-status/{review_id}", response_model=ReviewStatus)
+    def review_status(review_id: str, request: Request, team: Team) -> dict[str, Any]:
+        with service.lock:
+            review = readable_review(team, subject(request), review_id)
+            return review_deadlines.entry(service, team, review)
 
     @app.post(
         "/api/reviews/{review_id}/decisions",

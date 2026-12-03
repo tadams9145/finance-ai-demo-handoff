@@ -127,3 +127,18 @@ class RunSummary(Wire):
     ]
     created_at: str
     reason: Reason | None
+
+
+class ReviewStatus(Wire):
+    """When a review must be decided and whether a decision would be accepted now."""
+
+    review_id: str
+    run_id: str
+    status: Literal["pending", "approved", "rejected", "expired"]
+    release_status: Literal["published", "active", "quarantined"]
+    expires_at: str
+    evidence_valid_until: str | None
+    decide_by: str | None
+    can_decide: bool
+    blocker: Literal["not_pending", "release_inactive", "review_expired", "evidence_stale"] | None
+    checked_at: str
