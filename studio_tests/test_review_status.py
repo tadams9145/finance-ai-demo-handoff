@@ -332,6 +332,42 @@ def test_an_unreadable_finance_run_leaves_only_its_review_out_of_the_list(tmp_pa
         assert space["reviewer"].get(f"/api/review-status/{broken}").status_code in {404, 409}
 
 
+@pytest.mark.parametrize("damage", ["removed", "mismatched"])
+def test_no_deadline_is_reported_without_verified_source_bindings(tmp_path, damage):
+    with ExitStack() as stack:
+        space = workspace(tmp_path, stack, f"source-{damage}")
+        release_id, inputs = supplier_release(space)
+        space["release-owner"].client.activate(release_id)
+        run_id, unbound = waiting_review(space, release_id, inputs, "unbound-0001")
+        _, intact = waiting_review(space, release_id, inputs, "bound-0001")
+        studio = space.studio
+        bindings = [
+            receipt_id
+            for receipt_id in studio.get("run", run_id, "lab")["receipts"].values()
+            if studio.get("receipt_source", receipt_id, "lab", required=False) is not None
+        ]
+        assert bindings
+        if damage == "removed":
+            with studio.lock, studio.db:
+                studio.db.execute(
+                    "DELETE FROM documents WHERE kind='receipt_source' AND id=? AND team='lab'",
+                    (bindings[0],),
+                )
+        else:
+            pinned = studio.get("receipt_source", bindings[0], "lab")
+            studio.put("receipt_source", bindings[0], "lab", {**pinned, "receipt_digest": "0" * 64})
+
+        entries = listed(space)
+        unverifiable(entries[unbound])
+        assert entries[unbound]["release_status"] == "active"
+        assert entries[unbound]["evidence_valid_until"] is None
+        assert entries[unbound]["decide_by"] is None
+        assert status(space, unbound) == entries[unbound]
+        assert refused(space, unbound) == "review_source_unverified"
+        assert entries[intact]["decide_by"] == at(3600)
+        agrees(space, intact, None)
+
+
 def test_evidence_dated_after_the_clock_is_reported_as_stale(tmp_path):
     with ExitStack() as stack:
         space = workspace(tmp_path, stack, "future-evidence")

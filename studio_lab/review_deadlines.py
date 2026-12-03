@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from eva_workflow_sdk.origins import DETERMINISTIC_CONNECTIONS
 
 from . import finance, finance_domain, governance, reviews
-from .contracts import Denied, Operation
+from .contracts import Denied, Operation, digest
 
 if TYPE_CHECKING:
     from .runtime import Studio
@@ -59,9 +59,9 @@ def _source_window(
         if Operation.model_validate(operation).connection not in DETERMINISTIC_CONNECTIONS:
             continue
         pinned = s.get("receipt_source", receipt_id, team, required=False)
-        if pinned is None:
-            # The decision is refused as unverified; that is not a deadline.
-            continue
+        if pinned is None or pinned.get("receipt_digest") != digest(receipt):
+            # The decision is refused as unverified, so no window can be established.
+            raise Denied("review_source_unverified", "The source observation is not verified.", 409)
         as_of = _time(pinned["as_of"])
         window = _join(window, (as_of, as_of + timedelta(seconds=limit)))
     for child_id in run.get("_children", {}).values():
