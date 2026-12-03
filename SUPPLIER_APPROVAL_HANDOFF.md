@@ -62,18 +62,21 @@ crash rehearsal covers actual process-exit failure windows.
 
 ## Use the application against a foreground Studio
 
-Follow the current pilot handoff to start a **fresh, isolated** foreground server
-with `--review-fixtures`. Keep its terminal open and use its displayed author and
-reviewer fixture codes. The application only accepts an explicit loopback URL:
+Start a **fresh, isolated** foreground server with `--demo`, as the demo script
+describes. Keep its terminal open and use its displayed analyst, release-owner,
+requester and reviewer fixture codes. The application only accepts an explicit
+loopback URL:
 
 ```sh
 .venv/bin/python examples/supplier_approval/consumer.py http://127.0.0.1:8788 examples/supplier_approval/workflow.bundle.json
 ```
 
-The two codes are entered at masked prompts, author first, reviewer second. They
-are never command-line arguments or output fields. The author explicitly approves
-the data-only fixture operations during this demo's setup; that local fixture
-approval is separate from the later independent review of a supplier request.
+The four codes are entered at masked prompts in this order: analyst, release owner,
+requester, reviewer. The server also prints a developer code, which is not used.
+They are never command-line arguments or output fields. The analyst imports and
+publishes the workflow. The release owner approves the data-only fixture operations
+and activates the version; that approval is separate from the later independent
+review of a supplier request. The requester submits and the reviewer decides.
 
 The consumer uses stable submission/decision keys. Repeating it against the same
 unchanged workspace inspects the same runs and decisions. A changed example is

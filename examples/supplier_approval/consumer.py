@@ -2,6 +2,7 @@
 
 Supply the analyst, release-owner, requester and reviewer fixture access codes
 in that order on standard input. Studio prints the codes in the server terminal.
+It also prints a developer code, which this example does not use.
 """
 
 import argparse
