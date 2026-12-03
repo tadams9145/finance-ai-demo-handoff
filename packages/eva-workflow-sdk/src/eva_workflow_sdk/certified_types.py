@@ -2,45 +2,59 @@
 
 A certified type names the blocks a workflow may contain (its roles) and the graphs it
 accepts (its variants). `structure` reports every way a workflow departs from its type,
-whatever its block IDs are. Every certified type has exactly one review, which every saved
-result follows, and at most one AI draft, which only the reviewer sees and nothing else reads.
-Both are checked when the type is defined, so no certified workflow can be built without them.
+whatever its block IDs are.
+
+Every certified type keeps the same policy, and a type that breaks it cannot be defined:
+each variant is a valid graph in which exactly one review comes before every saved result,
+the saved result carries exactly what the reviewer saw, and at most one block writes an AI
+draft, which is the step just before the review and is read by no block. `check_parts`
+then holds the actual operations to that policy: the block marked as the AI draft, and no
+other, runs an operation that writes one.
 
 A workflow belongs to a type through the pin it carries, or because the type reserves its
 workflow ID. A block is matched to its role by its kind and, for an operation or a rule, by
 which one it runs. A type therefore has at most one condition, one review, one saved result,
-and one block for each operation or rule.
+and one block for each operation or rule. A rule block accepts any version of its rule;
+whether that version was approved by a second person is checked where approvals are kept.
 """
 
 from collections.abc import Iterable
+from functools import cached_property
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import ConfigDict, Field, model_validator
 
-from .contracts import Issue, Name, Node, Wire, Workflow, digest
+from .contracts import Issue, Name, Node, Operation, TypePin, Wire, Workflow, digest, encoded
+from .logic_contract import ReleaseNumber
+from .origins import classify_origin
 
-Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 Label = Annotated[str, Field(min_length=1, max_length=40)]
 Sentence = Annotated[str, Field(min_length=1, max_length=200)]
 
-# The review packet field that carries the one labelled AI draft.
+# The review packet field that carries the one labelled AI draft. No block may map into it.
 AI_DRAFT_FIELD = "ai_summary"
+
+# Refusals of the graph check that depend on the operations, which a type does not carry.
+_NEEDS_PARTS = frozenset(
+    {
+        "operation_unavailable",
+        "bindings",
+        "binding_field",
+        "binding_type",
+        "condition_type",
+        "dependency_schema",
+    }
+)
 
 
 class TypeUnavailable(ValueError):
-    """A workflow names a certified type that is unknown here or does not match its pin."""
-
-
-class TypePin(Wire):
-    """What a workflow carries to say which certified type it was built as."""
-
-    id: Name
-    version: Annotated[int, Field(ge=1)]
-    digest: Digest
+    """A workflow names a certified type that is unknown, ambiguous or not the pinned one."""
 
 
 class TypeRole(Wire):
     """One block a workflow of this type may contain."""
+
+    model_config = ConfigDict(frozen=True)
 
     role: Name
     node: Name  # this block's ID in every variant
@@ -48,7 +62,7 @@ class TypeRole(Wire):
     detail: Sentence  # one line of help beside the block in the palette
     kind: Literal["condition", "operation", "review", "publish", "logic"]
     operation: Name | None = None
-    logic_id: Name | None = None  # a rule block accepts any approved version of this rule
+    logic_id: Name | None = None  # a rule block accepts any version of this rule
     required: bool = True
     ai_draft: bool = False
     connect: Sentence  # one way to connect this block correctly
@@ -71,16 +85,18 @@ class TypeRole(Wire):
 
 
 class CertifiedType(Wire):
+    model_config = ConfigDict(frozen=True)
+
     schema_version: Literal[1] = 1
     id: Name
-    version: Annotated[int, Field(ge=1)]
+    version: ReleaseNumber
     label: Label
     noun: Label  # how a refusal names a workflow of this type, such as "pricing review"
     description: Annotated[str, Field(max_length=400)] = ""
     workflow_id: Name | None = None  # set when the type accepts exactly one workflow ID
     code_prefix: Name = "type"  # refusal codes are "<prefix>_block_missing" and so on
-    roles: Annotated[list[TypeRole], Field(min_length=2, max_length=12)]
-    variants: Annotated[list[Workflow], Field(min_length=1, max_length=4)]
+    roles: Annotated[tuple[TypeRole, ...], Field(min_length=2, max_length=12, strict=False)]
+    variants: Annotated[tuple[Workflow, ...], Field(min_length=1, max_length=4, strict=False)]
 
     @model_validator(mode="after")
     def coherent(self) -> "CertifiedType":
@@ -98,8 +114,9 @@ class CertifiedType(Wire):
             raise ValueError("A certified type has at most one AI draft.")
         by_node = {role.node: role for role in self.roles}
         review = next(role for role in self.roles if role.kind == "review")
-        save = next(role for role in self.roles if role.kind == "publish")
         draft = next((role for role in self.roles if role.ai_draft), None)
+        optional = {role.node for role in self.roles if not role.required}
+        seen: set[str] = set()
         optional_sets = []
         for variant in self.variants:
             if self.workflow_id is not None and variant.id != self.workflow_id:
@@ -109,6 +126,10 @@ class CertifiedType(Wire):
                 self.variants[0].schema_version,
             ):
                 raise ValueError("Every variant has the same request fields.")
+            faults = {issue.code for issue in _graph_issues(variant)} - _NEEDS_PARTS
+            if faults:
+                # One review before every saved result, exact reviewed fields, no loop.
+                raise ValueError(f"A variant is not a valid reviewed workflow: {sorted(faults)}.")
             present = {node.id for node in variant.nodes}
             if not present <= set(by_node) or any(
                 role.required and role.node not in present for role in self.roles
@@ -117,9 +138,8 @@ class CertifiedType(Wire):
             for node in variant.nodes:
                 if _key(node) != by_node[node.id].key():
                     raise ValueError("A variant block does not match its role.")
-            edges = {(edge.source, edge.port, edge.target) for edge in variant.edges}
-            if (review.node, "approved", save.node) not in edges:
-                raise ValueError("Approval leads to the saved result.")
+                if node.kind == "review" and AI_DRAFT_FIELD in node.bindings:
+                    raise ValueError("The AI draft's place in the review packet is reserved.")
             if draft is not None and draft.node in present:
                 if [e.source for e in variant.edges if e.target == review.node] != [draft.node]:
                     raise ValueError("The AI draft is the step just before the review.")
@@ -129,23 +149,44 @@ class CertifiedType(Wire):
                     for binding in node.bindings.values()
                 ):
                     raise ValueError("No block may read the AI draft.")
-            optional_sets.append(frozenset(present - {r.node for r in self.roles if r.required}))
+            seen |= present
+            optional_sets.append(frozenset(present & optional))
         if len(set(optional_sets)) != len(optional_sets):
             raise ValueError("Each variant has a different set of optional blocks.")
+        if not optional <= seen:
+            raise ValueError("Every optional block appears in at least one variant.")
         return self
 
-    def pin(self) -> TypePin:
+    @cached_property
+    def identity(self) -> TypePin:
         return TypePin(id=self.id, version=self.version, digest=digest(self))
+
+    def pin(self) -> TypePin:
+        """The pin a workflow of this type carries. It changes with any part of the type."""
+        return self.identity
+
+
+def _graph_issues(variant: Workflow) -> list[Issue]:
+    """Check a variant as a plain workflow, without applying any certified type to it."""
+    from . import validation
+
+    check = getattr(validation, "validate_graph", validation.validate)
+    found: list[Issue] = check(variant, {})
+    return found
 
 
 def applicable(spec: Workflow, known: Iterable[CertifiedType]) -> CertifiedType | None:
     """Return the certified type a workflow belongs to, or None for an uncertified workflow.
 
     A pin that names an unknown type, a different version of a known one, or a type other
-    than the one that reserves this workflow's ID is refused, never ignored.
+    than the one that reserves this workflow's ID is refused, never ignored. So are two
+    types that reserve the same workflow ID.
     """
     types = list(known)
-    reserved = next((kind for kind in types if kind.workflow_id == spec.id), None)
+    reserving = [kind for kind in types if kind.workflow_id == spec.id]
+    if len(reserving) > 1:
+        raise TypeUnavailable("More than one certified type reserves this workflow ID.")
+    reserved = reserving[0] if reserving else None
     pin: TypePin | None = getattr(spec, "certified_type", None)
     if pin is None:
         return reserved
@@ -155,6 +196,56 @@ def applicable(spec: Workflow, known: Iterable[CertifiedType]) -> CertifiedType 
     if pinned.workflow_id not in (None, spec.id):
         raise TypeUnavailable("This certified type accepts a different workflow ID.")
     return pinned
+
+
+def draft_output(operation: Operation) -> str:
+    """Name the one text field an AI draft operation returns; the reviewer sees its value."""
+    if len(operation.outputs) != 1 or (
+        operation.outputs[0].type,
+        operation.outputs[0].nullable,
+    ) != (
+        "string",
+        False,
+    ):
+        raise ValueError("An AI draft operation returns exactly one text field.")
+    return operation.outputs[0].name
+
+
+def check_parts(kind: CertifiedType, catalog: dict[str, Operation]) -> list[Issue]:
+    """Hold the operations a workflow would run to the type's AI policy.
+
+    The block marked as the AI draft, and no other, must run an operation that writes a
+    draft. An operation missing from the catalog is reported by the ordinary check.
+    """
+    issues: list[Issue] = []
+    for role in kind.roles:
+        operation = catalog.get(role.operation or "")
+        if operation is None:
+            continue
+        drafts = classify_origin(operation.connection) == "ai_draft"
+        fault = None
+        if drafts != role.ai_draft:
+            fault = (
+                "writes an AI draft, which this block may not"
+                if drafts
+                else "does not write an AI draft, which this block must"
+            )
+        elif drafts:
+            try:
+                draft_output(operation)
+            except ValueError:
+                fault = "must return exactly one text field as its AI draft"
+        if fault:
+            issues.append(
+                Issue(
+                    code=f"{kind.code_prefix}_part_origin",
+                    message=(
+                        f"The operation behind the {role.label} block {fault}. "
+                        f"Ask the owner of the {kind.noun.replace(' ', '-')} type to correct it."
+                    ),
+                )
+            )
+    return issues
 
 
 def _key(node: Node) -> tuple[str, str | None]:
@@ -293,14 +384,14 @@ def _assigned(spec: Workflow, kind: CertifiedType) -> tuple[dict[str, Node], lis
     return roles, issues
 
 
-def _variant(kind: CertifiedType, roles: dict[str, Node]) -> Workflow:
-    """The accepted graph with the same optional blocks, or the fullest one when none has."""
+def _variant(kind: CertifiedType, roles: dict[str, Node]) -> tuple[Workflow, bool]:
+    """The accepted graph with the same optional blocks; failing that, the fullest one."""
     optional = {role.node for role in kind.roles if not role.required}
     present = {role.node for role in kind.roles if role.role in roles} & optional
     for variant in kind.variants:
         if {node.id for node in variant.nodes} & optional == present:
-            return variant
-    return max(kind.variants, key=lambda variant: len(variant.nodes))
+            return variant, True
+    return max(kind.variants, key=lambda variant: len(variant.nodes)), False
 
 
 def canonical(spec: Workflow, kind: CertifiedType) -> dict[str, Any]:
@@ -308,6 +399,7 @@ def canonical(spec: Workflow, kind: CertifiedType) -> dict[str, Any]:
     roles, _ = _assigned(spec, kind)
     nodes = {role.role: role.node for role in kind.roles}
     names = {node.id: nodes[role] for role, node in roles.items()}
+    described = [(names.get(node.id, node.id), _settings(node, names)) for node in spec.nodes]
     return {
         "id": spec.id if kind.workflow_id is not None else None,
         "schema_version": spec.schema_version,
@@ -317,9 +409,7 @@ def canonical(spec: Workflow, kind: CertifiedType) -> dict[str, Any]:
             sorted(spec.child_releases),
             sorted(spec.extensions),
         ],
-        "nodes": sorted(
-            (names.get(node.id, node.id), _settings(node, names)) for node in spec.nodes
-        ),
+        "nodes": sorted(described, key=lambda item: (item[0], encoded(item[1]))),
         "edges": sorted(
             (names.get(edge.source, edge.source), edge.port, names.get(edge.target, edge.target))
             for edge in spec.edges
@@ -331,13 +421,25 @@ def structure(spec: Workflow, kind: CertifiedType) -> list[Issue]:
     """Return every way this workflow departs from its certified type.
 
     Each refusal names the block by its label, the rule it broke and one way to fix it,
-    and shows no internal identifier.
+    and shows no internal identifier. An empty result means the graph fits the type; the
+    operations and rule versions behind its blocks are checked separately.
     """
     roles, issues = _assigned(spec, kind)
     prefix, noun = kind.code_prefix, kind.noun
     hyphenated = noun.replace(" ", "-")
     by_role = {role.role: role for role in kind.roles}
-    expected = _variant(kind, roles)
+    expected, offered = _variant(kind, roles)
+    if not offered:
+        together = [f"the {by_role[name].label}" for name in roles if not by_role[name].required]
+        issues.append(
+            Issue(
+                code=f"{prefix}_block_combination",
+                message=(
+                    f"{_capital(_a(noun))} cannot use {_listed(together, 'and')} together. "
+                    "Remove one of these blocks."
+                ),
+            )
+        )
     blueprint = {node.id: node for node in expected.nodes}
     names = {node.id: by_role[role].node for role, node in roles.items()}
     draft_role = next((role for role in kind.roles if role.ai_draft), None)
@@ -457,7 +559,8 @@ def saved_fields[Value](
     """Return what an approval of this packet lets a certified workflow save.
 
     The save carries what the reviewer saw less the one labelled AI draft. Whether a draft
-    may be present comes from the pinned graph, never from the packet itself.
+    may be present comes from the pinned graph, never from the packet itself. Whether each
+    reviewed field is present and well formed is checked where the packet is projected.
     """
     review = next((node for node in spec.nodes if node.kind == "review"), None)
     extra = set(fields) - set(review.bindings if review else ())
@@ -468,7 +571,7 @@ def saved_fields[Value](
         or any(origins[name] != "ai_draft" or not isinstance(fields[name], str) for name in extra)
         or any(origins[name] == "ai_draft" for name in set(fields) - extra)
     ):
-        raise ValueError("The reviewed fields do not match the certified workflow.")
+        raise ValueError(f"The reviewed fields do not match the pinned {kind.noun}.")
     return (
         {name: value for name, value in fields.items() if name not in extra},
         {name: origin for name, origin in origins.items() if name not in extra},

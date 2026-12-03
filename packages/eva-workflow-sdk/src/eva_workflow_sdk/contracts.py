@@ -50,6 +50,16 @@ class Wire(BaseModel):
         return value
 
 
+class TypePin(Wire):
+    """Names the certified type a workflow was built as and the exact definition it used."""
+
+    model_config = ConfigDict(frozen=True)
+
+    id: Name
+    version: ReleaseNumber
+    digest: ReleaseDigest
+
+
 class ValueSchema(Wire):
     type: Literal["string", "number", "integer", "boolean", "object", "array"] = "string"
     nullable: bool = False
