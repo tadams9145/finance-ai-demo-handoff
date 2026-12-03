@@ -1,4 +1,6 @@
-"""Publish refusals and ambiguous write failures through the public SDK."""
+"""Publish and submission refusals and ambiguous write failures through the public SDK."""
+
+from contextlib import ExitStack
 
 import pytest
 from eva_workflow_sdk import Client, StudioRequestError
@@ -41,3 +43,61 @@ def test_write_transport_failure_still_has_unknown_outcome():
 
     assert failure.value.code == "transport_error"
     assert failure.value.outcome == "unknown"
+
+
+INACTIVE = "This version, or a version it uses, is not active. Ask a release owner to check it."
+
+
+def _supplier_release(studio, stack):
+    """Publish the supplier example without activating it; return its clients and release."""
+    seed_demo(studio, "lab")
+    codes = {role: f"synthetic-{role}-code" for role in ("analyst", "release-owner", "requester")}
+    app = create_app(studio, fixture_access={code: ("lab", role) for role, code in codes.items()})
+    clients = {}
+    for role, code in codes.items():
+        client = Client(stack.enter_context(TestClient(app)))
+        client.sign_in_fixture(code)
+        clients[role] = client
+    bundle = make_bundle()
+    workflow = bundle.content.workflow
+    draft = clients["analyst"].import_bundle(bundle)
+    for operation in bundle.content.operations:
+        clients["release-owner"].approve(operation.id)
+    release = clients["analyst"].publish(workflow.id, draft["revision"])
+    return clients, release["id"], workflow.example_input
+
+
+def test_inactive_release_submission_names_the_problem_and_creates_no_run(tmp_path):
+    studio = Studio(tmp_path / "inactive.sqlite")
+    try:
+        with ExitStack() as stack:
+            clients, release_id, inputs = _supplier_release(studio, stack)
+
+            with pytest.raises(StudioRequestError) as refused:
+                clients["requester"].submit_run(release_id, inputs, key="inactive-release-0001")
+
+        assert studio.items("run", "lab") == []
+        assert (refused.value.code, refused.value.status_code) == ("release_inactive", 409)
+        assert str(refused.value).startswith(INACTIVE)
+    finally:
+        studio.close()
+
+
+def test_retry_after_suspension_is_never_reported_as_rejected(tmp_path):
+    """Admission checks the version before it looks up an accepted key, so this stays unknown."""
+    studio = Studio(tmp_path / "suspended.sqlite")
+    try:
+        with ExitStack() as stack:
+            clients, release_id, inputs = _supplier_release(studio, stack)
+            clients["release-owner"].activate(release_id)
+            accepted = clients["requester"].submit_run(release_id, inputs, key="accepted-key-0001")
+            studio.quarantine("lab", release_id, actor="publisher")
+
+            with pytest.raises(StudioRequestError) as refused:
+                clients["requester"].submit_run(release_id, inputs, key="accepted-key-0001")
+
+        assert [run["id"] for run in studio.items("run", "lab")] == [accepted.id]
+        assert refused.value.code == "release_inactive"
+        assert refused.value.outcome == "unknown"
+    finally:
+        studio.close()

@@ -215,6 +215,11 @@ _MESSAGES = {
     "invalid_inputs": "Check the inputs against the release schema.",
     "invalid_projection": "The mapped result exceeds its schema or payload bounds.",
     "invalid_workflow": "Validate the workflow and resolve its reported issues.",
+    # Not in _REJECTED: admission checks the version before it looks up an accepted key,
+    # so a retry of an accepted submission can receive this code while its run exists.
+    "release_inactive": (
+        "This version, or a version it uses, is not active. Ask a release owner to check it."
+    ),
     "draft_conflict": "Read the latest saved draft before editing it again.",
     "idempotency_conflict": "Inspect the request already associated with this key.",
     "review_conflict": "Inspect the existing review and its decision.",
