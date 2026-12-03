@@ -1,4 +1,5 @@
 .venv/
+.demo-tmp/
 .*_cache/
 __pycache__/
 *.egg-info/

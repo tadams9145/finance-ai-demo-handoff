@@ -1,5 +1,5 @@
 import type { Run } from "./types.js";
-declare const eventTypes: readonly ["submitted", "worker_started", "recovery_queued", "retry_scheduled", "review_waiting", "review_decided", "review_rejected", "completed", "blocked", "reconciled"];
+declare const eventTypes: readonly ["submitted", "worker_started", "recovery_queued", "retry_scheduled", "review_waiting", "review_decided", "review_rejected", "completed", "blocked", "run_blocked", "reconciled"];
 export type RunEvent = {
     event_id: string;
     run_id: string;
@@ -9,6 +9,7 @@ export type RunEvent = {
     time: string;
     type: (typeof eventTypes)[number];
     status: Run["status"];
+    code?: "access_revoked" | null;
 };
 export type RunEventPage = {
     schema_version: 1;

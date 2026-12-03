@@ -1,6 +1,6 @@
 """Trusted case generations and exact disposition claims for the offline ACR fixture."""
 
-from collections.abc import Iterator
+from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
@@ -63,8 +63,10 @@ def write(s: "Studio", team: str, kind: str, key: str, body: dict[str, Any]) -> 
     )
 
 
-def provision(s: "Studio", team: str) -> None:
-    for subject in ROLES:
+def provision(s: "Studio", team: str, *, reviewers: Mapping[str, bool] | None = None) -> None:
+    if reviewers is None:
+        reviewers = {subject: subject == "reviewer" for subject in ROLES}
+    for subject, can_review in reviewers.items():
         if s.get("finance_grant", subject, team, required=False) is None:
             s.put(
                 "finance_grant",
@@ -72,7 +74,7 @@ def provision(s: "Studio", team: str) -> None:
                 team,
                 {
                     "divisions": [DIVISION],
-                    "approval_levels": [APPROVAL_LEVEL] if subject == "reviewer" else [],
+                    "approval_levels": [APPROVAL_LEVEL] if can_review else [],
                 },
             )
 

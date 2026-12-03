@@ -12,6 +12,7 @@ const eventTypes = [
     "review_rejected",
     "completed",
     "blocked",
+    "run_blocked",
     "reconciled",
 ];
 const runIdPattern = /^run_[a-f0-9]{24}$/;
@@ -78,6 +79,7 @@ export function checkEventPage(value, runId, limit, cursor) {
             "time",
             "type",
             "status",
+            ...(value !== null && typeof value === "object" && Object.hasOwn(value, "code") ? ["code"] : []),
         ]);
         if (!matches(event.event_id, eventIdPattern) ||
             ids.has(event.event_id) ||
@@ -91,6 +93,9 @@ export function checkEventPage(value, runId, limit, cursor) {
             !isWireTimestamp(event.time) ||
             !eventTypes.includes(event.type) ||
             !runStatus(event.status) ||
+            ((event.type === "run_blocked") !== (event.code === "access_revoked")) ||
+            (event.code != null && event.code !== "access_revoked") ||
+            (event.type === "run_blocked" && event.status !== "blocked") ||
             (previous && event.sequence !== previous.sequence + 1))
             throw invalidEvents();
         ids.add(event.event_id);

@@ -42,11 +42,12 @@ def run_bundle_tests(bundle: WorkflowBundle) -> dict[str, Any]:
 
     from .api import create_app
     from .finance import WORKFLOW_ID
+    from .row_auth import disposable_store_key
     from .runtime import Studio
 
     reports = []
     with TemporaryDirectory(prefix="eva-bundle-test-") as directory:
-        service = Studio(Path(directory) / "runs.sqlite")
+        service = Studio(Path(directory) / "runs.sqlite", key_provider=disposable_store_key())
         try:
             with TestClient(
                 create_app(

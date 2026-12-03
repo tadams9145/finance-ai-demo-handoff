@@ -19,6 +19,8 @@ from fastapi.testclient import TestClient
 
 from .api import create_app
 from .contracts import Denied
+from .demo_identities import PERMISSIONS, seed_local_roles
+from .row_auth import disposable_store_key
 from .runtime import DatabaseInUse, Studio
 from .strict_json import _body_limit
 
@@ -231,7 +233,10 @@ def run_server(
                     "database_exists", "Choose a new database file or omit --database."
                 ) from None
         try:
-            active_service = Studio(path)
+            if new_database and database is None:
+                active_service = Studio(path, key_provider=disposable_store_key())
+            else:
+                active_service = Studio(path)
         except DatabaseInUse:
             raise DevServerError("database_in_use", "Choose an unused database file.") from None
         except sqlite3.Error:
@@ -242,6 +247,7 @@ def run_server(
 
         access = None
         if review_fixtures:
+            seed_local_roles(service, "lab")
             if bundle is None:
                 from .fixtures import review_template
 
@@ -250,7 +256,7 @@ def run_server(
                     service.save("lab", spec, 0)
             access = {
                 secrets.token_urlsafe(24): ("lab", subject)
-                for subject in ("author", "reviewer", "observer", "supervisor")
+                for subject in ("author", "observer", "supervisor", *PERMISSIONS)
             }
         if bundle is not None:
             try:

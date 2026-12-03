@@ -1,6 +1,6 @@
 """Deterministic local review rehearsals across the public SDK and Studio API."""
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -24,14 +24,17 @@ from fastapi.testclient import TestClient
 
 from .api import create_app
 from .developer import publish_test_bundle, run_bundle_tests
+from .row_auth import disposable_store_key
 from .runtime import Studio
 
 _SUBMISSION_FAULTS = {"malformed_ack", "pre_dispatch_timeout", "post_dispatch_timeout"}
 
 
 @contextmanager
-def _workspace(path: Path) -> Iterator[tuple[Studio, Client, Client, TestClient]]:
-    studio = Studio(path)
+def _workspace(
+    path: Path, key_provider: Callable[[], bytes]
+) -> Iterator[tuple[Studio, Client, Client, TestClient]]:
+    studio = Studio(path, key_provider=key_provider)
     code = token_urlsafe(24)
     try:
         app = create_app(
@@ -153,7 +156,8 @@ def _final_outcome(client: Client, run: RunView, packet: ReviewRecord, case: Rev
 def _exercise(
     bundle: WorkflowBundle, case: ReviewCase, path: Path, details: dict[str, str | bool]
 ) -> tuple[bool, str]:
-    with _workspace(path) as (studio, author, reviewer, transport):
+    key_provider = disposable_store_key()
+    with _workspace(path, key_provider) as (studio, author, reviewer, transport):
         with TestClient(transport.app) as at, TestClient(transport.app) as pt:
             approver, activator = Client(at), Client(pt)
             approver.sign_in_fixture("explicit-offline-test-approver")
@@ -233,7 +237,7 @@ def _exercise(
             studio.work_next()
             final = author.get_run(run.id)
             return _final_outcome(author, final, packet, case), final.status
-    with _workspace(path) as (restarted, author, reviewer, _):
+    with _workspace(path, key_provider) as (restarted, author, reviewer, _):
         replay = author.submit_run(release, case.inputs, run_key)
         if replay.id != run.id or reviewer.get_review(packet.packet.id) != recorded:
             return False, "restart_replay_mismatch"

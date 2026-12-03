@@ -331,9 +331,9 @@ const utc = (value: string) =>
 
 function StudioApp() {
   const [identity, setIdentity] = useState({
-    subject: "author",
+    subject: "anonymous",
     team: "lab",
-    permissions: ["read", "author", "submit"],
+    permissions: [] as string[],
     fixture_sign_in: false,
   });
   const [identityOpen, setIdentityOpen] = useState(false);
@@ -360,6 +360,7 @@ function StudioApp() {
   const [showAccessCode, setShowAccessCode] = useState(false);
   const accessRef = useRef<HTMLInputElement>(null);
   const canAuthor = identity.permissions.includes("author");
+  const canApproveTool = identity.permissions.includes("approve_tool");
   const canSubmit = identity.permissions.includes("submit");
   const registerTrigger = useRef<HTMLButtonElement>(null);
   const [workflows, setWorkflows] = useState<Draft[]>([]);
@@ -696,6 +697,16 @@ function StudioApp() {
       }>("/session");
       csrf.current = session.csrf;
       setIdentity(session);
+      if (!session.permissions.includes("read")) {
+        setWorkflows([]);
+        setCatalog([]);
+        setHistory([]);
+        setDraft(null);
+        setRun(null);
+        setReceipt(null);
+        setRelease(null);
+        return;
+      }
       const [flows, items, logs] = await Promise.all([
         api<Draft[]>("/workflows", "GET", undefined, decodeDraft),
         api<CatalogItem[]>("/catalog"),
@@ -997,7 +1008,21 @@ function StudioApp() {
     } catch {
       throw new Error("Enter a valid JSON object in Run inputs.");
     }
-    const published = release || (await publish());
+    let published = release;
+    if (!published && spec) {
+      const versions = await api<Release[]>("/releases");
+      const matching = versions
+        .filter((version) => version.workflow_id === spec.id)
+        .sort((a, b) => b.version - a.version);
+      for (const version of matching) {
+        const record = await api<{ status: string }>(`/releases/${version.id}/governance`);
+        if (record.status === "active") {
+          published = version;
+          break;
+        }
+      }
+    }
+    if (!published) throw new Error("A release owner must activate a version before it can run.");
     const attempt = `${published.id}:${inputText}`;
     const key = pendingRuns.current.get(attempt) || crypto.randomUUID();
     pendingRuns.current.set(attempt, key);
@@ -1426,12 +1451,11 @@ function StudioApp() {
           <fieldset
             className="heading-actions"
             aria-label="Workflow actions"
-            disabled={!canAuthor}
           >
             <Button
               variant="outline"
               size="sm"
-              disabled={!!busy || inputEditsPending}
+              disabled={!!busy || !canAuthor || inputEditsPending}
               aria-label="Duplicate workflow"
               title="Create an independent copy of this workflow"
               onClick={() => {
@@ -1456,7 +1480,7 @@ function StudioApp() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!!busy}
+              disabled={!!busy || !canAuthor}
               onClick={() =>
                 void work("Saving", async () => {
                   await save();
@@ -1469,7 +1493,7 @@ function StudioApp() {
             <Button
               variant="outline"
               size="sm"
-              disabled={!!busy || inputEditsPending}
+              disabled={!!busy || !identity.permissions.includes("publish") || inputEditsPending}
               onClick={() =>
                 void work("Publishing", async () => {
                   await publish();
@@ -1490,7 +1514,7 @@ function StudioApp() {
               ) : (
                 <Play size={15} />
               )}{" "}
-              {release ? "Run workflow" : "Publish & run"}
+              Run workflow
             </Button>
           </fieldset>
         )}
@@ -1719,6 +1743,11 @@ function StudioApp() {
           <h1>Opening your workspace</h1>
           <p>Loading the local workflow catalog.</p>
         </main>
+      ) : identity.fixture_sign_in && identity.subject === "anonymous" ? (
+        <main className="loading-page">
+          <h1>Sign in to Workflow Studio</h1>
+          <p>Choose Switch fixture identity and enter the access code for your role.</p>
+        </main>
       ) : !spec ? (
         <main className="loading-page">
           {workspaceReady ? <WorkflowIcon /> : <Unplug />}
@@ -1931,11 +1960,11 @@ function StudioApp() {
                                 </span>
                                 <Plus size={14} aria-hidden="true" />
                               </button>
-                              {item.status === "draft" && (
+                              {item.status === "draft" && canApproveTool && (
                                 <Button
                                   size="sm"
                                   variant="outline"
-                                  disabled={!!busy || !canAuthor}
+                                  disabled={!!busy}
                                   onClick={() =>
                                     void work("Approving", async () => {
                                       await api(

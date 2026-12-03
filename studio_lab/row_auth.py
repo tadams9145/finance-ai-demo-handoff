@@ -6,10 +6,20 @@ Key Vault and restore-independent grant journals remain platform decisions.
 
 import hmac
 import os
+import secrets
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from .contracts import encoded
+
+
+def disposable_store_key() -> Callable[[], bytes]:
+    """Keep one key for the lifetime of a disposable store, including its rehearsal restart."""
+    if "EVA_STORE_MAC_KEY" in os.environ or "EVA_STORE_MAC_KEY_FILE" in os.environ:
+        return environment_key
+    key = secrets.token_bytes(32)
+    return lambda: key
 
 
 def environment_key() -> bytes:

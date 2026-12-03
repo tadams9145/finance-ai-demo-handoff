@@ -14,6 +14,8 @@ def _output(capsys):
 
 
 def test_starter_rehearses_real_review_paths(tmp_path, monkeypatch, capsys):
+    monkeypatch.delenv("EVA_STORE_MAC_KEY", raising=False)
+    monkeypatch.delenv("EVA_STORE_MAC_KEY_FILE", raising=False)
     project = tmp_path / "project"
     assert main(["init", str(project), "--template", "human-review"]) == 0
     assert _output(capsys)["created"]
@@ -162,12 +164,27 @@ def test_dev_preloads_draft_and_removes_temporary_workspace(tmp_path, monkeypatc
 
     def track_app(service, *, fixture_access):
         nonlocal app
+        expected = {
+            "developer": {"read", "submit"},
+            "analyst": {"read", "author", "publish"},
+            "release-owner": {"read", "approve_tool", "activate"},
+            "requester": {"read", "submit"},
+            "reviewer": {"read", "review"},
+        }
+        assert {
+            subject for team, subject in fixture_access.values() if team == "lab"
+        } >= expected.keys()
+        for subject, permissions in expected.items():
+            assert set(service.get("principal", subject, "lab")["permissions"]) == permissions
+            grant = service.get("finance_grant", subject, "lab")
+            assert grant["divisions"] == ["DEMO"]
+            assert grant["approval_levels"] == (["DEMO-ZCAF-1"] if subject == "reviewer" else [])
         app = create_app(service, fixture_access=fixture_access)
         return app
 
-    def track_database(path):
+    def track_database(path, **kwargs):
         paths.append(path)
-        return studio(path)
+        return studio(path, **kwargs)
 
     class Foreground:
         def __init__(self, address, _handler, *, bind_and_activate):
@@ -198,5 +215,9 @@ def test_dev_preloads_draft_and_removes_temporary_workspace(tmp_path, monkeypatc
     monkeypatch.setattr(server, "ThreadingHTTPServer", Foreground)
     monkeypatch.setattr(server, "Studio", track_database)
     monkeypatch.setattr(server, "create_app", track_app)
-    server.run_server(8788, ui, None, review_fixtures=True, no_worker=True, bundle=bundle)
+    monkeypatch.delenv("EVA_STORE_MAC_KEY", raising=False)
+    monkeypatch.delenv("EVA_STORE_MAC_KEY_FILE", raising=False)
+    server.run_server(
+        8788, ui, None, review_fixtures=True, no_worker=True, new_database=True, bundle=bundle
+    )
     assert len(paths) == 1 and not paths[0].parent.exists()
