@@ -142,3 +142,11 @@ class ReviewStatus(Wire):
     can_decide: bool
     blocker: Literal["not_pending", "release_inactive", "review_expired", "evidence_stale"] | None
     checked_at: str
+
+
+class AuditRecord(Wire):
+    actor: str
+    action: str
+    target: str
+    digest: str
+    time: str

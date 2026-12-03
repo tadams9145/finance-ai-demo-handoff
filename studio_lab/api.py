@@ -40,6 +40,7 @@ from . import (
 )
 from .api_audit import AuditedAPI
 from .api_models import (
+    AuditRecord,
     Capabilities,
     CatalogRecord,
     ConnectorRecord,
@@ -489,6 +490,13 @@ def create_app(
     ) -> dict[str, Any]:
         actor = sessions.lookup(request.cookies.get("studio_session"))
         return reviews.decide(service, team, actor["subject"], review_id, body)
+
+    @app.get("/api/audit", response_model=list[AuditRecord])
+    def security_audit(
+        team: Team, limit: Annotated[int, Query(ge=1, le=100)] = 50
+    ) -> list[dict[str, Any]]:
+        # Newest first: audit rows are only ever inserted.
+        return service.items("security_audit", team, limit)
 
     @app.get("/api/pricing-review/blueprint", response_model=pricing_demo.PricingBlueprint)
     def pricing_blueprint(team: Team) -> dict[str, Any]:
