@@ -786,7 +786,7 @@ def create_app(
             try:
                 item["status"] = governance.state(service, team, r["id"])["status"]
             except Denied:
-                # Listed without a status; every route that uses the version still refuses it.
+                # Listed without a status; every route that runs or changes it still refuses.
                 pass
             return item
 
