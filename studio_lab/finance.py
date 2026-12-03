@@ -82,24 +82,18 @@ def provision(s: "Studio", team: str, *, reviewers: Mapping[str, bool] | None = 
 def authorize(
     s: "Studio", team: str, subject: str, permission: str, division: str = DIVISION
 ) -> None:
-    subjects = {
-        "read": ROLES.keys(),
-        "submit": ("author", "supervisor"),
-        "review": ("reviewer",),
-        "finance_assign": ("supervisor",),
-    }[permission]
     grant = s.get("finance_grant", subject, team, required=False)
+    principal = s.get("principal", subject, team, required=False)
     if (
-        subject not in subjects
+        not principal
+        or not principal.get("enabled")
+        or not {"read", permission}.issubset(principal["permissions"])
         or division != DIVISION
         or not grant
         or division not in grant["divisions"]
         or (permission == "review" and APPROVAL_LEVEL not in grant["approval_levels"])
     ):
         raise Denied("finance_role_denied", "This fixture role cannot act in this division.", 403)
-    reviews.authorize(s, team, subject, "read")
-    if permission != "read":
-        reviews.authorize(s, team, subject, permission)
 
 
 def policy(s: "Studio", team: str, subject: str) -> PolicyView:
@@ -108,10 +102,27 @@ def policy(s: "Studio", team: str, subject: str) -> PolicyView:
     with s.lock:
         authorize(s, team, subject, "read")
         roles = []
-        for key, role in ROLES.items():
-            grant = s.get("finance_grant", key, team, required=False)
-            if grant is not None:
-                roles.append({"subject": key, "role": role, **grant})
+        # The desk contract displays at most eight grants. Include the caller first.
+        keys = s.db.execute(
+            "SELECT id FROM documents WHERE team=? AND kind='finance_grant' "
+            "ORDER BY (id=?) DESC, id LIMIT 8",
+            (team, subject),
+        ).fetchall()
+        for (key,) in keys:
+            grant = s.get("finance_grant", key, team)
+            principal = s.get("principal", key, team, required=False)
+            if not principal or not principal["enabled"] or "read" not in principal["permissions"]:
+                continue
+            rights = principal["permissions"]
+            if "finance_assign" in rights:
+                role = "supervisor"
+            elif "review" in rights and APPROVAL_LEVEL in grant["approval_levels"]:
+                role = "independent_coe"
+            elif "submit" in rights:
+                role = "specialist"
+            else:
+                role = "controls_observer"
+            roles.append({"subject": key, "role": role, **grant})
         return PolicyView.model_validate(
             {
                 "policy": domain.demo_policy(),
