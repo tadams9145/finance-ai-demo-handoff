@@ -83,6 +83,31 @@ _DYNAMIC = {
     "/api/finance/policy": "The policy object describes the pinned synthetic evaluator and unresolved owner decisions.",
 }
 
+# Notes for routes whose responses are fully typed: governance states and refusals.
+_TYPED_NOTES = {
+    "/api/releases/{release_id}/activate": "Requires the activate permission and a person who did not author the version. Refusals: release_state when the version is suspended, independent_activator_required.",
+    "/api/releases/{release_id}/quarantine": "Suspends a published or active version; requires manage_releases. New requests and review decisions are refused with release_inactive until it is restored and activated. Past runs and evidence stay readable. Refusal: release_state when already suspended.",
+    "/api/releases/{release_id}/restore": "Returns a suspended version to published; requires manage_releases. It runs again only after an independent activation. Refusal: release_state when the version is not suspended.",
+    "/api/releases": "Each summary includes the version's status: published, active or quarantined (shown as suspended).",
+    "/api/review-status": "Lists the status of exactly the reviews GET /api/reviews returns to the caller, evaluated at checked_at.",
+    "/api/review-status/{review_id}": "Uses the access rule of GET /api/reviews/{review_id}. can_decide and blocker describe whether a correct decision by an entitled reviewer would be accepted at checked_at; blocker reports the first of not_pending, release_inactive, review_expired and evidence_stale. decide_by is the earlier of the expiry and the evidence limit while the review is pending.",
+    "/api/audit": "Lists security audit records for the caller's workspace, newest first. limit is 1 to 100 and defaults to 50.",
+}
+_REFUSAL_NOTES = {
+    (
+        "post",
+        "/api/reviews/{review_id}/decisions",
+    ): "Refused with release_inactive when the run's version is not active; an identical replay of a recorded decision still returns it.",
+    (
+        "post",
+        "/api/submissions",
+    ): "A retry with an accepted request key returns its saved run. A new request for a version that is not active is refused with release_inactive and nothing is written.",
+    (
+        "post",
+        "/api/runs",
+    ): "A retry with an accepted request key returns its saved run. A new request for a version that is not active is refused with release_inactive and nothing is written.",
+}
+
 
 def _request_examples() -> dict[str, Any]:
     from .finance_domain import example_dossier
@@ -346,6 +371,10 @@ def _audit_operation(
             ),
         }
     notes = [_DYNAMIC[path]] if path in _DYNAMIC else []
+    if path in _TYPED_NOTES:
+        notes.append(_TYPED_NOTES[path])
+    if (method, path) in _REFUSAL_NOTES:
+        notes.append(_REFUSAL_NOTES[method, path])
     if run_events:
         notes.append(
             "The runtime retains 1000 events per run. Persist next_cursor after processing the full page. On HTTP 410, read the current snapshot and explicitly restart without a cursor."

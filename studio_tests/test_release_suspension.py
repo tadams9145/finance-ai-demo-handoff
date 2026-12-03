@@ -235,3 +235,29 @@ def test_identical_replay_of_a_recorded_decision_still_returns_it_after_suspensi
             f"/api/reviews/{review_id}/decisions", other.model_dump(mode="json")
         )
         assert (conflict.status_code, conflict.json()["code"]) == (409, "review_conflict")
+
+
+def test_api_description_covers_suspension_status_and_audit_routes(tmp_path):
+    studio = Studio(tmp_path / "description.sqlite")
+    try:
+        rows = {
+            (row["method"], row["path"]): row
+            for row in create_app(studio).openapi()["x-eva-schema-audit"]["operations"]
+        }
+    finally:
+        studio.close()
+    expected = {
+        ("POST", "/api/releases/{release_id}/quarantine"): "release_state",
+        ("POST", "/api/releases/{release_id}/restore"): "release_state",
+        ("GET", "/api/releases"): "status",
+        ("GET", "/api/review-status"): "GET /api/reviews",
+        ("GET", "/api/review-status/{review_id}"): "blocker",
+        ("GET", "/api/audit"): "newest first",
+        ("POST", "/api/reviews/{review_id}/decisions"): "release_inactive",
+        ("POST", "/api/submissions"): "release_inactive",
+    }
+    for key, phrase in expected.items():
+        row = rows[key]
+        assert any(phrase in note for note in row["notes"]), (key, row["notes"])
+    for key in list(expected)[:6]:
+        assert rows[key]["response"] == "typed"
