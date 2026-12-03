@@ -43,8 +43,9 @@ ROLE_LABELS = {
 }
 # Rights that may never be held together: whoever builds a release may not approve
 # its tools or activate it. Authoring an uncertified workflow is building one too.
+# Suspending or restoring a version only stops it, so it is not a releasing right.
 _AUTHORING = frozenset({"author", "author_uncertified", "publish"})
-_RELEASING = frozenset({"approve_tool", "activate", "manage_releases"})
+_RELEASING = frozenset({"approve_tool", "activate"})
 # Hosted responses keep each code but describe it without local-fixture wording.
 HOSTED_MESSAGES = {
     "permission_denied": "Your current role does not permit this.",

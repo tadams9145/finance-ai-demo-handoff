@@ -218,3 +218,16 @@ def test_hosted_developer_with_a_releasing_role_can_do_nothing(hosted_studio):  
     assert _save(person, spec).json()["code"] == "role_required"
     assert service.get("draft", spec.id, "lab", required=False) is None
     assert not service.items("release", "lab")
+
+
+def test_suspending_a_version_is_not_a_release_power_that_excludes_building():
+    from studio_lab import entra
+
+    # Approving tools and activating keep builders out; suspending a version does not.
+    assert "manage_releases" not in entra._RELEASING
+    assert entra.permissions(("developer", "release-owner")) == []
+    assert entra.permissions(("analyst", "release-owner")) == []
+    owner = set(entra.permissions(("release-owner",)))
+    assert {"approve_tool", "activate", "manage_releases"} <= owner
+    without = set(entra.PERMISSIONS["release-owner"]) - {"manage_releases"}
+    assert without & entra._RELEASING == {"approve_tool", "activate"}
