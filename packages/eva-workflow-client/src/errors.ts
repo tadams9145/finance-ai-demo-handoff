@@ -1,0 +1,289 @@
+export type RequestOutcome = "unknown" | "rejected" | "read_only" | "not_sent";
+
+export class StudioRequestError extends Error {
+  constructor(
+    message: string,
+    public statusCode?: number,
+    public requestKey?: string,
+    public code = "invalid_response",
+    public outcome: RequestOutcome = "unknown",
+    public field?: string,
+    public nodeId?: string,
+  ) {
+    super(message);
+    this.name = "StudioRequestError";
+  }
+}
+
+export class StudioObservationAborted extends Error {
+  constructor(public runId: string) {
+    super("Observation stopped. The Studio run is still available.");
+    this.name = "StudioObservationAborted";
+  }
+}
+
+const statusCodes: Record<number, readonly string[]> = {
+  401: ["session_expired"],
+  403: [
+    "origin_denied",
+    "permission_denied",
+        "access_revoked",
+        "independent_approver_required",
+        "independent_publisher_required",
+    "csrf_denied",
+    "fixture_sign_in_denied",
+    "independent_reviewer",
+    "step_denied",
+    "operation_revoked",
+    "draft_authority",
+    "review_denied",
+    "checkpoint_scope",
+    "worker_fenced",
+  ],
+  404: ["unavailable"],
+  409: [
+    "review_integrity",
+    "review_expired",
+    "review_evidence_stale",
+        "review_superseded",
+        "review_source_unverified",
+    "step_denied",
+    "review_conflict",
+    "review_not_waiting",
+    "review_denied",
+    "checkpoint_integrity",
+    "integrity_failed",
+    "release_integrity",
+    "worker_fenced",
+    "evidence_integrity",
+    "operation_exists",
+    "catalog_limit",
+    "workflow_exists",
+    "draft_conflict",
+    "release_unavailable",
+        "release_inactive",
+        "release_state",
+        "author_unknown",
+    "request_integrity",
+    "idempotency_conflict",
+    "durable_required",
+    "queue_full",
+    "step_in_flight",
+    "operation_conflict",
+  ],
+  410: ["cursor_expired"],
+  413: ["request_too_large"],
+  422: [
+    "invalid_cursor",
+    "invalid_request",
+    "reserved_operation",
+    "invalid_import",
+    "invalid_workflow",
+    "invalid_inputs",
+    "retry_limit",
+    "invalid_binding",
+    "execution_unavailable",
+    "condition_type",
+    "empty_result",
+    "outcome_unknown",
+    "checkpoint_limit",
+    "workflow_mismatch",
+  ],
+  500: ["service_unavailable"],
+};
+statusCodes[403] = [...statusCodes[403], "finance_role_denied"];
+statusCodes[404] = [...statusCodes[404], "finance_case_unregistered"];
+statusCodes[409] = [
+  ...statusCodes[409],
+  "finance_case_superseded",
+  "finance_case_conflict",
+  "finance_revision_conflict",
+  "finance_release_untrusted",
+  "finance_run_integrity",
+  "finance_claim_unavailable",
+  "finance_case_limit",
+  "finance_event_conflict",
+  "finance_event_gap",
+  "finance_event_transition",
+  "finance_event_revision",
+  "finance_event_time",
+];
+statusCodes[422] = [
+  ...statusCodes[422],
+  "finance_invalid_dossier",
+  "finance_reason_required",
+];
+statusCodes[410] = [...statusCodes[410], "finance_cursor_expired"];
+
+const logicAdmissionCodes = [
+  "logic_mismatch",
+  "logic_scope",
+  "invalid_definition",
+  "invalid_cases",
+  "invalid_case_reason",
+  "case_reason_required",
+  "decision_defect",
+  "analysis_acknowledgement",
+  "case_failure",
+  "case_coverage",
+  "logic_unpublished",
+  "logic_conflict",
+  "logic_route_required",
+  "unsupported_evaluator",
+  "extension_input",
+  "reconcile_conflict",
+] as const;
+statusCodes[403] = [...statusCodes[403], "logic_scope"];
+statusCodes[409] = [
+  ...statusCodes[409],
+  "logic_conflict",
+  "logic_integrity",
+  "child_integrity",
+  "child_rejected",
+  "child_blocked",
+  "extension_integrity",
+  "reconcile_conflict",
+  "outcome_unknown",
+];
+statusCodes[422] = [
+  ...statusCodes[422],
+  ...logicAdmissionCodes,
+  "invalid_expression",
+  "type_mismatch",
+];
+statusCodes[503] = ["evaluation_deadline", "extension_unavailable"];
+
+const admissionCodes = new Set([
+  ...logicAdmissionCodes,
+  "session_expired",
+  "origin_denied",
+  "permission_denied",
+        "access_revoked",
+        "independent_approver_required",
+        "independent_publisher_required",
+  "csrf_denied",
+  "fixture_sign_in_denied",
+  "independent_reviewer",
+  "request_too_large",
+  "invalid_request",
+  "reserved_operation",
+  "invalid_import",
+  "invalid_workflow",
+  "invalid_inputs",
+  "workflow_mismatch",
+  "operation_exists",
+  "catalog_limit",
+  "workflow_exists",
+  "draft_conflict",
+  "release_unavailable",
+        "release_inactive",
+        "release_state",
+        "author_unknown",
+  "idempotency_conflict",
+  "durable_required",
+  "queue_full",
+  "review_expired",
+  "review_evidence_stale",
+        "review_superseded",
+        "review_source_unverified",
+  "review_conflict",
+  "review_not_waiting",
+]);
+
+statusCodes[409] = [
+  ...statusCodes[409],
+  "invalid_dossier",
+  "invalid_source_time",
+  "incomplete_source",
+  "stale_source",
+  "future_source",
+  "missing_facts",
+  "conflicting_source",
+  "unsupported_document",
+  "unsupported_policy",
+  "unsupported_change",
+  "unsupported_unit",
+  "unsupported_currency",
+  "unsupported_opa",
+  "unsupported_amount",
+];
+for (const values of Object.values(statusCodes))
+  for (const code of values) {
+    if (
+      code.startsWith("finance_") ||
+      [
+        "invalid_dossier",
+        "invalid_source_time",
+        "incomplete_source",
+        "stale_source",
+        "future_source",
+        "missing_facts",
+        "conflicting_source",
+        "unsupported_document",
+        "unsupported_policy",
+        "unsupported_change",
+        "unsupported_unit",
+        "unsupported_currency",
+        "unsupported_opa",
+        "unsupported_amount",
+      ].includes(code)
+    )
+      admissionCodes.add(code);
+  }
+
+export function invalidRequest(
+  message: string,
+  field?: string,
+): StudioRequestError {
+  return new StudioRequestError(
+    message,
+    undefined,
+    undefined,
+    "invalid_request",
+    "not_sent",
+    field,
+  );
+}
+
+export function responseError(
+  status: number,
+  detail: unknown,
+  readOnly: boolean,
+  knownFields: ReadonlySet<string>,
+  knownNodes: ReadonlySet<string>,
+): StudioRequestError {
+  const body =
+    detail && typeof detail === "object" && !Array.isArray(detail)
+      ? (detail as Record<string, unknown>)
+      : {};
+  const code =
+    typeof body.code === "string" && statusCodes[status]?.includes(body.code)
+      ? body.code
+      : "request_failed";
+  const outcome = readOnly
+    ? "read_only"
+    : admissionCodes.has(code)
+      ? "rejected"
+      : "unknown";
+  const field =
+    typeof body.field === "string" && knownFields.has(body.field)
+      ? body.field
+      : undefined;
+  const node =
+    typeof body.node_id === "string" && knownNodes.has(body.node_id)
+      ? body.node_id
+      : undefined;
+  const message =
+    outcome === "unknown"
+      ? "Studio request failed. Inspect history before retrying."
+      : "Studio request failed.";
+  return new StudioRequestError(
+    message,
+    status,
+    undefined,
+    code,
+    outcome,
+    field,
+    node,
+  );
+}

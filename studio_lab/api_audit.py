@@ -1,0 +1,380 @@
+"""Describe the synthetic API boundary and its dynamic schema limitations."""
+
+from typing import Any
+
+from eva_workflow_sdk.bundles import WorkflowBundle
+from fastapi import FastAPI
+
+from .api_models import runtime_capabilities
+from .contracts import Workflow, digest
+from .fixtures import operations, template
+
+_METHODS = {"get", "post", "put", "delete", "patch"}
+_ERRORS = {
+    401: "The local session is absent or expired.",
+    403: "The origin, fixture identity, permission, or CSRF token was denied.",
+    404: "The requested record is unavailable in the current workspace.",
+    409: "The requested state or retained evidence conflicts with the operation.",
+    410: "The cursor position is before the earliest retained event boundary.",
+    413: "The request or canonical JSON exceeds the endpoint limit.",
+    422: "The request could not be accepted under its declared contract.",
+    500: "The local service could not complete the request.",
+}
+_ERROR_SCHEMA = {
+    "type": "object",
+    "required": ["code", "message"],
+    "properties": {"code": {"type": "string"}, "message": {"type": "string"}},
+    "additionalProperties": False,
+}
+_STRICT_JSON_SCHEMA = {
+    "type": "object",
+    "required": ["detail"],
+    "properties": {"detail": {"const": "invalid_request"}},
+    "additionalProperties": False,
+}
+_DYNAMIC = {
+    "/api/logic/definitions": "Returns the current author's drafts and published shared rule pointers.",
+    "/api/logic/definitions/{logic_id}": "The definition is bounded JSON and may embed synthetic independent test cases.",
+    "/api/logic/definitions/{logic_id}/test": "Runs retained or independently supplied cases against the exact revision and digest.",
+    "/api/logic/definitions/{logic_id}/publish": "Publishes an immutable version after server evaluation, coverage and analysis.",
+    "/api/logic/definitions/{logic_id}/versions": "Lists immutable versions accessible under current grants.",
+    "/api/logic/definitions/{logic_id}/versions/{version}": "Returns the verified frozen definition on authorized reads.",
+    "/api/logic/definitions/{logic_id}/usage": "Lists authorized workflow pointers for this rule identity.",
+    "/api/logic/workflows/{workflow_id}": "Only schema version 4 uses this 16 MiB raw save envelope.",
+    "/api/logic/validate": "Validates schema version 4 bindings using exact pinned definitions and the approved operation catalog.",
+    "/api/logic/import": "Bundle version 2 creates a new draft within the 16 MiB raw envelope.",
+    "/api/logic/workflows/{workflow_id}/qualify": "Shows required case comparisons and qualifies staged definitions for the exact workflow revision.",
+    "/api/logic/import/preview": "Validates a bundle version 2 without writing records.",
+    "/api/logic/assistance/import": "Converts bounded CSV, JSON or a supported spreadsheet expression into a proposal without saving.",
+    "/api/logic/assistance/propose": "Returns an editable proposal from the deterministic offline provider.",
+    "/api/logic/assistance/test": "Tests proposal data without authorizing publication.",
+    "/api/logic/assistance/compare": "Tests an independent case batch against the exact original definition digest and returns both canonical digests. The raw request and response envelopes each have a 2 MiB limit.",
+    "/api/logic/extensions": "Lists bounded local extension examples and their exact execution contracts.",
+    "/api/logic/runs/{run_id}/reconcile": "Inspects or explicitly reconciles the original synthetic service intent without replay.",
+    "/api/runs/{run_id}/children": "Lists the isolated child runs bound to this parent run.",
+    "/api/logic/parse": "Parses supported expression text into a bounded AST for editing.",
+    "/api/catalog": "Each operation includes its own request and response JSON Schema. The advertised synthetic operation endpoints are metadata and are not HTTP routes.",
+    "/api/operations": "Example and fixture values follow the operation's input and output field declarations.",
+    "/api/connectors": "Nested operation fixtures follow their individual field declarations.",
+    "/api/imports": "The document string contains portable workflow or bundle JSON, parsed separately under the 64 KiB boundary.",
+    "/api/imports/preview": "The document string is parsed separately. Workflow examples, operation fixtures, and scenarios follow their embedded field declarations.",
+    "/api/workflows": "Workflow example values follow each draft's input declarations.",
+    "/api/workflows/{workflow_id}": "Workflow example values follow the draft's input declarations.",
+    "/api/workflows/{workflow_id}/bundle": "Examples, fixtures, and scenarios follow the bundled declarations; the bundle digest covers canonical content.",
+    "/api/workflows/{workflow_id}/publish": "Pinned operation fixtures and workflow examples follow the embedded declarations; the release digest covers canonical material.",
+    "/api/releases/{release_id}/contract": "Pinned operation fixtures and workflow examples follow the embedded declarations; the release digest covers canonical material. The compact canonical envelope is limited to 5 MiB for version 1 and 8 MiB for version 2.",
+    "/api/releases/{release_id}/integration": "File names and text depend on the release and chosen language. The manifest matches consumer-lock.json.",
+    "/api/validate": "Workflow validation resolves node and operation references against the current workspace catalog.",
+    "/api/runs": "Submission inputs and result fields follow the selected release. Run history contains summaries only.",
+    "/api/submissions": "Submission inputs and result fields follow the selected release and are subject to the 16 KB payload limit.",
+    "/api/runs/{run_id}": "Inputs and result fields follow the run's pinned release; result and review states also require verified evidence.",
+    "/api/runs/{run_id}/evidence/{receipt_id}": "Evidence payload and lineage are operation-dependent and checked against their stored digests.",
+    "/api/reviews": "Proposal fields follow the pinned review bindings and are checked against the packet digest.",
+    "/api/reviews/{review_id}": "Proposal fields follow the pinned review bindings and are checked against the packet digest.",
+    "/api/reviews/{review_id}/decisions": "Proposal fields follow the pinned review bindings. Decisions require the current packet digest and an independent reviewer.",
+    "/api/operations/{operation_id}/approve": "Example and fixture values follow the operation's input and output declarations.",
+    "/api/finance/cases/{acr_id}": "Dossiers follow the pinned business release's dossier schema. Material updates use a compare-and-set generation and a durable request key.",
+    "/api/finance/cases/{acr_id}/assignment": "The returned dossier follows the pinned business release schema. Assignment requires the current case generation and a supervisor.",
+    "/api/finance/runs/{run_id}/consume": "Handoff fields follow the pinned release result schema. The current flag reports eligibility separately from historical acknowledgement.",
+    "/api/finance/policy": "The policy object describes the pinned synthetic evaluator and unresolved owner decisions.",
+}
+
+
+def _request_examples() -> dict[str, Any]:
+    from .finance_domain import example_dossier
+
+    workflow = template().model_dump(mode="json")
+    operation = (
+        operations()[0]
+        .model_copy(
+            update={
+                "id": "example.lookup.v1",
+                "schema_version": 2,
+                "connection": "synthetic-fixture",
+            }
+        )
+        .model_dump(mode="json")
+    )
+    draft = template().model_copy(update={"id": "example-service-brief"})
+    submission = {
+        "release_id": "rel_" + "a" * 24,
+        "inputs": workflow["example_input"],
+        "idempotency_key": "example-request-key",
+    }
+    definition = {
+        "id": "present",
+        "label": "Flag present count",
+        "description": "",
+        "language": "eva.logic/1",
+        "evaluator": "eva.eval/1",
+        "profile": "bounded/1",
+        "inputs": [{"name": "count", "type": "integer"}],
+        "output_fields": [{"name": "present", "type": "boolean"}],
+        "constraints": {},
+        "derived": [],
+        "table": None,
+        "outputs": {"present": {"id": "yes", "op": "literal", "type": "boolean", "value": True}},
+        "cases": [
+            {
+                "id": "count-case",
+                "inputs": {"count": 2},
+                "expect": {"kind": "output", "outputs": {"present": True}},
+            }
+        ],
+    }
+    pin = {"id": "present", "version": 1, "digest": digest(definition)}
+    logic_workflow = Workflow.model_validate(
+        {
+            "id": "count-check",
+            "name": "Count check",
+            "schema_version": 4,
+            "inputs": definition["inputs"],
+            "example_input": {"count": 2},
+            "nodes": [
+                {
+                    "id": "check",
+                    "kind": "logic",
+                    "label": "Check count",
+                    "logic": pin,
+                    "bindings": {"count": {"source": "input", "field": "count"}},
+                },
+                {
+                    "id": "output",
+                    "kind": "publish",
+                    "label": "Publish flag",
+                    "bindings": {"present": {"source": "check", "field": "present"}},
+                },
+            ],
+            "edges": [{"source": "check", "target": "output"}],
+            "logic_definitions": {pin["digest"]: {**pin, "definition": definition}},
+        }
+    )
+    import_base = {
+        **definition,
+        "derived": [
+            {
+                "id": "derived-count",
+                "name": "adjusted",
+                "expr": {
+                    "id": "adjusted-base",
+                    "op": "ref",
+                    "name": "count",
+                },
+            }
+        ],
+    }
+    import_example = {"document": WorkflowBundle.build(logic_workflow, []).model_dump(mode="json")}
+    return {
+        "/api/logic/runs/{run_id}/reconcile": {"node_id": "write"},
+        "/api/logic/assistance/import": {
+            "definition": import_base,
+            "format": "spreadsheet_formula",
+            "source": "=A1+1",
+            "mapping": {"cells": {"A1": "count"}, "target": "adjusted"},
+        },
+        "/api/logic/assistance/propose": {
+            "definition": definition,
+            "provider": "offline-fixture/1",
+            "instruction": "Set literal to false",
+            "clause_id": "yes",
+        },
+        "/api/logic/assistance/test": {"definition": definition},
+        "/api/logic/assistance/compare": {
+            "definition": definition,
+            "digest": pin["digest"],
+            "cases": [
+                {
+                    "id": "another-count",
+                    "inputs": {"count": 8},
+                    "expect": {"kind": "output", "outputs": {"present": True}},
+                }
+            ],
+        },
+        "/api/logic/parse": {"source": "1 + 2", "id_prefix": "sum"},
+        "/api/logic/definitions/{logic_id}": {
+            "revision": 0,
+            "visibility": "private",
+            "workflow_id": "count-check",
+            "definition": definition,
+            "case_reasons": {},
+        },
+        "/api/logic/definitions/{logic_id}/test": {"revision": 1, "digest": pin["digest"]},
+        "/api/logic/definitions/{logic_id}/publish": {"revision": 1, "digest": pin["digest"]},
+        "/api/logic/workflows/{workflow_id}": {
+            "revision": 0,
+            "spec": logic_workflow.model_dump(mode="json"),
+        },
+        "/api/logic/validate": logic_workflow.model_dump(mode="json"),
+        "/api/logic/workflows/{workflow_id}/qualify": {"revision": 1},
+        "/api/logic/import": import_example,
+        "/api/logic/import/preview": import_example,
+        "/api/session/identity": {"access_code": "replace-with-local-fixture-code"},
+        "/api/reviews/{review_id}/decisions": {
+            "packet_digest": "a" * 64,
+            "decision": "approve",
+            "reason": "Checked the synthetic proposal and source evidence.",
+            "idempotency_key": "example-review-key",
+        },
+        "/api/operations": operation,
+        "/api/connectors": {"id": "example-pack", "version": "1.0.0", "operations": [operation]},
+        "/api/imports/preview": {"document": draft.model_dump_json()},
+        "/api/imports": {"document": draft.model_dump_json()},
+        "/api/workflows/{workflow_id}": {"spec": workflow, "revision": 1},
+        "/api/workflows/{workflow_id}/publish": {"revision": 1},
+        "/api/validate": workflow,
+        "/api/runs": submission,
+        "/api/submissions": submission,
+        "/api/finance/cases/{acr_id}": {
+            "dossier": example_dossier(),
+            "expected_generation": 0,
+            "request_key": "example-source-key",
+        },
+        "/api/finance/runs/{run_id}/consume": {"request_key": "example-claim-key"},
+        "/api/finance/cases/{acr_id}/assignment": {
+            "assignee": "author",
+            "expected_generation": 1,
+            "request_key": "example-assignment-key",
+        },
+        "/api/finance/cases/{acr_id}/events": {
+            "event_id": "demo-event-1",
+            "sequence": 1,
+            "revision": 1,
+            "status": "submitted",
+            "source_time": "2026-11-16T12:00:00Z",
+            "request_key": "example-event-key",
+        },
+    }
+
+
+def _audit_operation(
+    method: str, path: str, operation: dict[str, Any], request_example: Any
+) -> dict[str, Any]:
+    request = operation.get("requestBody", {}).get("content", {}).get("application/json")
+    if request is not None and request_example is not None:
+        request["example"] = request_example
+    responses = operation["responses"]
+    has_example = request is not None and request_example is not None
+    if path == "/api/capabilities":
+        responses["200"]["content"]["application/json"]["example"] = (
+            runtime_capabilities().model_dump(mode="json")
+        )
+        has_example = True
+    run_events = path == "/api/runs/{run_id}/events"
+    finance_events = path == "/api/finance/cases/{acr_id}/events" and method == "get"
+    if run_events:
+        identity = {
+            "run_id": "run_" + "a" * 24,
+            "release_id": "rel_" + "b" * 24,
+            "release_digest": "c" * 64,
+        }
+        responses["200"]["content"]["application/json"]["example"] = {
+            "schema_version": 1,
+            **identity,
+            "events": [
+                {
+                    **identity,
+                    "event_id": "evt_" + "d" * 24,
+                    "sequence": 1,
+                    "time": "2026-11-12T00:00:00+00:00",
+                    "type": "submitted",
+                    "status": "queued",
+                }
+            ],
+            "next_cursor": "example-cursor-issued-by-runtime",
+            "has_more": False,
+        }
+        has_example = True
+    statuses = {403, 413, 500}
+    if run_events or finance_events:
+        statuses.add(410)
+    if path != "/api/session":
+        statuses.add(401)
+        security: dict[str, list[str]] = {"StudioSession": []}
+        if method != "get":
+            security["StudioCsrf"] = []
+        operation["security"] = [security]
+    if "{" in path:
+        statuses.add(404)
+    if request is not None or operation.get("parameters"):
+        statuses.add(422)
+    if path not in {"/api/session", "/api/session/identity", "/api/capabilities"}:
+        statuses.add(409)
+    for status in sorted(statuses):
+        schema = _ERROR_SCHEMA
+        if status == 422 and request is not None:
+            typed_error = _ERROR_SCHEMA
+            if path.startswith("/api/logic/"):
+                typed_error = {
+                    **_ERROR_SCHEMA,
+                    "properties": {
+                        **_ERROR_SCHEMA["properties"],
+                        "field": {"type": "string"},
+                        "clause_id": {"type": "string"},
+                    },
+                }
+            schema = {"oneOf": [typed_error, _STRICT_JSON_SCHEMA]}
+        responses[str(status)] = {
+            "description": (
+                "The request exceeds the 64 KiB limit."
+                if status == 413 and not path.startswith("/api/logic/")
+                else _ERRORS[status]
+            ),
+            "content": {"application/json": {"schema": schema}},
+        }
+    if run_events or finance_events:
+        responses["410"]["content"]["application/json"]["example"] = {
+            "code": "cursor_expired" if run_events else "finance_cursor_expired",
+            "message": (
+                "Read the current run, then restart at the retained events."
+                if run_events
+                else "Read the current case snapshot, then restart at retained events."
+            ),
+        }
+    notes = [_DYNAMIC[path]] if path in _DYNAMIC else []
+    if run_events:
+        notes.append(
+            "The runtime retains 1000 events per run. Persist next_cursor after processing the full page. On HTTP 410, read the current snapshot and explicitly restart without a cursor."
+        )
+    if finance_events:
+        notes.append(
+            "The simulator retains 100 events per case. A cursor stays bound to the workspace and case. On HTTP 410, read the current case and explicitly restart without the expired cursor."
+        )
+    if request is not None:
+        notes.append(
+            "Strict JSON failures use a detail field; other validation errors use code and message."
+        )
+    dynamic_response = path in _DYNAMIC and path not in {"/api/validate", "/api/connectors"}
+    if method == "get" and path == "/api/runs":
+        dynamic_response = False
+    return {
+        "method": method.upper(),
+        "path": path,
+        "request": "typed" if request is not None or operation.get("parameters") else "none",
+        "response": "workflow_dependent" if dynamic_response else "typed",
+        "example": "synthetic" if has_example else "none",
+        "notes": notes,
+    }
+
+
+class AuditedAPI(FastAPI):
+    """FastAPI application with offline documentation for the actual runtime routes."""
+
+    def openapi(self) -> dict[str, Any]:
+        document = super().openapi()
+        if "x-eva-schema-audit" in document:
+            return document
+        examples = _request_examples()
+        document.setdefault("components", {})["securitySchemes"] = {
+            "StudioSession": {"type": "apiKey", "in": "cookie", "name": "studio_session"},
+            "StudioCsrf": {"type": "apiKey", "in": "header", "name": "x-studio-csrf"},
+        }
+        document["x-eva-schema-audit"] = {
+            "schema_version": 1,
+            "operations": [
+                _audit_operation(method, path, operation, examples.get(path))
+                for path, methods in sorted(document["paths"].items())
+                for method, operation in sorted(methods.items())
+                if method in _METHODS
+            ],
+        }
+        return document

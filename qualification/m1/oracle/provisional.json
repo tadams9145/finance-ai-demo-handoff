@@ -1,0 +1,625 @@
+{
+  "suite": "acr-answer-key@1",
+  "approval": "provisional-synthetic",
+  "cases": [
+    {
+      "case_id": "4a630a8b5bfbf2bf7ee1",
+      "agreement_id": "SYN-AGR-30f285d32146494c6da5",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-37e871fb",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "e9373a92f4889e3fe95e",
+      "agreement_id": "SYN-AGR-67e1e99d2b9f3fc405bd",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-40d3672c",
+          "price": "175.5",
+          "currency": "CAD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "be1c2d4e5cc5257ef52e",
+      "agreement_id": "SYN-AGR-1e29fcfa20b5e5bc9f1b",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-559c17fd",
+          "price": "144.75",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "f878820f4d908e4808fe",
+      "agreement_id": "SYN-AGR-d1701bf36021da9eab90",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-da5558df",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "open_change",
+      "route": "fixture-return-to-preparer"
+    },
+    {
+      "case_id": "ab175fc10c7fa6b9c9ab",
+      "agreement_id": "SYN-AGR-665bb56c9f5b9fa377ba",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-79651b5a",
+          "price": "178.25",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "open_change",
+      "route": "fixture-return-to-preparer"
+    },
+    {
+      "case_id": "6870f27239fe87dce155",
+      "agreement_id": "SYN-AGR-a5c9ffafbd7f803d05a6",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-4d62b389",
+          "price": "190",
+          "currency": "CAD"
+        }
+      ],
+      "disposition": "open_change",
+      "route": "fixture-return-to-preparer"
+    },
+    {
+      "case_id": "eafe07538c08fdd34923",
+      "agreement_id": "SYN-AGR-adab23319338e72ac388",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-ea046217",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "9ebbdc9bda3811584d7f",
+      "agreement_id": "SYN-AGR-92cefecd0eeccf424512",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-45311e8e",
+          "price": "160",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "0b4d975dbc5a3e473401",
+      "agreement_id": "SYN-AGR-faceb964e42ac05eb68c",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-b26e3ab6",
+          "price": "165",
+          "currency": "CAD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "5432e3a73e013e899137",
+      "agreement_id": "SYN-AGR-7a1649e4e243ec1d57c9",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-18208caf",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "2487fef5a60915898621",
+      "agreement_id": "SYN-AGR-591d5e709f66292e4c03",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-e850a63e",
+          "price": "172",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "fdf742f5c5273326aa11",
+      "agreement_id": "SYN-AGR-82a1646e919892088994",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-da22ae7c",
+          "price": "160",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "b2bc9845944fc4d93c86",
+      "agreement_id": "SYN-AGR-bb0d5bc9b3354c2ad205",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-b26216ba",
+          "price": "99.99",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "additional_review",
+      "route": "fixture-senior-review"
+    },
+    {
+      "case_id": "4a1a0308fd7596ad3739",
+      "agreement_id": "SYN-AGR-d9bdb2eb4c047210ac17",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-2cf8b90c",
+          "price": "100",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "b6efb1fe9da755311a9d",
+      "agreement_id": "SYN-AGR-c8b842764b8b5151647c",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-80a41067",
+          "price": "100.01",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "e2e40b029a5b421873cb",
+      "agreement_id": "SYN-AGR-66ac1d017eaf4261b971",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-926ef660",
+          "price": "149",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "additional_review",
+      "route": "fixture-senior-review"
+    },
+    {
+      "case_id": "5c608434adf0c3d706e1",
+      "agreement_id": "SYN-AGR-5dd904143ef94a0dc4f1",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-719e69da",
+          "price": "130",
+          "currency": "CAD"
+        }
+      ],
+      "disposition": "additional_review",
+      "route": "fixture-senior-review"
+    },
+    {
+      "case_id": "72332d53a09e353cc39c",
+      "agreement_id": "SYN-AGR-e67e8a5b2267ceae1b45",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-e99c74b0",
+          "price": "125",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "additional_review",
+      "route": "fixture-senior-review"
+    },
+    {
+      "case_id": "c34b6fb604a38663f67a",
+      "agreement_id": "SYN-AGR-14761f9d3e14993ad250",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-34f93fcf",
+          "price": "140",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "additional_review",
+      "route": "fixture-senior-review"
+    },
+    {
+      "case_id": "a757478d2cbd1eae4135",
+      "agreement_id": "SYN-AGR-d2685ab5814b4226e5fb",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-6afef0d0",
+          "price": "160",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "additional_review",
+      "route": "fixture-senior-review"
+    },
+    {
+      "case_id": "e73d338ac7920b25e377",
+      "agreement_id": "SYN-AGR-92b5ed0c4e6a896eea33",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-2195e371",
+          "price": "200",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "additional_review",
+      "route": "fixture-senior-review"
+    },
+    {
+      "case_id": "340e928b06ce8dc5894b",
+      "agreement_id": "SYN-AGR-c5a784844bbaaefe6a50",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-2005f622",
+          "price": "150",
+          "currency": "USD"
+        },
+        {
+          "item": "SYN-ITEM-2005f622",
+          "price": "150",
+          "currency": "USD"
+        },
+        {
+          "item": "SYN-ITEM-5f12e6de",
+          "price": "95",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "additional_review",
+      "route": "fixture-senior-review"
+    },
+    {
+      "case_id": "958a0e193ce82689622f",
+      "agreement_id": "SYN-AGR-89eb5e6d47aa12f8f01a",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-3c2b3929",
+          "price": "150",
+          "currency": "USD"
+        },
+        {
+          "item": "SYN-ITEM-1b232c3a",
+          "price": "135",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "additional_review",
+      "route": "fixture-senior-review"
+    },
+    {
+      "case_id": "695f48481940b7f5e293",
+      "agreement_id": "SYN-AGR-ee9171d88a0b17dae1b0",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-155bc7ac",
+          "price": "150",
+          "currency": "USD"
+        },
+        {
+          "item": "SYN-ITEM-fb7eaf0f",
+          "price": "180",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "4c819f00356c56b3e1af",
+      "agreement_id": "SYN-AGR-c0acdd5873820fce2f86",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-5f34d99a",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "fb35213a25bb07dd5ac5",
+      "agreement_id": "SYN-AGR-1148edabbdfbeec99f9e",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-6acf9b57",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "02070d9db169e9a7b287",
+      "agreement_id": "SYN-AGR-2f6fd84d9ebe6a4afe0c",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-eb9ecd76",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "6fa150b009efa6e06d2e",
+      "agreement_id": "SYN-AGR-356c94c372499f986386",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-3718e898",
+          "price": "162",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "3ea3cf3be51a4bfe2c91",
+      "agreement_id": "SYN-AGR-c8ca467aaff573d0b49f",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-0b6cac88",
+          "price": "150",
+          "currency": "CAD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "831d7afe5d6bc00b9dc8",
+      "agreement_id": "SYN-AGR-e9abdf19ae20b4a7ca1e",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-5b264047",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "c292676a89d2a0b5e793",
+      "agreement_id": "SYN-AGR-7173da883bb730a08903",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-75820bb0",
+          "price": "150",
+          "currency": "USD"
+        },
+        {
+          "item": "SYN-ITEM-75820bb0",
+          "price": "165",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "810f6c2b667d82319a96",
+      "agreement_id": "SYN-AGR-7173da883bb730a08903",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-75820bb0",
+          "price": "165",
+          "currency": "USD"
+        },
+        {
+          "item": "SYN-ITEM-75820bb0",
+          "price": "171",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "9c4cf5be6fec0c122db8",
+      "agreement_id": "SYN-AGR-7173da883bb730a08903",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-75820bb0",
+          "price": "150",
+          "currency": "USD"
+        },
+        {
+          "item": "SYN-ITEM-75820bb0",
+          "price": "171",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "4c37ed14fc527ab05c4f",
+      "agreement_id": "SYN-AGR-e5bd946eeece5cd95c45",
+      "extraction_status": "empty",
+      "extracted_lines": [],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "fc208e76507f0a2b9511",
+      "agreement_id": "SYN-AGR-e47f5143200bc7aef70b",
+      "extraction_status": "invalid",
+      "extracted_lines": [],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "400aba0c097a98bd1856",
+      "agreement_id": "SYN-AGR-8621b20b0e8ab77d0953",
+      "extraction_status": "refused",
+      "extracted_lines": [],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "98f9372a4cdaa9f8e5b7",
+      "agreement_id": "SYN-AGR-fe867ed6c239bc1f8edb",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-f63a4661",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "outside_scope",
+      "route": null
+    },
+    {
+      "case_id": "8f23bda72b870639e864",
+      "agreement_id": "SYN-AGR-a74496cad0222612210c",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-5d1eadc5",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "insufficient",
+      "route": null
+    },
+    {
+      "case_id": "e62240e188f001a8bc8d",
+      "agreement_id": "SYN-AGR-7c7f22c9eec20d913bb0",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-8a684436",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "outside_scope",
+      "route": null
+    },
+    {
+      "case_id": "f81d15f292e80760e63f",
+      "agreement_id": "SYN-AGR-80474eaf1cba3a026596",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-f7cf9e45",
+          "price": "150",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "fd024d1c0c5a9ffc228d",
+      "agreement_id": "SYN-AGR-80474eaf1cba3a026596",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-f7cf9e45",
+          "price": "180",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "366cc363214d6364c4f7",
+      "agreement_id": "SYN-AGR-3e06f7b73e87f421b56b",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-8648ed49",
+          "price": "399.99",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "eligible",
+      "route": "fixture-standard-review"
+    },
+    {
+      "case_id": "d09f3ae56e9f665b3d19",
+      "agreement_id": "SYN-AGR-965c52654a72774b7910",
+      "extraction_status": "valid",
+      "extracted_lines": [
+        {
+          "item": "SYN-ITEM-66a3806e",
+          "price": "400",
+          "currency": "USD"
+        }
+      ],
+      "disposition": "additional_review",
+      "route": "fixture-senior-review"
+    }
+  ]
+}

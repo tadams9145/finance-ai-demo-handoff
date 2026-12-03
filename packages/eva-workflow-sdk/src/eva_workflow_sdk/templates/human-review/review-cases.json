@@ -1,0 +1,49 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "approve",
+      "exercise": "approve",
+      "inputs": {
+        "request_id": "REQ-001"
+      },
+      "expected_fields": {
+        "recommendation": "Send the synthetic quote for review."
+      }
+    },
+    {
+      "name": "reject",
+      "exercise": "reject",
+      "inputs": {
+        "request_id": "REQ-001"
+      }
+    },
+    {
+      "name": "stale-evidence",
+      "exercise": "stale_evidence",
+      "inputs": {
+        "request_id": "REQ-001"
+      }
+    },
+    {
+      "name": "restart",
+      "exercise": "restart",
+      "inputs": {
+        "request_id": "REQ-001"
+      },
+      "expected_fields": {
+        "recommendation": "Send the synthetic quote for review."
+      }
+    },
+    {
+      "name": "lost-response",
+      "exercise": "lost_response",
+      "inputs": {
+        "request_id": "REQ-001"
+      },
+      "expected_fields": {
+        "recommendation": "Send the synthetic quote for review."
+      }
+    }
+  ]
+}

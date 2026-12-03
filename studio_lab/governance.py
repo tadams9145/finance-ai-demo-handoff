@@ -1,0 +1,161 @@
+"""Trusted catalog/release commands; no workflow or runtime state grants authority."""
+
+from typing import TYPE_CHECKING, Any, Literal
+from uuid import uuid4
+
+from . import finance, freshness, reviews
+from .contracts import Denied, Wire, digest
+
+if TYPE_CHECKING:
+    from .runtime import Studio
+
+
+class ReleaseGovernance(Wire):
+    release_digest: str
+    authors: list[str]
+    publisher: str
+    published_at: str
+    status: Literal["published", "active", "quarantined"]
+    changed_by: str | None = None
+    changed_at: str | None = None
+
+
+_LOCAL_CONNECTIONS = frozenset(
+    {"snowflake-fixture", "azure-function-fixture", "synthetic-fixture", "scripted-model"}
+)
+
+
+def audit(s: "Studio", team: str, actor: str, action: str, target: str, content: str) -> None:
+    s._insert(
+        "security_audit",
+        "audit_" + uuid4().hex,
+        team,
+        {
+            "actor": actor,
+            "action": action,
+            "target": target,
+            "digest": content,
+            "time": s.clock(),
+        },
+    )
+
+
+def registration(s: "Studio", team: str, operation: dict[str, Any], actor: str) -> None:
+    from .contracts import Operation
+
+    freshness.seed(s, team, Operation.model_validate(operation))
+    s._insert(
+        "operation_governance",
+        operation["id"],
+        team,
+        {
+            "registered_by": actor,
+            "registered_at": s.clock(),
+            "operation_digest": digest(operation),
+        },
+    )
+
+
+def author(s: "Studio", team: str, workflow: str, actor: str, revision: int) -> None:
+    old = s.get("draft_governance", workflow, team, required=False) or {"authors": []}
+    finance.write(
+        s,
+        team,
+        "draft_governance",
+        workflow,
+        {
+            "authors": sorted(set(old["authors"]) | {actor}),
+            "revision": revision,
+        },
+    )
+
+
+def is_live(material: dict[str, Any]) -> bool:
+    if any(op["connection"] not in _LOCAL_CONNECTIONS for op in material["operations"].values()):
+        return True
+    spec = material["spec"]
+    if any(
+        e["kind"] not in {"synthetic_service", "wasm_i32"}
+        for e in spec.get("extensions", {}).values()
+    ):
+        return True
+    return any(is_live(child["material"]) for child in spec.get("child_releases", {}).values())
+
+
+def publication(s: "Studio", team: str, record: dict[str, Any], actor: str, revision: int) -> None:
+    reviews.authorize(s, team, actor, "publish")
+    owner = s.get("draft_governance", record["workflow_id"], team, required=False)
+    if owner is None or owner["revision"] != revision:
+        raise Denied("author_unknown", "Re-save the draft with an attributed author.", 409)
+    if is_live(record["material"]) and actor in owner["authors"]:
+        raise Denied(
+            "independent_publisher_required", "A live release needs an independent publisher.", 403
+        )
+    s._insert(
+        "release_governance",
+        record["id"],
+        team,
+        {
+            "release_digest": record["digest"],
+            "authors": owner["authors"],
+            "publisher": actor,
+            "published_at": s.clock(),
+            "status": "published",
+        },
+    )
+    audit(s, team, actor, "publish", record["id"], record["digest"])
+
+
+def state(s: "Studio", team: str, release_id: str) -> dict[str, Any]:
+    release = s.release(team, release_id)
+    record = s.get("release_governance", release_id, team, required=False)
+    if record is None or record["release_digest"] != release["digest"]:
+        raise Denied(
+            "release_inactive", "This release requires attributed publication and activation.", 409
+        )
+    return record
+
+
+def require_active(s: "Studio", team: str, release_id: str) -> None:
+    if state(s, team, release_id)["status"] != "active":
+        raise Denied("release_inactive", "This release is not active.", 409)
+
+
+def transition(s: "Studio", team: str, release_id: str, actor: str, action: str) -> dict[str, Any]:
+    with finance.transaction(s):
+        reviews.authorize(s, team, actor, "activate" if action == "activate" else "manage_releases")
+        record = state(s, team, release_id)
+        expected, target = {
+            "activate": ({"published", "active"}, "active"),
+            "quarantine": ({"published", "active"}, "quarantined"),
+            "restore": ({"quarantined"}, "published"),
+        }[action]
+        if record["status"] not in expected:
+            raise Denied("release_state", "This release transition is not permitted.", 409)
+        if action == "activate":
+            from . import child_calls
+            from .contracts import Operation, Workflow
+
+            rel = s.release(team, release_id)
+            child_calls.verify_releases(s, team, Workflow.model_validate(rel["material"]["spec"]))
+            for op in rel["material"]["operations"].values():
+                s._assert_approved(team, Operation.model_validate(op))
+        if record["status"] == target:
+            return record
+        record.update(status=target, changed_by=actor, changed_at=s.clock())
+        finance.write(s, team, "release_governance", release_id, record)
+        audit(s, team, actor, action, release_id, record["release_digest"])
+        return record
+
+
+def grant(
+    s: "Studio", team: str, actor: str, subject: str, permission: str, *, revoke: bool
+) -> None:
+    with finance.transaction(s):
+        reviews.authorize(s, team, actor, "manage_grants")
+        record = s.get("principal", subject, team)
+        permissions = set(record["permissions"])
+        (permissions.discard if revoke else permissions.add)(permission)
+        record["permissions"] = sorted(permissions)
+        finance.write(s, team, "principal", subject, record)
+        audit(s, team, actor, "revoke" if revoke else "grant", subject, digest(record))

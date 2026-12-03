@@ -1,0 +1,30 @@
+{
+  "version": 1,
+  "cases": [
+    {
+      "name": "malformed-acknowledgement",
+      "exercise": "malformed_ack",
+      "inputs": {"request_id": "REQ-001"}
+    },
+    {
+      "name": "timeout-before-dispatch",
+      "exercise": "pre_dispatch_timeout",
+      "inputs": {"request_id": "REQ-001"}
+    },
+    {
+      "name": "timeout-after-dispatch",
+      "exercise": "post_dispatch_timeout",
+      "inputs": {"request_id": "REQ-001"}
+    },
+    {
+      "name": "expired-review",
+      "exercise": "expired_review",
+      "inputs": {"request_id": "REQ-001"}
+    },
+    {
+      "name": "unavailable-operation",
+      "exercise": "unavailable_operation",
+      "inputs": {"request_id": "REQ-001"}
+    }
+  ]
+}

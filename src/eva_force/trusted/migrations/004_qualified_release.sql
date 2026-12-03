@@ -1,0 +1,2 @@
+ALTER TABLE releases ADD COLUMN qualified_digest TEXT NOT NULL DEFAULT '';
+INSERT OR IGNORE INTO schema_version VALUES(4);
