@@ -1,5 +1,7 @@
 """The Studio offers each certified type as a pack; a workflow belongs to one type or to none."""
 
+from dataclasses import replace
+
 import pytest
 
 from examples.supplier_approval.build_bundle import make_bundle
@@ -76,3 +78,24 @@ def test_the_pricing_pack_prepares_a_request_so_that_it_can_be_submitted(tmp_pat
         assert service.view("lab", run["id"])["status"] == "awaiting_review"
     finally:
         service.close()
+
+
+def test_a_pack_whose_parts_do_not_match_its_type_is_refused():
+    pack = type_packs.get("pricing-review")
+    type_packs._check(pack)
+
+    unmarked = pack.descriptor.model_dump(mode="json")
+    next(role for role in unmarked["roles"] if role["ai_draft"])["ai_draft"] = False
+    with pytest.raises(ValueError, match="AI operations"):
+        type_packs._check(replace(pack, descriptor=type(pack.descriptor).model_validate(unmarked)))
+
+    with pytest.raises(ValueError, match="exactly the operations"):
+        type_packs._check(replace(pack, operations=lambda: pack.operations()[:-1]))
+
+    def unknown_expectation():
+        return [
+            case.model_copy(update={"expected": {"mood": "calm"}}) for case in pack.example_cases()
+        ]
+
+    with pytest.raises(ValueError, match="example cases"):
+        type_packs._check(replace(pack, example_cases=unknown_expectation))

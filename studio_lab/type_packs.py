@@ -17,6 +17,7 @@ from pkgutil import iter_modules
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from eva_workflow_sdk.certified_types import CertifiedType, applicable
+from eva_workflow_sdk.origins import classify_origin
 from pydantic import Field
 
 from .contracts import Name, Operation, Wire, Workflow
@@ -94,6 +95,24 @@ class TypePack:
         return seen
 
 
+def _check(pack: TypePack) -> None:
+    """Refuse a pack whose parts do not match its type, above all an unmarked AI operation."""
+    kind = pack.descriptor
+    parts = {operation.id: operation for operation in pack.operations()}
+    roles = [role for role in kind.roles if role.kind == "operation"]
+    if set(parts) != {role.operation for role in roles}:
+        raise ValueError(f"The {kind.id} pack must supply exactly the operations its type uses.")
+    for role in roles:
+        drafts = classify_origin(parts[role.operation or ""].connection) == "ai_draft"
+        if drafts != role.ai_draft:
+            raise ValueError(f"The {kind.id} type must mark exactly its AI operations as drafts.")
+    observed = {item.name for item in pack.observed}
+    fields = {field.name for field in kind.variants[0].inputs}
+    for case in pack.example_cases():
+        if not set(case.expected) <= observed or set(case.inputs) - fields:
+            raise ValueError(f"The {kind.id} pack's example cases do not fit its type.")
+
+
 @cache
 def packs() -> tuple[TypePack, ...]:
     from . import packs as package
@@ -103,6 +122,8 @@ def packs() -> tuple[TypePack, ...]:
         pack = getattr(import_module(f"{package.__name__}.{module.name}"), "PACK", None)
         if isinstance(pack, TypePack):
             found.append(pack)
+    for pack in found:
+        _check(pack)
     ids = [pack.descriptor.id for pack in found]
     reserved = [pack.descriptor.workflow_id for pack in found if pack.descriptor.workflow_id]
     if len(set(ids)) != len(ids) or len(set(reserved)) != len(reserved):
