@@ -1,9 +1,15 @@
-"""Supplier team's SDK-only application. The caller owns transport and fixture identities."""
+"""Run the supplier approval example against a local Studio started with --demo.
+
+Supply the analyst, release-owner, requester and reviewer fixture access codes
+in that order on standard input. Studio prints the codes in the server terminal.
+"""
 
 import argparse
 import json
 import socket
 import sys
+from collections.abc import Sequence
+from contextlib import ExitStack
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
@@ -122,12 +128,37 @@ class SupplierApproval:
         }
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("loopback", help="Explicit http://127.0.0.1:PORT")
-    parser.add_argument("bundle", type=Path)
-    args = parser.parse_args()
-    address = urlsplit(args.loopback)
+def run_demo(
+    bundle: WorkflowBundle,
+    *,
+    analyst: Client,
+    release_owner: Client,
+    requester: Client,
+    reviewer: Client,
+    forbidden_attempts: Sequence[str] = (),
+) -> dict[str, Any]:
+    """Install and run the synthetic scenarios with separate signed-in roles."""
+    release = SupplierApproval(analyst).install_demo(
+        bundle, approver=release_owner, activator=release_owner
+    )
+    submission = SupplierApproval(requester)
+    review = SupplierApproval(reviewer)
+    runs = submission.submit(release)
+    for identifier in runs.values():
+        requester.wait_for_run(identifier)
+    review.decide(review.packet(runs["approve"]), "approve")
+    review.decide(review.packet(runs["reject"]), "reject")
+    requester.wait_for_run(runs["approve"])
+    requester.wait_for_run(runs["reject"])
+    report = review.report(runs)
+    assert submission.submit(release) == runs
+    report.update(submission_replay=True, forbidden_attempts=len(forbidden_attempts))
+    assert not forbidden_attempts
+    return report
+
+
+def _guard_loopback(url: str) -> list[str]:
+    address = urlsplit(url)
     if (
         address.scheme != "http"
         or address.hostname != "127.0.0.1"
@@ -166,6 +197,15 @@ def main() -> None:
             raise RuntimeError("The supplier consumer permits only its explicit loopback server.")
 
     sys.addaudithook(audit)
+    return attempts
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("loopback", help="Explicit http://127.0.0.1:PORT")
+    parser.add_argument("bundle", type=Path)
+    args = parser.parse_args()
+    attempts = _guard_loopback(args.loopback)
     import httpx
 
     def code(role: str) -> str:
@@ -175,29 +215,27 @@ def main() -> None:
             return getpass.getpass(f"{role} fixture access code from the server terminal: ")
         return sys.stdin.readline().strip()
 
-    author_code, reviewer_code = code("Author"), code("Reviewer")
     bundle = WorkflowBundle.load(args.bundle.read_bytes())
-    with httpx.Client(base_url=args.loopback, timeout=15, trust_env=False) as transport:
-        client = Client(cast(Transport, transport))
-        client.sign_in_fixture(author_code)
-        application = SupplierApproval(client)
-        release = application.install_demo(bundle)
-        runs = application.submit(release)
-        for identifier in runs.values():
-            client.wait_for_run(identifier)
-        approve, reject = application.packet(runs["approve"]), application.packet(runs["reject"])
-        client.sign_in_fixture(reviewer_code)
-        application.decide(approve, "approve")
-        application.decide(reject, "reject")
-        client.wait_for_run(runs["approve"])
-        client.wait_for_run(runs["reject"])
-        report = application.report(runs)
-        client.sign_in_fixture(author_code)
-        assert application.submit(release) == runs
-        report.update(
-            mode="synthetic/loopback", submission_replay=True, forbidden_attempts=len(attempts)
+    with ExitStack() as stack:
+
+        def sign_in(role: str) -> Client:
+            access_code = code(role)
+            transport = stack.enter_context(
+                httpx.Client(base_url=args.loopback, timeout=15, trust_env=False)
+            )
+            client = Client(cast(Transport, transport))
+            client.sign_in_fixture(access_code)
+            return client
+
+        report = run_demo(
+            bundle,
+            analyst=sign_in("Analyst"),
+            release_owner=sign_in("Release owner"),
+            requester=sign_in("Requester"),
+            reviewer=sign_in("Reviewer"),
+            forbidden_attempts=attempts,
         )
-        assert not attempts
+    report["mode"] = "synthetic/loopback"
     print(json.dumps(report, indent=2))
 
 
