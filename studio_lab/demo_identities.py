@@ -3,9 +3,10 @@
 from typing import TYPE_CHECKING
 
 from . import finance
+from .contracts import Denied
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from .runtime import Studio
 
@@ -17,32 +18,54 @@ PERMISSIONS = {
     "requester": ("read", "submit"),
     "reviewer": ("read", "review"),
 }
-# Sets an earlier version seeded. A principal holding exactly one of them is upgraded to the
-# current set; any other set was changed deliberately and is left alone.
+# Sets an earlier version seeded. When a workspace first applies the current role table, a
+# principal holding exactly one of them is upgraded; any other set was changed deliberately.
 SUPERSEDED: dict[str, tuple[frozenset[str], ...]] = {
     "developer": (frozenset({"read", "submit"}),),
     "release-owner": (frozenset({"read", "approve_tool", "activate"}),),
 }
+# Each workspace records the role-table version it has applied, so the upgrade runs at most
+# once and a right revoked afterwards stays revoked. Version 1 wrote no record.
+ROLE_TABLE_VERSION = 2
 
 
-def seed_principal(
+def seed_roles(
     service: "Studio",
     team: str,
-    subject: str,
-    permissions: "Sequence[str]",
-    superseded: "Iterable[frozenset[str]]" = (),
+    table: str,
+    roles: "Mapping[str, Sequence[str]]",
+    superseded: "Mapping[str, Iterable[frozenset[str]]]",
 ) -> None:
-    """Create a missing principal, or bring one still holding a superseded set up to date."""
-    record = service.get("principal", subject, team, required=False)
-    if record is None:
-        service.put("principal", subject, team, {"enabled": True, "permissions": list(permissions)})
-    elif set(record["permissions"]) in superseded:
-        service.put("principal", subject, team, {**record, "permissions": list(permissions)})
+    """Create missing principals and apply the role-table upgrade at most once."""
+    with finance.transaction(service):
+        applied = service.get("role_table", table, team, required=False)
+        records = {
+            subject: service.get("principal", subject, team, required=False) for subject in roles
+        }
+        if applied is not None:
+            version = applied.get("version")
+            if not isinstance(version, int) or isinstance(version, bool):
+                raise Denied("integrity_failed", "The role-table record is malformed.", 409)
+        else:
+            # A workspace with none of these principals is new and starts at the current table.
+            version = 1 if any(records.values()) else ROLE_TABLE_VERSION
+        for subject, permissions in roles.items():
+            record = records[subject]
+            if record is None:
+                body = {"enabled": True, "permissions": list(permissions)}
+                finance.write(service, team, "principal", subject, body)
+            elif version < ROLE_TABLE_VERSION and set(record["permissions"]) in set(
+                superseded.get(subject, ())
+            ):
+                body = {**record, "permissions": list(permissions)}
+                finance.write(service, team, "principal", subject, body)
+        if applied is None or version < ROLE_TABLE_VERSION:
+            body = {"version": max(version, ROLE_TABLE_VERSION)}
+            finance.write(service, team, "role_table", table, body)
 
 
 def seed_local_roles(service: "Studio", team: str) -> None:
-    for subject, permissions in PERMISSIONS.items():
-        seed_principal(service, team, subject, permissions, SUPERSEDED.get(subject, ()))
+    seed_roles(service, team, "demo", PERMISSIONS, SUPERSEDED)
     finance.provision(
         service,
         team,
@@ -52,7 +75,7 @@ def seed_local_roles(service: "Studio", team: str) -> None:
 
 def seed_demo(service: "Studio", team: str) -> None:
     from . import pricing_demo
-    from .contracts import Denied, digest
+    from .contracts import digest
 
     seed_local_roles(service, team)
     for part in pricing_demo.operations():

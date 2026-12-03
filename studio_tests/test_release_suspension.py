@@ -398,6 +398,12 @@ def permissions(studio: Studio, subject: str) -> set[str]:
     return set(studio.get("principal", subject, "lab")["permissions"])
 
 
+def forget_role_table(studio: Studio) -> None:
+    """Make the store look like one an earlier version wrote, which kept no such record."""
+    with studio.db:
+        studio.db.execute("DELETE FROM documents WHERE kind='role_table'")
+
+
 def test_role_records_seeded_by_an_earlier_version_are_upgraded(tmp_path):
     from studio_lab.demo_identities import PERMISSIONS
 
@@ -412,6 +418,7 @@ def test_role_records_seeded_by_an_earlier_version_are_upgraded(tmp_path):
     studio = Studio(tmp_path / "upgraded.sqlite")
     for subject, rights in {**earlier, **legacy}.items():
         studio.put("principal", subject, "lab", {"enabled": True, "permissions": rights})
+    forget_role_table(studio)
     studio.close()
 
     with ExitStack() as stack:
@@ -436,6 +443,7 @@ def test_role_records_changed_by_hand_are_left_alone(tmp_path):
     studio = Studio(tmp_path / "changed.sqlite")
     for subject, rights in changed.items():
         studio.put("principal", subject, "lab", {"enabled": True, "permissions": rights})
+    forget_role_table(studio)
     studio.close()
 
     with ExitStack() as stack:
@@ -472,3 +480,62 @@ def test_a_release_without_verifiable_governance_is_listed_without_a_status(tmp_
         assert refusal(governance) == (409, "release_inactive")
         quarantine = space["release-owner"].post(f"/api/releases/{broken}/quarantine")
         assert refusal(quarantine) == (409, "release_inactive")
+
+
+def test_role_upgrade_runs_once_and_never_restores_revoked_rights(tmp_path):
+    from studio_lab.demo_identities import PERMISSIONS
+
+    studio = Studio(tmp_path / "once.sqlite")
+    studio.put(
+        "principal", "developer", "lab", {"enabled": True, "permissions": ["read", "submit"]}
+    )
+    studio.put(
+        "principal",
+        "author",
+        "lab",
+        {
+            "enabled": True,
+            "permissions": ["read", "author", "publish", "submit", "synthetic_ledger_write"],
+        },
+    )
+    forget_role_table(studio)
+    studio.close()
+
+    studio = Studio(tmp_path / "once.sqlite")
+    try:
+        assert "author_uncertified" in permissions(studio, "author")
+        seed_demo(studio, "lab")
+        assert permissions(studio, "developer") == set(PERMISSIONS["developer"])
+        for right in ("author", "author_uncertified", "publish"):
+            studio.revoke("lab", "developer", right, actor="grant_admin")
+        studio.revoke("lab", "author", "author_uncertified", actor="grant_admin")
+        seed_demo(studio, "lab")
+        assert permissions(studio, "developer") == {"read", "submit"}
+    finally:
+        studio.close()
+
+    studio = Studio(tmp_path / "once.sqlite")
+    try:
+        seed_demo(studio, "lab")
+        assert permissions(studio, "developer") == {"read", "submit"}
+        assert "author_uncertified" not in permissions(studio, "author")
+    finally:
+        studio.close()
+
+
+def test_a_new_workspace_starts_at_the_current_role_table(tmp_path):
+    studio = Studio(tmp_path / "new.sqlite")
+    try:
+        seed_demo(studio, "lab")
+        studio.revoke("lab", "author", "author_uncertified", actor="grant_admin")
+        for right in ("author", "author_uncertified", "publish"):
+            studio.revoke("lab", "developer", right, actor="grant_admin")
+        seed_demo(studio, "lab")
+        assert permissions(studio, "developer") == {"read", "submit"}
+    finally:
+        studio.close()
+    studio = Studio(tmp_path / "new.sqlite")
+    try:
+        assert "author_uncertified" not in permissions(studio, "author")
+    finally:
+        studio.close()
