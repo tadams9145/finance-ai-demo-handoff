@@ -5,7 +5,7 @@ from typing import Literal
 
 from .bundles import WorkflowBundle
 from .codegen import _published_fields, _validated_bundle
-from .contracts import FieldSpec, ValueSchema, Wire, comparison_key, digest, fields_map
+from .contracts import FieldSpec, TypePin, ValueSchema, Wire, comparison_key, digest, fields_map
 
 ChangeAction = Literal["added", "removed", "changed"]
 
@@ -88,6 +88,7 @@ def compare_workflows(before: WorkflowBundle, after: WorkflowBundle) -> Workflow
         if comparison_key(getattr(old, attr)) != comparison_key(getattr(new, attr)):
             comparison.add(category, f"/workflow/{attr}", message)
 
+    _compare_type(comparison, old.certified_type, new.certified_type)
     comparison.fields("input_schema", "/workflow/inputs", old.inputs, new.inputs)
 
     old_nodes = {node.id: node for node in old.nodes}
@@ -152,6 +153,30 @@ def compare_workflows(before: WorkflowBundle, after: WorkflowBundle) -> Workflow
     if not comparison.changes:
         comparison.add("bundle", "/", "Bundle ordering or wire representation changed.")
     return WorkflowDiff(changed=True, changes=comparison.changes)
+
+
+def _compare_type(comparison: _Comparison, old: TypePin | None, new: TypePin | None) -> None:
+    """Name a certified type that was added, removed or replaced, by its ID and version."""
+    if old == new:
+        return
+    path = "/workflow/certified_type"
+    if old is None:
+        assert new is not None
+        added = f"Certified type {new.id} version {new.version} added."
+        comparison.add("certified_type", path, added, "added")
+    elif new is None:
+        removed = f"Certified type {old.id} version {old.version} removed."
+        comparison.add("certified_type", path, removed, "removed")
+    elif (old.id, old.version) == (new.id, new.version):
+        changed = f"The definition of certified type {old.id} version {old.version} changed."
+        comparison.add("certified_type", path, changed)
+    else:
+        comparison.add(
+            "certified_type",
+            path,
+            f"Certified type changed from {old.id} version {old.version} to "
+            f"{new.id} version {new.version}.",
+        )
 
 
 def _compare_operations(

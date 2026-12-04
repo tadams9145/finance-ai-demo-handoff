@@ -89,6 +89,10 @@ class _Changes:
 
 def _compare_behavior(changes: _Changes, before: ReleaseContract, after: ReleaseContract) -> None:
     old, new = before.release.material, after.release.material
+    if old.spec.certified_type != new.spec.certified_type:
+        # The type decides which checks a release passed and whether an approval saves the
+        # reviewed packet exactly or less its AI draft. The wire shapes stay the same.
+        changes.review("certified_type_changed", "/workflow/certified_type")
     previous_nodes = {node.id: node for node in old.spec.nodes}
     current_nodes = {node.id: node for node in new.spec.nodes}
     for node_id in previous_nodes.keys() ^ current_nodes.keys():
