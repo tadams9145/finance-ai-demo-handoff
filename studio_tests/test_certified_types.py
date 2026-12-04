@@ -572,7 +572,6 @@ def test_the_sdk_check_refuses_each_certified_workflow_in_the_recorded_words():
     assert [issue.code for issue in unknown] == ["certified_type_unavailable"]
 
 
-@pytest.mark.xfail(strict=True, reason="The SDK does not ship the reserved types yet.")
 def test_the_sdk_ships_every_type_that_reserves_a_workflow_id_without_the_studio(monkeypatch):
     offered = {
         pack.descriptor.workflow_id: pack.descriptor.pin()
@@ -580,13 +579,12 @@ def test_the_sdk_ships_every_type_that_reserves_a_workflow_id_without_the_studio
         if pack.descriptor.workflow_id
     }
     assert pricing_demo.WORKFLOW_ID in offered
-    builtin = types.builtin  # type: ignore[attr-defined]
-    getattr(builtin, "cache_clear", lambda: None)()
+    types.builtin.cache_clear()
     with monkeypatch.context() as without_studio:
         # An SDK installed on its own has no Studio to read the definitions from.
         for name in [name for name in sys.modules if name.split(".")[0] == "studio_lab"]:
             without_studio.setitem(sys.modules, name, None)
-        shipped = {kind.workflow_id: kind.pin() for kind in builtin()}
+        shipped = {kind.workflow_id: kind.pin() for kind in types.builtin()}
     assert shipped == offered
 
 

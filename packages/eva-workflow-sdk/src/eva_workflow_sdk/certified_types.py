@@ -20,6 +20,8 @@ whether that version was approved by a second person is checked where approvals 
 
 import json
 from collections.abc import Iterable
+from functools import cache
+from importlib.resources import files
 from typing import Annotated, Any, Literal, Self
 
 from pydantic import ConfigDict, Field, PrivateAttr, field_validator, model_validator
@@ -231,6 +233,19 @@ def _graph_faults(variant: Workflow) -> list[str]:
             continue
         faults.add(issue.code)
     return sorted(faults)
+
+
+@cache
+def builtin() -> tuple[CertifiedType, ...]:
+    """Every certified type that reserves a workflow ID, as shipped with this package.
+
+    A workflow with a reserved ID is governed by its type wherever it is checked, with or
+    without a Studio to offer the definition. The shipped file is generated from the
+    Studio's type packs by `scripts/build_certified_types.py`.
+    """
+    package = files("eva_workflow_sdk")
+    shipped = package.joinpath("certified_types.json").read_text(encoding="utf-8")
+    return tuple(CertifiedType.model_validate(item) for item in json.loads(shipped)["types"])
 
 
 def applicable(spec: Workflow, known: Iterable[CertifiedType]) -> CertifiedType | None:
