@@ -67,9 +67,11 @@ def test_a_second_model_operation_is_approved_by_a_second_person_and_runs_on_the
         seed_demo(s, "lab")
         assert MODEL.connection == MODEL_CONNECTION
         s.register("lab", MODEL, actor="developer")
+        # The registrant may approve tools elsewhere, but never the one they registered.
+        s.grant("lab", "developer", "approve_tool", actor="grant_admin")
         with pytest.raises(Denied) as refused:
             s.approve("lab", MODEL.id, actor="developer")
-        assert refused.value.code == "permission_denied"
+        assert refused.value.code == "independent_approver_required"
         assert s.get("operation", MODEL.id, "lab")["status"] == "draft"
         s.approve("lab", MODEL.id, actor="release-owner")
         owner = s.get("operation_governance", MODEL.id, "lab")

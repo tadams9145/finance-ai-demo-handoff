@@ -27,21 +27,24 @@ _DETAIL = {
 _KINDS = {role: kind for kind, role in pricing_validation._KIND_ROLES.items()}
 _OPERATIONS = {role: operation for operation, role in pricing_validation._OPERATION_ROLES.items()}
 
-ROLES = [
-    TypeRole(
-        role=role,
-        node=node,
-        label=pricing_validation._PLAIN[role],
-        detail=_DETAIL[role],
-        kind=_KINDS.get(role, "operation"),
-        operation=_OPERATIONS.get(role),
-        required=role in pricing_validation._REQUIRED,
-        ai_draft=_OPERATIONS.get(role) == pricing_demo.MODEL_OPERATION,
-        connect=pricing_validation._CONNECT[role],
-        draft_use=pricing_validation._DRAFT_TARGET[role],
+# Validated as data, so a block kind read from the tables is checked like any other field.
+ROLES = tuple(
+    TypeRole.model_validate(
+        {
+            "role": role,
+            "node": node,
+            "label": pricing_validation._PLAIN[role],
+            "detail": _DETAIL[role],
+            "kind": _KINDS.get(role, "operation"),
+            "operation": _OPERATIONS.get(role),
+            "required": role in pricing_validation._REQUIRED,
+            "ai_draft": _OPERATIONS.get(role) == pricing_demo.MODEL_OPERATION,
+            "connect": pricing_validation._CONNECT[role],
+            "draft_use": pricing_validation._DRAFT_TARGET[role],
+        }
     )
     for role, node in pricing_validation._BLUEPRINT_IDS.items()
-]
+)
 
 DESCRIPTOR = CertifiedType(
     id="pricing-review",
@@ -52,10 +55,10 @@ DESCRIPTOR = CertifiedType(
     workflow_id=pricing_demo.WORKFLOW_ID,
     code_prefix="pricing",
     roles=ROLES,
-    variants=[
+    variants=(
         pricing_demo.workflow(include_summary=True),
         pricing_demo.workflow(include_summary=False),
-    ],
+    ),
 )
 
 

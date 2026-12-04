@@ -1360,7 +1360,11 @@ class Studio:
             self.view(team, run_id)
             spec = Workflow.model_validate(release["material"]["spec"])
             reviews.authorize_submitter(self, team, run.get("_submitter"))
-            if validate(spec, self.catalog(team), **self._release_checks(team, release)):
+            issues = validate(spec, self.catalog(team), **self._release_checks(team, release))
+            refused = next((issue for issue in issues if issue.code == "rule_unapproved"), None)
+            if refused is not None:
+                raise _unapproved(refused.message)
+            if issues:
                 raise Denied(
                     "release_unavailable", "A required operation is no longer approved.", 409
                 )
