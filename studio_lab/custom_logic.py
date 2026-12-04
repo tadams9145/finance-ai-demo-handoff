@@ -994,3 +994,53 @@ def approved_rules(service: "Studio", team: str) -> dict[tuple[str, int], str]:
                 if key == _key(frozen["id"], frozen["version"]):
                     result[(frozen["id"], frozen["version"])] = frozen["digest"]
         return result
+
+
+def install_version(
+    service: "Studio", team: str, rule: FrozenLogic, *, author: str, approver: str
+) -> None:
+    """Store a shipped rule version as shared, written by one person and approved by another."""
+    with finance.transaction(service):
+        _authorize_rule_author(service, team, author)
+        reviews.authorize(service, team, approver, "approve_tool")
+        _independent(author, approver)
+        frozen = rule.model_dump()
+        existing = _entry_for_pin(service, team, frozen)
+        key = _key(rule.id, rule.version)
+        approval = service.get("logic_approval", key, team, False)
+        if existing and _is_shared(service, team, existing) and _valid_approval(existing, approval):
+            return
+        if approval or (existing and existing["acl"]["owner"] != author):
+            raise Denied("logic_conflict", "This version has different ownership or approval.", 409)
+        if rule.id != rule.definition.get("id") or rule.digest != digest(rule.definition):
+            raise Denied(
+                "logic_integrity", "The supplied rule identity or digest does not match.", 409
+            )
+        attestation = _qualify(rule.definition, None)
+        if existing:
+            if not _is_shared(service, team, existing):
+                service._insert(
+                    "logic_sharing", key, team, {"owner": author, "digest": rule.digest}
+                )
+        else:
+            draft_record = service.get("logic_draft", rule.id, team, False)
+            if (draft_record and draft_record["owner"] != author) or any(
+                entry["acl"]["owner"] != author
+                or (entry["frozen"]["version"] == rule.version and entry["frozen"] != frozen)
+                for entry in _versions(service, team, rule.id)
+                + _pending_for_id(service, team, rule.id)
+            ):
+                raise Denied(
+                    "logic_conflict", "This rule identity has different content or ownership.", 409
+                )
+            service._insert(
+                "logic_version",
+                key,
+                team,
+                {
+                    "frozen": frozen,
+                    "acl": {"owner": author, "visibility": "shared", "workflow_id": None},
+                    "attestation": attestation,
+                },
+            )
+        _record_approval(service, team, frozen, approver)
