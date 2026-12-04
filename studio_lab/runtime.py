@@ -526,6 +526,8 @@ class Studio:
                 extension_calls.validate_extensions(spec)
                 for pin in spec.logic_definitions.values():
                     custom_logic._validate(pin.definition)
+            # A preview answers as the import would: a dropped or swapped type is refused.
+            self._keep_type(team, spec)
             for op in ops:
                 finance.verify_operation(op)
             issues = validate(
@@ -558,8 +560,8 @@ class Studio:
                 reviews.authorize(self, team, actor, "author")
             preview = self.import_preview(team, document, logic=logic, actor=actor)
             spec = Workflow.model_validate(preview["workflow"])
-            self._authorize_type(team, actor, spec)
             self._keep_type(team, spec)
+            self._authorize_type(team, actor, spec)
             if not preview["valid"]:
                 raise Denied("invalid_workflow", "Resolve the workflow issues before importing.")
             if self.get("draft", spec.id, team, required=False):
@@ -649,8 +651,10 @@ class Studio:
     ) -> dict[str, Any]:
         with self.lock:
             reviews.authorize(self, team, actor, "author")
-            self._authorize_type(team, actor, spec)
+            # Continuity of the workflow ID's type comes before the right to author it, so
+            # every caller who drops or swaps a type gets the same answer.
             self._keep_type(team, spec)
+            self._authorize_type(team, actor, spec)
             if spec.schema_version == 4:
                 custom_logic.workflow_access(self, team, actor, spec)
                 child_calls.verify_releases(self, team, spec, author=actor)

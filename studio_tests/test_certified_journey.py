@@ -470,10 +470,7 @@ def test_an_import_that_drops_the_pin_under_the_same_workflow_id_is_refused(lab)
     unpinned = {key: value for key, value in document.items() if key != "certified_type"}
     for route in ("/api/logic/import/preview", "/api/logic/import"):
         response = lab["developer"].post(route, json={"document": _bundle(unpinned, None)})
-        if route.endswith("preview"):
-            # A preview writes nothing, so it only reports what the import would be.
-            assert response.status_code == 200, response.text
-            continue
+        # A preview writes nothing and gives the refusal the import would give.
         _refused(response, 409, "certified_type_changed")
     draft = lab.studio.get("draft", document["id"], TEAM)
     assert draft["spec"]["certified_type"] == TYPE.pin().model_dump()
