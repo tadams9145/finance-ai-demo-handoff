@@ -653,8 +653,10 @@ def saved_fields[Value](
     """Return what an approval of this packet lets a certified workflow save.
 
     The save carries what the reviewer saw less the one labelled AI draft. Whether a draft
-    may be present comes from the pinned graph, never from the packet itself. Whether each
-    reviewed field is present and well formed is checked where the packet is projected.
+    may be present comes from the pinned graph, never from the packet itself. Every field
+    that is kept carries an origin the shared policy admits as not written by AI; a producer
+    that policy has never admitted is refused like a draft. Whether each reviewed field is
+    present and well formed is checked where the packet is projected.
     """
     review = next((node for node in spec.nodes if node.kind == "review"), None)
     extra = set(fields) - set(review.bindings if review else ())
@@ -663,7 +665,9 @@ def saved_fields[Value](
         set(fields) != set(origins)
         or extra - allowed
         or any(origins[name] != "ai_draft" or not isinstance(fields[name], str) for name in extra)
-        or any(origins[name] == "ai_draft" for name in set(fields) - extra)
+        or any(
+            classify_origin(origins=[origins[name]]) == "ai_draft" for name in set(fields) - extra
+        )
     ):
         raise ValueError(f"The reviewed fields do not match the pinned {kind.noun}.")
     return (

@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 from eva_workflow_sdk import BoundWorkflow, ReleaseContract, StudioRequestError
-from eva_workflow_sdk.certified_types import TypeUnavailable
+from eva_workflow_sdk.certified_types import TypeUnavailable, saved_fields
 from eva_workflow_sdk.contracts import ReleaseMaterial, ReleaseRecord, Workflow, digest
 from eva_workflow_sdk.models import Result, RunStep, RunView
 from eva_workflow_sdk.reviews import ReviewDecision, ReviewPacket, ReviewRecord, ReviewSummary
@@ -140,6 +140,40 @@ def test_a_second_type_saves_what_was_reviewed_less_its_one_labelled_draft():
     assert _outcome(approved_result, without, *DRAFTED, types=[TICKETS]) == TICKET_WORDS
     # Version 2 of the rule is the same type, so it saves by the same rule.
     assert approved_result(_ticket(version=2), *DRAFTED, types=[TICKETS]) == (REVIEWED, ORIGINS)
+
+
+# Origins the shared policy admits as not written by AI, and some it has never heard of.
+ADMITTED = ("caller", "synthetic_source", "derived", "human_decision")
+UNRECOGNISED = ("model-gateway", "mcp", "unknown-new-kind", "AI_DRAFT", "Derived", "", "ai-draft")
+
+
+@pytest.mark.parametrize("governed", ["pricing", "tickets"])
+def test_a_kept_field_must_carry_an_origin_the_shared_policy_admits(governed):
+    if governed == "pricing":
+        spec, kind, words = pricing_demo.workflow(), PRICING, PRICING_WORDS
+        review = next(node for node in spec.nodes if node.kind == "review")
+        reviewed = {name: {"value": name} for name in review.bindings}
+    else:
+        spec, kind, words, reviewed = _ticket(), TICKETS, TICKET_WORDS, REVIEWED
+    first = next(iter(reviewed))
+    for origin in ADMITTED:
+        origins = {**dict.fromkeys(reviewed, "derived"), first: origin}
+        assert saved_fields(spec, kind, reviewed, origins) == (reviewed, origins)
+        drafted = ({**reviewed, "ai_summary": "A draft."}, {**origins, "ai_summary": "ai_draft"})
+        assert saved_fields(spec, kind, *drafted) == (reviewed, origins)
+    for origin in UNRECOGNISED:
+        origins = {**dict.fromkeys(reviewed, "derived"), first: origin}
+        # A producer nobody has admitted is treated as AI-written, so it is never saved.
+        assert _outcome(saved_fields, spec, kind, reviewed, origins) == words, origin
+        assert _outcome(approved_result, spec, reviewed, origins, types=[kind]) == words, origin
+        drafted = ({**reviewed, "ai_summary": "A draft."}, {**origins, "ai_summary": "ai_draft"})
+        assert _outcome(saved_fields, spec, kind, *drafted) == words, origin
+        # Nor does an unrecognised origin make a field the one labelled draft.
+        mislabelled = (
+            {**reviewed, "ai_summary": "A draft."},
+            {**dict.fromkeys(reviewed, "derived"), "ai_summary": origin},
+        )
+        assert _outcome(saved_fields, spec, kind, *mislabelled) == words, origin
 
 
 def test_a_draft_that_is_not_the_step_before_the_review_is_never_shown_or_saved():
@@ -299,6 +333,23 @@ def test_a_bound_pinned_release_refuses_a_result_its_type_would_not_save():
         with pytest.raises(StudioRequestError, match="did not match the recorded approval"):
             bound._validate_run(run)
     assert reached == len(refused) - 2
+
+
+@pytest.mark.parametrize("origin", UNRECOGNISED)
+def test_a_bound_pinned_release_refuses_a_result_that_keeps_an_unrecognised_origin(origin):
+    # The packet and the saved result agree with each other, field for field.
+    unknown = {**ORIGINS, "queue": origin}
+    for packet in (
+        (REVIEWED, unknown),
+        ({**REVIEWED, "ai_summary": "A draft."}, {**unknown, "ai_summary": "ai_draft"}),
+    ):
+        bound, run = _approved(_contract(_ticket()), packet, (REVIEWED, unknown))
+        with pytest.raises(StudioRequestError, match="did not match the recorded approval"):
+            bound._validate_run(run)
+    for admitted in ADMITTED:
+        known = {**ORIGINS, "queue": admitted}
+        bound, run = _approved(_contract(_ticket()), (REVIEWED, known), (REVIEWED, known))
+        assert bound._validate_run(run) is True
 
 
 def test_a_bound_release_with_no_type_keeps_the_exact_packet_rule():
