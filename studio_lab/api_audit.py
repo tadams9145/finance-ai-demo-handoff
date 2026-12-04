@@ -37,6 +37,8 @@ _DYNAMIC = {
     "/api/workflows/{workflow_id}/pricing-cases/test": "Runs the supplied synthetic cases against the current draft and approved operations.",
     "/api/workflows/{workflow_id}/pricing-cases/confirm": "Confirms the exact results and summary the analyst read.",
     "/api/releases/{release_id}/pricing-cases": "Reads the immutable case and summary evidence submitted with this release.",
+    "/api/logic/approvals": "Lists approval status for each published version the caller can read. Request include_context for caller authorship and sharing status.",
+    "/api/logic/definitions/{logic_id}/versions/{version}/approval": "Reads or records a second person's approval of the exact published digest. The first approval stands.",
     "/api/logic/definitions": "Returns the current author's drafts and published shared rule pointers.",
     "/api/logic/definitions/{logic_id}": "The definition is bounded JSON and may embed synthetic independent test cases.",
     "/api/logic/definitions/{logic_id}/test": "Runs retained or independently supplied cases against the exact revision and digest.",

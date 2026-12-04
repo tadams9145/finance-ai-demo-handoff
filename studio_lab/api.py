@@ -32,6 +32,7 @@ from . import (
     finance,
     finance_events,
     governance,
+    logic_approval_api,
     logic_assistance_api,
     pricing_cases,
     pricing_demo,
@@ -316,6 +317,19 @@ def create_app(
                 permission = (
                     "read"
                     if request.url.path == "/api/pricing-review/example-input"
+                    else "approve_tool"
+                    if request.method == "POST"
+                    and request.scope["route"].path
+                    == "/api/logic/definitions/{logic_id}/versions/{version}/approval"
+                    else "author_rule"
+                    if request.url.path.startswith(
+                        ("/api/logic/definitions/", "/api/logic/assistance/")
+                    )
+                    or request.url.path == "/api/logic/parse"
+                    or (
+                        request.url.path.startswith("/api/logic/workflows/")
+                        and request.url.path.endswith("/qualify")
+                    )
                     else "approve_tool"
                     if request.url.path.startswith("/api/operations/")
                     and request.url.path.endswith("/approve")
@@ -968,5 +982,6 @@ def create_app(
     ) -> CaseSnapshot:
         return finance.assign(service, team, subject(request), acr_id, body)
 
+    logic_approval_api.register(app, Team, service, subject)
     logic_assistance_api.register(app, Team)
     return app
