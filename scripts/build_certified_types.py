@@ -7,20 +7,34 @@ source. Run this after a pack changes; never edit the shipped file by hand.
 
 import argparse
 import json
+from importlib import import_module
 from pathlib import Path
+from pkgutil import iter_modules
 
-from studio_lab import type_packs
+from eva_workflow_sdk.certified_types import CertifiedType
+
+from studio_lab import packs
 
 ROOT = Path(__file__).resolve().parents[1]
 SHIPPED = ROOT / "packages/eva-workflow-sdk/src/eva_workflow_sdk/certified_types.json"
 
 
+def reserving() -> list[CertifiedType]:
+    """Each pack's type that reserves a workflow ID, in the order the Studio offers them.
+
+    The pack modules are read directly. `type_packs.packs()` holds every pack to the SDK's
+    check, which reads the shipped file, so a pack whose graphs have moved on from that file
+    is refused there before this script could rewrite it.
+    """
+    names = sorted(module.name for module in iter_modules(packs.__path__))
+    found = [import_module(f"{packs.__name__}.{name}").PACK.descriptor for name in names]
+    return [kind for kind in found if kind.workflow_id is not None]
+
+
 def shipped_text() -> str:
     """The exact text of the shipped file, from the types this Studio offers now."""
-    reserving = [
-        pack.descriptor.document() for pack in type_packs.packs() if pack.descriptor.workflow_id
-    ]
-    document = {"generated_by": "scripts/build_certified_types.py", "types": reserving}
+    definitions = [kind.document() for kind in reserving()]
+    document = {"generated_by": "scripts/build_certified_types.py", "types": definitions}
     return json.dumps(document, ensure_ascii=True, indent=2, sort_keys=True, allow_nan=False) + "\n"
 
 
