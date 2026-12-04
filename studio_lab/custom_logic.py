@@ -975,3 +975,22 @@ def usage(service: "Studio", team: str, actor: str, logic_id: str) -> list[dict[
                         result.append(pointer)
         require_size(result, 8 * 1024 * 1024)
         return result
+
+
+def approved_rules(service: "Studio", team: str) -> dict[tuple[str, int], str]:
+    """Every approved rule version in the workspace: (rule ID, version) -> digest."""
+    with service.lock:
+        result = {}
+        for key in service.keys("logic_approval", team, -1):
+            try:
+                approval = service.get("logic_approval", key, team)
+                entry = service.get("logic_version", key, team, False)
+            except Denied as error:
+                if error.code == "integrity_failed":
+                    continue
+                raise
+            if entry and _valid_approval(entry, approval):
+                frozen = entry["frozen"]
+                if key == _key(frozen["id"], frozen["version"]):
+                    result[(frozen["id"], frozen["version"])] = frozen["digest"]
+        return result
