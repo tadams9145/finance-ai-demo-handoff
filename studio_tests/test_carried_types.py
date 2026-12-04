@@ -24,6 +24,7 @@ from eva_workflow_sdk.integration import generate_integration_project, write_int
 from examples.supplier_approval.build_bundle import make_bundle
 from studio_lab import fixtures, pricing_demo, type_packs
 from studio_tests import sample_type
+from studio_tests import test_certified_types as type_tests
 
 PRICING = type_packs.get("pricing-review").descriptor
 TICKETS = sample_type.TYPE
@@ -593,3 +594,201 @@ def test_the_other_offline_commands_read_a_pinned_bundle_and_a_pinned_release(tm
     generated: dict[str, Any] = {}
     exec(client.read_text(encoding="utf-8"), generated)
     assert ReleaseContract.load(generated["release_contract_json"]) == contract
+
+
+# One wire form for the certified-type entries, in every bundle and release version.
+
+
+def _envelope(content: dict[str, Any], recorded: str | None = None) -> str:
+    version = 2 if content["workflow"]["schema_version"] == 4 else 1
+    wire = {
+        "format": "eva.workflow.bundle",
+        "version": version,
+        "content": content,
+        "digest": digest(content) if recorded is None else recorded,
+    }
+    return json.dumps(wire)
+
+
+def _pinned_v1() -> WorkflowBundle:
+    """A version-1 bundle: the supplier example, pinned to a type made from its own graph."""
+    kind = type_tests._supplier_type()
+    plain = make_bundle().content
+    pinned = {**plain.workflow.model_dump(mode="json"), "certified_type": kind.pin().model_dump()}
+    return WorkflowBundle.build(
+        Workflow.model_validate(pinned), plain.operations, plain.tests, certified_type=kind
+    )
+
+
+def _pinned_v2() -> WorkflowBundle:
+    return WorkflowBundle.build(
+        Workflow.model_validate(sample_type.pinned_document()),
+        [sample_type.MODEL],
+        certified_type=TICKETS,
+    )
+
+
+def _no_description(carried: dict[str, Any]) -> None:
+    del carried["description"]
+
+
+def _no_code_prefix(carried: dict[str, Any]) -> None:
+    del carried["code_prefix"]
+
+
+def _role_without_its_defaults(carried: dict[str, Any]) -> None:
+    del carried["roles"][0]["required"], carried["roles"][0]["ai_draft"]
+
+
+def _variant_without_a_default(carried: dict[str, Any]) -> None:
+    node = carried["variants"][0]["nodes"][0]
+    assert node["equals"] is None
+    del node["equals"]
+
+
+def _whole_number_position(carried: dict[str, Any]) -> None:
+    position = carried["variants"][0]["nodes"][0]["position"]
+    assert position["x"] == int(position["x"])
+    position["x"] = int(position["x"])  # 50 where the stored form says 50.0
+
+
+def _explicit_empty_pin_in_a_variant(carried: dict[str, Any]) -> None:
+    carried["variants"][0]["certified_type"] = None
+
+
+OTHER_FORMS = [
+    _no_description,
+    _no_code_prefix,
+    _role_without_its_defaults,
+    _variant_without_a_default,
+    _whole_number_position,
+    _explicit_empty_pin_in_a_variant,
+]
+
+
+@pytest.mark.parametrize("pinned", [_pinned_v1, _pinned_v2])
+def test_a_pinned_bundle_in_its_one_wire_form_loads_whatever_order_its_keys_are_in(pinned):
+    bundle = pinned()
+    assert WorkflowBundle.load(bundle.dumps()) == bundle
+    wire = json.loads(bundle.dumps())
+    assert wire["version"] == (1 if pinned is _pinned_v1 else 2)
+
+    def reordered(value: Any) -> Any:
+        if isinstance(value, dict):
+            return {key: reordered(value[key]) for key in reversed(list(value))}
+        return [reordered(item) for item in value] if isinstance(value, list) else value
+
+    again = WorkflowBundle.load(json.dumps(reordered(wire), indent=2))
+    assert again == bundle and again.digest == bundle.digest and again.dumps() == bundle.dumps()
+
+
+@pytest.mark.parametrize("change", OTHER_FORMS)
+@pytest.mark.parametrize("pinned", [_pinned_v1, _pinned_v2])
+def test_a_carried_definition_written_any_other_way_is_refused(pinned, change):
+    bundle = pinned()
+    content = json.loads(bundle.dumps())["content"]
+    change(content["certified_type"])
+    # The other form names the same definition, with the same pin.
+    assert CertifiedType.model_validate(content["certified_type"]).pin() == (
+        bundle.content.workflow.certified_type
+    )
+    assert BundleContent.model_validate(content).model_dump(mode="json") == (
+        bundle.content.model_dump(mode="json")
+    )
+    for recorded in (bundle.digest, digest(content)):
+        with pytest.raises(ValueError, match="Invalid workflow bundle"):
+            WorkflowBundle.load(_envelope(content, recorded))
+
+
+def _null_on_the_workflow(content: dict[str, Any]) -> None:
+    content["workflow"]["certified_type"] = None
+
+
+def _null_on_the_content(content: dict[str, Any]) -> None:
+    content["certified_type"] = None
+
+
+def _null_on_both(content: dict[str, Any]) -> None:
+    content["workflow"]["certified_type"] = content["certified_type"] = None
+
+
+@pytest.mark.parametrize("change", [_null_on_the_workflow, _null_on_the_content, _null_on_both])
+@pytest.mark.parametrize(
+    "unpinned",
+    [
+        make_bundle,
+        lambda: WorkflowBundle.build(pricing_demo.workflow(), pricing_demo.operations()),
+        lambda: WorkflowBundle.build(sample_type.workflow(), [sample_type.MODEL]),
+    ],
+)
+def test_a_bundle_with_no_type_cannot_say_so_with_an_empty_entry(unpinned, change):
+    bundle = unpinned()
+    content = json.loads(bundle.dumps())["content"]
+    assert WorkflowBundle.load(_envelope(content, bundle.digest)).digest == bundle.digest
+    change(content)
+    for recorded in (bundle.digest, digest(content)):
+        with pytest.raises(ValueError, match="Invalid workflow bundle"):
+            WorkflowBundle.load(_envelope(content, recorded))
+    # Content with no digest yet is packed into the one form, so nothing is lost by this.
+    assert BundleContent.model_validate(content).model_dump(mode="json") == (
+        bundle.content.model_dump(mode="json")
+    )
+
+
+def _release_wire(material: dict[str, Any], recorded: str | None = None) -> str:
+    wire = {
+        "schema_version": 2 if material["spec"]["schema_version"] == 4 else 1,
+        "release": {
+            "id": f"rel_{9:024x}",
+            "workflow_id": material["spec"]["id"],
+            "version": 1,
+            "digest": digest(material) if recorded is None else recorded,
+            "material": material,
+            "created_at": "2026-11-17T00:00:00Z",
+        },
+    }
+    return json.dumps(wire)
+
+
+def _materials() -> list[dict[str, Any]]:
+    supplier = _pinned_v1().content
+    return [
+        _material(),
+        {
+            "spec": supplier.workflow.model_dump(mode="json"),
+            "operations": {op.id: op.model_dump(mode="json") for op in supplier.operations},
+            "team": "lab",
+            "certified_type": type_tests._supplier_type().document(),
+        },
+    ]
+
+
+@pytest.mark.parametrize("change", OTHER_FORMS)
+@pytest.mark.parametrize("which", [0, 1])
+def test_a_release_keeps_the_same_one_wire_form_for_its_carried_definition(which, change):
+    material = _materials()[which]
+    canonical = digest(material)
+    assert ReleaseContract.load(_release_wire(material)).release.digest == canonical
+    change(material["certified_type"])
+    for recorded in (canonical, digest(material)):
+        with pytest.raises(ValueError, match="Invalid release contract"):
+            ReleaseContract.load(_release_wire(material, recorded))
+
+
+@pytest.mark.parametrize("level", ["spec", "material", "both"])
+@pytest.mark.parametrize("schema_version", [3, 4])
+def test_a_release_with_no_type_cannot_say_so_with_an_empty_entry(schema_version, level):
+    spec = make_bundle().content.workflow if schema_version == 3 else sample_type.workflow()
+    operations = make_bundle().content.operations if schema_version == 3 else [sample_type.MODEL]
+    material = ReleaseMaterial(
+        spec=spec, operations={op.id: op for op in operations}, team="lab"
+    ).model_dump(mode="json")
+    canonical = digest(material)
+    assert ReleaseContract.load(_release_wire(material)).release.digest == canonical
+    if level in ("spec", "both"):
+        material["spec"]["certified_type"] = None
+    if level in ("material", "both"):
+        material["certified_type"] = None
+    for recorded in (canonical, digest(material)):
+        with pytest.raises(ValueError, match="Invalid release contract"):
+            ReleaseContract.load(_release_wire(material, recorded))

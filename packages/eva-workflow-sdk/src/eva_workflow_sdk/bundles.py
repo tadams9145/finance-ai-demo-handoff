@@ -87,6 +87,27 @@ class BundleContent(Wire):
         return self
 
 
+def _one_form_for_a_type(content: dict[str, Any]) -> None:
+    """Refuse a second way of writing the certified-type entries of a stored bundle.
+
+    A version-1 bundle is verified against its content as validated, so without this two
+    documents could carry one digest. Every bundle version keeps one wire form for these
+    entries: none at all for a workflow with no type, and a carried definition written
+    exactly as it is stored, so the recorded digest is the digest of the bytes in any client.
+    """
+    workflow, carried = content.get("workflow"), content.get("certified_type")
+    if ("certified_type" in content and carried is None) or (
+        type(workflow) is dict
+        and "certified_type" in workflow
+        and workflow["certified_type"] is None
+    ):
+        raise ValueError("Leave out the certified type of a workflow that has none.")
+    if type(carried) is dict and encoded(carried) != encoded(
+        CertifiedType.model_validate(carried).document()
+    ):
+        raise ValueError("Write a carried certified type exactly as it is stored.")
+
+
 class WorkflowBundle(Wire):
     format: Literal["eva.workflow.bundle"] = "eva.workflow.bundle"
     version: Literal[1, 2] = 1
@@ -96,6 +117,8 @@ class WorkflowBundle(Wire):
     @model_validator(mode="before")
     @classmethod
     def verify_wire_content(cls, value: Any) -> Any:
+        if type(value) is dict and type(value.get("content")) is dict:
+            _one_form_for_a_type(value["content"])
         if (
             type(value) is dict
             and value.get("version") == 2
