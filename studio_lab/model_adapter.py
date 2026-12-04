@@ -38,8 +38,8 @@ MODEL_OPERATION = "model.summary.v1"
 
 
 def is_model_call(operation_id: str | None, connection: str) -> bool:
-    """The shared contract allows one model operation. Only that one reaches an adapter."""
-    return operation_id == MODEL_OPERATION and connection == MODEL_CONNECTION
+    """Any operation on the model connection goes to an adapter and never runs as a fixture."""
+    return connection == MODEL_CONNECTION
 
 
 _ADAPTERS: dict[str, type[ModelAdapter]] = {"scripted": ScriptedAdapter, "azure": AzureAdapter}
