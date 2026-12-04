@@ -418,6 +418,8 @@ class Workflow(Wire):
     extensions: Annotated[dict[LogicDigest, Extension], Field(max_length=20)] = Field(
         default_factory=dict
     )
+    # The certified type this workflow was built as, at any schema version.
+    certified_type: TypePin | None = None
 
     @model_validator(mode="before")
     @classmethod
@@ -433,6 +435,8 @@ class Workflow(Wire):
         for key in ("child_releases", "extensions"):
             if key not in self.model_fields_set:
                 result.pop(key, None)
+        if self.certified_type is None:
+            result.pop("certified_type", None)  # A workflow with no type keeps its digests.
         return result
 
     @model_validator(mode="after")

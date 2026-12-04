@@ -245,7 +245,7 @@ def applicable(spec: Workflow, known: Iterable[CertifiedType]) -> CertifiedType 
     if len(reserving) > 1:
         raise TypeUnavailable("More than one certified type reserves this workflow ID.")
     reserved = reserving[0] if reserving else None
-    pin: TypePin | None = getattr(spec, "certified_type", None)
+    pin = spec.certified_type
     if pin is None:
         return reserved
     pinned = next((kind for kind in types if kind.pin() == pin), None)

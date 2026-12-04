@@ -12,7 +12,7 @@ from eva_workflow_sdk import certified_types as types
 from eva_workflow_sdk import validation as sdk_validation
 from eva_workflow_sdk.bundles import BundleContent, WorkflowBundle
 from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable
-from eva_workflow_sdk.contracts import ReleaseMaterial, TypePin, Wire, Workflow, digest
+from eva_workflow_sdk.contracts import ReleaseMaterial, Wire, Workflow, digest
 
 from examples.supplier_approval.build_bundle import make_bundle
 from studio_lab import fixtures, pricing_demo, pricing_validation, type_packs
@@ -385,12 +385,6 @@ def test_the_operations_behind_a_type_are_held_to_its_ai_policy():
         types.draft_output(supplier_catalog["supplier.policy.v1"])
 
 
-class _Pinned(Workflow):
-    """The field a workflow will carry; used here to state how a pin is resolved."""
-
-    certified_type: TypePin | None = None
-
-
 def test_a_workflow_belongs_to_a_type_by_its_pin_or_by_a_reserved_id():
     supplier = _supplier_type()
     known = [PRICING, supplier, TICKETS]
@@ -398,7 +392,7 @@ def test_a_workflow_belongs_to_a_type_by_its_pin_or_by_a_reserved_id():
     assert types.applicable(plain, known) is None
     assert types.applicable(pricing_demo.workflow(), known) is PRICING
 
-    pinned = _Pinned.model_validate(
+    pinned = Workflow.model_validate(
         {**plain.model_dump(mode="json"), "certified_type": supplier.pin().model_dump()}
     )
     assert types.applicable(pinned, known) is supplier
@@ -409,7 +403,7 @@ def test_a_workflow_belongs_to_a_type_by_its_pin_or_by_a_reserved_id():
     with pytest.raises(TypeUnavailable):
         types.applicable(pinned.model_copy(update={"certified_type": stale}), known)
 
-    mislabelled = _Pinned.model_validate(
+    mislabelled = Workflow.model_validate(
         {
             **pricing_demo.workflow().model_dump(mode="json"),
             "certified_type": supplier.pin().model_dump(),
@@ -418,7 +412,7 @@ def test_a_workflow_belongs_to_a_type_by_its_pin_or_by_a_reserved_id():
     with pytest.raises(TypeUnavailable):
         types.applicable(mislabelled, known)  # the reserved ID belongs to another type
 
-    elsewhere = _Pinned.model_validate(
+    elsewhere = Workflow.model_validate(
         {**plain.model_dump(mode="json"), "certified_type": PRICING.pin().model_dump()}
     )
     with pytest.raises(TypeUnavailable):
@@ -540,16 +534,15 @@ def test_an_ai_draft_operation_always_returns_exactly_one_text_field():
 # states one requirement and is expected to fail until that requirement is met.
 
 
-@pytest.mark.xfail(strict=True, reason="The workflow format has no certified_type field yet.")
 def test_a_workflow_keeps_its_type_pin_through_every_form_it_is_stored_in():
     plain = make_bundle().content.workflow
     before = plain.model_dump(mode="json")
     assert "certified_type" not in before and digest(plain) == digest(before)
     pin = TICKETS.pin()
     pinned = Workflow.model_validate_json(json.dumps(sample_type.pinned_document()))
-    assert pinned.certified_type == pin  # type: ignore[attr-defined]
+    assert pinned.certified_type == pin
     again = Workflow.model_validate_json(json.dumps(pinned.model_dump(mode="json")))
-    assert again.certified_type == pin and digest(again) == digest(pinned)  # type: ignore[attr-defined]
+    assert again.certified_type == pin and digest(again) == digest(pinned)
     assert digest(pinned) != digest(sample_type.workflow())
     assert "certified_type" not in Workflow.model_validate(before).model_dump(mode="json")
     assert types.applicable(pinned, [PRICING, TICKETS]) is TICKETS
