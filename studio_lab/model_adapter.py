@@ -2,7 +2,7 @@
 
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Literal, Protocol
+from typing import Literal, Protocol, runtime_checkable
 
 
 @dataclass(frozen=True)
@@ -17,10 +17,31 @@ class ModelAdapter(Protocol):
     def invoke(self, operation_id: str, inputs: Mapping[str, object]) -> Reply: ...
 
 
+@runtime_checkable
+class LearnsExamples(Protocol):
+    """An adapter that answers from examples, told each one just before it is asked."""
+
+    def learn(self, operation_id: str, example: Mapping[str, object]) -> None: ...
+
+
 class ScriptedAdapter:
+    """Answers the built-in summary from its script and any other operation with its example.
+
+    The Studio tells it the example response of the pinned operation before each call, so
+    an operation it has never been told about is unavailable rather than guessed.
+    """
+
+    def __init__(self) -> None:
+        self._examples: dict[str, Mapping[str, object]] = {}
+
+    def learn(self, operation_id: str, example: Mapping[str, object]) -> None:
+        self._examples[operation_id] = dict(example)
+
     def invoke(self, operation_id: str, inputs: Mapping[str, object]) -> Reply:
         if operation_id != "model.summary.v1":
-            raise ValueError("Unknown scripted model operation.")
+            if operation_id not in self._examples:
+                raise ValueError("Unknown scripted model operation.")
+            return Reply("candidate", dict(self._examples[operation_id]), "scripted", "scripted")
         summary = (
             f"Draft for {inputs['customer_name']}: {inputs['description']} "
             "Confirm the service window with the account team. No external action has been taken."
@@ -38,8 +59,12 @@ MODEL_OPERATION = "model.summary.v1"
 
 
 def is_model_call(operation_id: str | None, connection: str) -> bool:
-    """The shared contract allows one model operation. Only that one reaches an adapter."""
-    return operation_id == MODEL_OPERATION and connection == MODEL_CONNECTION
+    """Every operation on the model connection reaches the adapter, and no other does.
+
+    Pass the connection the pinned release records for the step, never one read from an
+    object that could have been changed after the release was frozen.
+    """
+    return operation_id is not None and connection == MODEL_CONNECTION
 
 
 _ADAPTERS: dict[str, type[ModelAdapter]] = {"scripted": ScriptedAdapter, "azure": AzureAdapter}

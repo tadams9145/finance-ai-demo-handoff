@@ -45,13 +45,7 @@ from . import (
 )
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
-from .model_adapter import (
-    MODEL_CONNECTION,
-    MODEL_OPERATION,
-    ModelAdapter,
-    ScriptedAdapter,
-    is_model_call,
-)
+from .model_adapter import LearnsExamples, ModelAdapter, ScriptedAdapter, is_model_call
 from .row_auth import cursor_key, environment_key, row_mac
 from .run_events import append_event, event_page
 from .validation import check_projection, validate
@@ -390,14 +384,6 @@ class Studio:
                     "independent_approver_required", "The registrant cannot approve this tool.", 403
                 )
             operation = Operation.model_validate(record["operation"])
-            if operation.connection == MODEL_CONNECTION and operation.id != MODEL_OPERATION:
-                # Only the built-in summary reaches the model adapter. Any other model
-                # operation would run as a fixture, so none is approved for use here.
-                raise Denied(
-                    "reserved_operation",
-                    "This Studio runs only its built-in model operation. "
-                    "No other model operation can be approved here.",
-                )
             finance.verify_operation(operation)
             owner.update(
                 approved_by=actor,
@@ -1376,12 +1362,18 @@ class Studio:
                     lineage[field]["path"] = binding.path
             outcome = "next"
             operation = None
+            model_step = False
             if node.kind == "operation":
-                operation = Operation.model_validate(
-                    release["material"]["operations"][node.operation]
-                )
+                frozen_operation = release["material"]["operations"][node.operation]
+                operation = Operation.model_validate(frozen_operation)
                 self._assert_approved(team, operation)
                 check_payload(operation.inputs, values)
+                # The release as frozen says whether this step asks the model, so nothing
+                # changed in memory afterwards can send a fixture there or a model elsewhere.
+                model_step = is_model_call(node.operation, frozen_operation["connection"])
+                as_frozen = operation.model_copy(
+                    update={"connection": frozen_operation["connection"]}
+                )
             child_evidence = None
             if node.kind == "subworkflow":
                 if execution is None or epoch is None:
@@ -1465,16 +1457,16 @@ class Studio:
                         # after reacquiring the database lock, before committing anything.
                         self.lock.release()
                         try:
-                            if is_model_call(operation.id, operation.connection):
+                            if model_step:
                                 draft, model_evidence = self._model_reply(operation, values)
                             else:
-                                payload = self.invoke(operation, values)
+                                payload = self.invoke(as_frozen, values)
                         finally:
                             self.lock.acquire()
-                    elif is_model_call(operation.id, operation.connection):
+                    elif model_step:
                         draft, model_evidence = self._model_reply(operation, values)
                     else:
-                        payload = self.invoke(operation, values)
+                        payload = self.invoke(as_frozen, values)
                     if model_evidence is not None:
                         if draft is None and review_annotation(spec) != node_id:
                             # Only the pricing review has an optional place for the draft.
@@ -1727,6 +1719,8 @@ class Studio:
         """Ask the configured adapter. Return a schema-valid draft or none, and what answered."""
         status, requested, served, output = "unavailable", "unknown", "none", None
         try:
+            if isinstance(self._model_adapter, LearnsExamples):
+                self._model_adapter.learn(operation.id, operation.fixture_response)
             reply = self._model_adapter.invoke(operation.id, json.loads(encoded(values)))
             names = (reply.requested_model, reply.served_model)
             if all(
@@ -1749,11 +1743,16 @@ class Studio:
         return draft, {"status": status, "requested_model": requested, "served_model": served}
 
     def invoke(self, operation: Operation, values: dict[str, Any]) -> dict[str, Any]:
+        """Run one operation outside a workflow: a model operation asks the adapter."""
         if is_model_call(operation.id, operation.connection):
             draft, evidence = self._model_reply(operation, values)
             if draft is None:
                 raise _model_refusal(evidence["status"])
             return draft
+        return self._fixture(operation, values)
+
+    def _fixture(self, operation: Operation, values: dict[str, Any]) -> dict[str, Any]:
+        """Answer a step that is not a model call from its trusted fixture."""
         if operation.id in finance.OPERATION_IDS:
             try:
                 return finance.invoke(operation, values)
