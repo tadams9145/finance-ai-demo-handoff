@@ -20,6 +20,7 @@ from eva_workflow_sdk.contracts import (
     encoded,
 )
 from eva_workflow_sdk.integration import generate_integration_project, write_integration_project
+from eva_workflow_sdk.validation import validate, validate_graph
 
 from examples.supplier_approval.build_bundle import make_bundle
 from studio_lab import fixtures, pricing_demo, type_packs
@@ -370,13 +371,50 @@ def test_a_release_refuses_a_definition_that_is_not_exactly_its_workflow_s(name)
         ReleaseContract.load(json.dumps(wire))
 
 
-def test_a_release_is_checked_against_the_definition_it_carries():
+def _draft_saved(spec: dict[str, Any]) -> None:
+    for node in spec["nodes"]:
+        if node["kind"] in ("review", "publish"):
+            node["bindings"]["drafted"] = {
+                "source": "summary",
+                "field": types.draft_output(sample_type.MODEL),
+            }
+
+
+def _reviewed_field_dropped(spec: dict[str, Any]) -> None:
+    for node in spec["nodes"]:
+        if node["kind"] in ("review", "publish"):
+            del node["bindings"]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("change", "code"),
+    [(_draft_saved, "draft_authority"), (_reviewed_field_dropped, "type_block_settings")],
+)
+def test_a_release_is_checked_against_the_definition_it_carries(change, code):
     refused = _material()
-    refused["spec"]["nodes"] = [n for n in refused["spec"]["nodes"] if n["kind"] != "review"]
-    refused["spec"]["edges"] = [e for e in refused["spec"]["edges"] if "review" not in e.values()]
+    change(refused["spec"])
+    spec = Workflow.model_validate(refused["spec"])
+    catalog = {sample_type.MODEL.id: sample_type.MODEL}
+    # Nothing is wrong with it as a plain graph: only the carried definition refuses it.
+    assert validate_graph(spec, catalog) == []
+    assert code in {issue.code for issue in validate(spec, catalog, types=[TICKETS])}
     with pytest.raises(ValueError, match="invalid for its pinned operations"):
         ReleaseMaterial.model_validate(refused)
-    ReleaseMaterial.model_validate(_material())
+    with pytest.raises(ValueError, match="not valid"):
+        BundleContent.model_validate(
+            {
+                "workflow": refused["spec"],
+                "operations": list(refused["operations"].values()),
+                "certified_type": refused["certified_type"],
+            }
+        )
+    # The same graph with no pin and no definition is an ordinary, valid release.
+    plain = {key: value for key, value in refused.items() if key != "certified_type"}
+    del plain["spec"]["certified_type"]
+    assert ReleaseMaterial.model_validate(plain).certified_type is None
+    # And the type's own graph is accepted, so the definition was found and applied.
+    accepted = ReleaseMaterial.model_validate(_material())
+    assert accepted.certified_type is not None
 
 
 def test_a_pinned_release_loads_verifies_and_is_stored_with_its_definition():
@@ -390,6 +428,20 @@ def test_a_pinned_release_loads_verifies_and_is_stored_with_its_definition():
     assert loaded == contract and loaded.dumps() == text
     kept = loaded.release.material.certified_type
     assert kept is not None and kept.pin() == TICKETS.pin()
+    # What it hands on for export carries the definition as well.
+    exported = loaded.bundle()
+    assert exported.certified_type is not None and exported.certified_type.pin() == TICKETS.pin()
+    assert exported.model_dump(mode="json")["certified_type"] == CARRIED
+    assert exported.workflow.certified_type == TICKETS.pin()
+    rebuilt = WorkflowBundle.build(
+        exported.workflow, exported.operations, certified_type=exported.certified_type
+    )
+    assert WorkflowBundle.load(rebuilt.dumps()).content.model_dump(mode="json") == (
+        exported.model_dump(mode="json")
+    )
+    assert json.loads(generate_integration_project(loaded, "python")["release-contract.json"]) == (
+        wire
+    )
 
     tampered = json.loads(text)
     tampered["release"]["material"]["certified_type"]["noun"] = "something else"
