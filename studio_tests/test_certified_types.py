@@ -548,7 +548,6 @@ def test_a_workflow_keeps_its_type_pin_through_every_form_it_is_stored_in():
     assert types.applicable(pinned, [PRICING, TICKETS]) is TICKETS
 
 
-@pytest.mark.xfail(strict=True, reason="The SDK check does not apply a certified type's rules yet.")
 def test_the_sdk_check_refuses_each_certified_workflow_in_the_recorded_words():
     catalog = pricing_tests.CATALOG
     for include_summary in (True, False):
@@ -561,14 +560,12 @@ def test_the_sdk_check_refuses_each_certified_workflow_in_the_recorded_words():
     tickets = {sample_type.MODEL.id: sample_type.MODEL}
     document = sample_type.pinned_document()
     accepted = Workflow.model_validate(document)
-    assert sdk_validation.validate(accepted, tickets, types=[TICKETS]) == []  # type: ignore[call-arg]
+    assert sdk_validation.validate(accepted, tickets, types=[TICKETS]) == []
     document["nodes"] = [node for node in document["nodes"] if node["kind"] != "review"]
     document["edges"] = [edge for edge in document["edges"] if "review" not in edge.values()]
-    refused = sdk_validation.validate(  # type: ignore[call-arg]
-        Workflow.model_validate(document), tickets, types=[TICKETS]
-    )
+    refused = sdk_validation.validate(Workflow.model_validate(document), tickets, types=[TICKETS])
     assert "type_block_missing" in {issue.code for issue in refused}
-    unknown = sdk_validation.validate(accepted, tickets, types=[])  # type: ignore[call-arg]
+    unknown = sdk_validation.validate(accepted, tickets, types=[])
     assert [issue.code for issue in unknown] == ["certified_type_unavailable"]
 
 

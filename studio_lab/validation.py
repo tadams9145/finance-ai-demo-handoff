@@ -8,7 +8,7 @@ from typing import Any
 
 from eva_workflow_sdk.contracts import Denied, Issue, Node, Operation, Workflow, check_payload
 from eva_workflow_sdk.validation import projection_fields
-from eva_workflow_sdk.validation import validate as _validate_contract
+from eva_workflow_sdk.validation import validate_graph as _validate_contract
 
 
 def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:

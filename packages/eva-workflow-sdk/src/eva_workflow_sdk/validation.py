@@ -1,5 +1,15 @@
 """Validate the same authoring contract at save, publish, and run admission."""
 
+from collections.abc import Iterable, Mapping
+
+from .certified_types import (
+    CertifiedType,
+    TypeUnavailable,
+    applicable,
+    builtin,
+    check_parts,
+    structure,
+)
 from .contracts import (
     Edge,
     FieldSpec,
@@ -128,8 +138,80 @@ def _child_has_draft_output(release: ReleaseRecord) -> bool:
     return False
 
 
-def validate(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
-    return validate_graph(spec, catalog)
+def governing_type(spec: Workflow, types: Iterable[CertifiedType] = ()) -> CertifiedType | None:
+    """Return the certified type that governs a workflow, or None for an uncertified one.
+
+    The known definitions are the ones given, such as the one a bundle or a release carries,
+    and the ones shipped with this package. A workflow naming a type that is none of them
+    raises `TypeUnavailable`; it is never treated as uncertified.
+    """
+    return applicable(spec, [*types, *builtin()])
+
+
+def validate(
+    spec: Workflow,
+    catalog: dict[str, Operation],
+    *,
+    types: Iterable[CertifiedType] = (),
+    approved_rules: Mapping[tuple[str, int], str] | None = None,
+) -> list[Issue]:
+    """Check a workflow as a graph and against the certified type that governs it.
+
+    `types` are the definitions known here besides the built-in ones. `approved_rules` maps
+    each (rule ID, version) approved in one workspace to its digest; None means approval is
+    not checked here. A workflow that no type governs gets the plain graph check alone.
+    """
+    try:
+        kind = governing_type(spec, types)
+    except TypeUnavailable as error:
+        return [Issue(code="certified_type_unavailable", message=str(error))]
+    shared = validate_graph(spec, catalog)
+    if kind is None:
+        return shared
+    prefix = kind.code_prefix
+    # An operation outside the approved catalog keeps its existing refusal until approved.
+    unavailable = {issue.node_id for issue in shared if issue.code == "operation_unavailable"}
+    local = [
+        issue
+        for issue in structure(spec, kind)
+        if issue.code != f"{prefix}_operation_forbidden" or issue.node_id not in unavailable
+    ]
+    local.extend(
+        Issue(
+            code="operation_unavailable",
+            message=(
+                f"'{node.label}' uses an operation that has not been approved in this workspace. "
+                f"Remove this block or choose an approved {prefix} operation."
+            ),
+            node_id=node.id,
+        )
+        for node in spec.nodes
+        if node.id in unavailable
+    )
+    local.extend(check_parts(kind, catalog))
+    if approved_rules is not None:
+        local.extend(
+            Issue(
+                code="rule_unapproved",
+                message=(
+                    f"'{node.label}' uses a rule version that has not been approved. Ask a "
+                    "second person to approve this version, or choose an approved version."
+                ),
+                node_id=node.id,
+            )
+            for node in spec.nodes
+            if node.logic is not None
+            and approved_rules.get((node.logic.id, node.logic.version)) != node.logic.digest
+        )
+    # A block-local message replaces the shared wording for the same refusal.
+    restated = {(issue.code, issue.node_id, issue.field) for issue in local}
+    restated |= {(issue.code, None, None) for issue in local if issue.code == "cycle"}
+    reviews = {node.id for node in spec.nodes if node.kind == "review"}
+    if any(i.code == f"{prefix}_block_duplicate" and i.node_id in reviews for i in local):
+        restated.add(("review_count", None, None))
+    return local + [
+        issue for issue in shared if (issue.code, issue.node_id, issue.field) not in restated
+    ]
 
 
 def validate_graph(spec: Workflow, catalog: dict[str, Operation]) -> list[Issue]:
