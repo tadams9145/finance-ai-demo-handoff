@@ -4,11 +4,12 @@ import json
 from time import monotonic
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from eva_workflow_sdk.logic_contract import validate_case_batch
+from eva_workflow_sdk.logic_contract import FrozenLogic, validate_case_batch
+from eva_workflow_sdk.logic_records import RuleApproval
 from eva_workflow_sdk.release_contract import ReleaseContract
 from pydantic import Field
 
-from . import logic_engine, reviews
+from . import finance, governance, logic_engine, reviews
 from .contracts import Denied, Name, Wire, Workflow, digest, encoded
 
 if TYPE_CHECKING:
@@ -543,15 +544,110 @@ def versions(service: "Studio", team: str, actor: str, logic_id: str) -> list[di
         return result
 
 
+def _read_version(
+    service: "Studio", team: str, actor: str, logic_id: str, number: int
+) -> dict[str, Any]:
+    reviews.authorize(service, team, actor, "read")
+    entry = service.get("logic_version", _key(logic_id, number), team, required=False)
+    if not entry or not (
+        _can_read(service, team, actor, entry["acl"]) or _is_shared(service, team, entry)
+    ):
+        raise _unavailable()
+    return entry
+
+
 def version(service: "Studio", team: str, actor: str, logic_id: str, number: int) -> dict[str, Any]:
     with service.lock:
+        return dict(_read_version(service, team, actor, logic_id, number)["frozen"])
+
+
+def _valid_approval(entry: dict[str, Any], approval: dict[str, Any] | None) -> bool:
+    return bool(
+        approval
+        and approval.get("digest") == entry["frozen"]["digest"]
+        and isinstance(approval.get("approved_by"), str)
+        and approval["approved_by"]
+        and approval["approved_by"] != entry["acl"]["owner"]
+        and isinstance(approval.get("approved_at"), str)
+    )
+
+
+def _status(service: "Studio", team: str, entry: dict[str, Any]) -> RuleApproval:
+    frozen = entry["frozen"]
+    approval = service.get("logic_approval", _key(frozen["id"], frozen["version"]), team, False)
+    valid = approval if _valid_approval(entry, approval) else None
+    return RuleApproval(
+        logic_id=frozen["id"],
+        version=frozen["version"],
+        digest=frozen["digest"],
+        status="approved" if valid else "unapproved",
+        approved_by=valid["approved_by"] if valid else None,
+        approved_at=valid["approved_at"] if valid else None,
+    )
+
+
+def approval_status(
+    service: "Studio", team: str, actor: str, logic_id: str, number: int
+) -> RuleApproval:
+    with service.lock:
+        return _status(service, team, _read_version(service, team, actor, logic_id, number))
+
+
+class RuleApprovalContext(RuleApproval):
+    is_author: bool
+    shared: bool
+
+
+def approvals(
+    service: "Studio", team: str, actor: str, *, include_context: bool = False
+) -> list[RuleApproval]:
+    with service.lock:
         reviews.authorize(service, team, actor, "read")
-        entry = service.get("logic_version", _key(logic_id, number), team, required=False)
-        if not entry or not (
-            _can_read(service, team, actor, entry["acl"]) or _is_shared(service, team, entry)
-        ):
-            raise _unavailable()
-        return dict(entry["frozen"])
+        result = []
+        for entry in service.items("logic_version", team, -1):
+            shared = _is_shared(service, team, entry)
+            if shared or _can_read(service, team, actor, entry["acl"]):
+                status = _status(service, team, entry)
+                if include_context:
+                    status = RuleApprovalContext(
+                        **status.model_dump(),
+                        is_author=entry["acl"]["owner"] == actor,
+                        shared=shared,
+                    )
+                result.append(status)
+        return result
+
+
+def _independent(author: str, approver: str) -> None:
+    if author == approver:
+        raise Denied(
+            "independent_approver_required", "A different person must approve this version.", 403
+        )
+
+
+def _record_approval(service: "Studio", team: str, frozen: dict[str, Any], approver: str) -> None:
+    key = _key(frozen["id"], frozen["version"])
+    service._insert(
+        "logic_approval",
+        key,
+        team,
+        {"digest": frozen["digest"], "approved_by": approver, "approved_at": service.clock()},
+    )
+    governance.audit(service, team, approver, "approve_rule", key, frozen["digest"])
+
+
+def approve(
+    service: "Studio", team: str, actor: str, logic_id: str, number: int, read_digest: str
+) -> RuleApproval:
+    with finance.transaction(service):
+        reviews.authorize(service, team, actor, "approve_tool")
+        entry = _read_version(service, team, actor, logic_id, number)
+        _independent(entry["acl"]["owner"], actor)
+        if entry["frozen"]["digest"] != read_digest:
+            raise Denied("rule_approval_mismatch", "Reload and read this rule version again.", 409)
+        if service.get("logic_approval", _key(logic_id, number), team, False) is None:
+            _record_approval(service, team, entry["frozen"], actor)
+        return _status(service, team, entry)
 
 
 def _entry_for_pin(service: "Studio", team: str, frozen: dict[str, Any]) -> dict[str, Any] | None:

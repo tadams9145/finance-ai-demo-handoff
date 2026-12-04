@@ -56,6 +56,15 @@ class LogicSharedSummary(Wire):
     label: Annotated[str, Field(min_length=1, max_length=60)]
 
 
+class RuleApproval(Wire):
+    logic_id: Name
+    version: ReleaseNumber
+    digest: LogicDigest
+    status: Literal["approved", "unapproved"]
+    approved_by: str | None
+    approved_at: str | None
+
+
 class LogicAcknowledgement(Wire):
     digest: LogicDigest
     analyzer: Literal["unique/1"]
