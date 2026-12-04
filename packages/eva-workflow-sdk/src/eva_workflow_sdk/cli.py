@@ -346,7 +346,12 @@ def _authoring(args: argparse.Namespace) -> dict[str, Any]:
         content = BundleContent.model_validate(document)
         if content.workflow.schema_version < 4 and len(raw) > 65536:
             raise ValueError("Legacy bundle content is too large.")
-        bundle = WorkflowBundle.build(content.workflow, content.operations, content.tests)
+        bundle = WorkflowBundle.build(
+            content.workflow,
+            content.operations,
+            content.tests,
+            certified_type=content.certified_type,
+        )
         _write(args.output, bundle.dumps())
         return {"valid": True, "digest": bundle.digest, "executed": False}
     if args.command == "compare":

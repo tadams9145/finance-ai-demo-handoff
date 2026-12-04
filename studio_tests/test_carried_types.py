@@ -9,6 +9,7 @@ from eva_workflow_sdk import ReleaseContract, WorkflowBundle, __version__, gener
 from eva_workflow_sdk import certified_types as types
 from eva_workflow_sdk.bundles import BundleContent, Scenario
 from eva_workflow_sdk.certified_types import CertifiedType
+from eva_workflow_sdk.cli import main as cli
 from eva_workflow_sdk.consumer_lock import check_consumer_lock, load_consumer_lock
 from eva_workflow_sdk.contracts import (
     ReleaseMaterial,
@@ -490,3 +491,105 @@ def test_the_checked_in_pricing_starter_still_loads_with_nothing_carried():
     bundle = WorkflowBundle.load(text)
     assert bundle.content.certified_type is None and bundle.content.workflow.certified_type is None
     assert bundle.dumps() == text
+
+
+# The command line.
+
+
+def _written(tmp_path: Path, name: str, document: Any) -> Path:
+    path = tmp_path / name
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+def _said(capsys: Any) -> dict[str, Any]:
+    said: dict[str, Any] = json.loads(capsys.readouterr().out)
+    return said
+
+
+@pytest.mark.parametrize("include_summary", [True, False])
+def test_the_pack_command_keeps_the_definition_a_pinned_workflow_carries(
+    include_summary, tmp_path, capsys
+):
+    content = _content(include_summary=include_summary)
+    source, packed = _written(tmp_path, "content.json", content), tmp_path / "packed.json"
+    assert cli(["pack", str(source), str(packed)]) == 0
+    reported = _said(capsys)
+    bundle = WorkflowBundle.load(packed.read_bytes())
+    assert reported == {"valid": True, "digest": bundle.digest, "executed": False}
+    wire = json.loads(packed.read_text(encoding="utf-8"))
+    assert wire["content"] == {**content, "tests": []}
+    assert wire["digest"] == digest(wire["content"])
+    assert bundle.content.certified_type is not None
+    assert (
+        bundle.content.certified_type.pin()
+        == TICKETS.pin()
+        == bundle.content.workflow.certified_type
+    )
+    # What it wrote verifies again, and packing it a second time changes nothing.
+    assert cli(["validate", str(packed)]) == 0
+    assert _said(capsys)["digest"] == bundle.digest
+    again = tmp_path / "again.json"
+    assert (
+        cli(["pack", str(_written(tmp_path, "again-content.json", wire["content"])), str(again)])
+        == 0
+    )
+    capsys.readouterr()
+    assert again.read_bytes() == packed.read_bytes()
+
+
+@pytest.mark.parametrize("name", sorted(WRONGLY_CARRIED))
+def test_the_pack_command_refuses_content_whose_definition_is_not_its_workflow_s(
+    name, tmp_path, capsys
+):
+    source, packed = (
+        _written(tmp_path, "content.json", WRONGLY_CARRIED[name]()),
+        tmp_path / "packed.json",
+    )
+    assert cli(["pack", str(source), str(packed)]) == 2
+    said = _said(capsys)
+    assert (said["valid"], said["code"]) == (False, "invalid_document")
+    assert not packed.exists()
+
+
+def test_the_pack_command_stores_unpinned_content_exactly_as_before(tmp_path, capsys):
+    unpinned = make_bundle()
+    source = _written(tmp_path, "content.json", unpinned.content.model_dump(mode="json"))
+    packed = tmp_path / "packed.json"
+    assert cli(["pack", str(source), str(packed)]) == 0
+    assert _said(capsys)["digest"] == unpinned.digest
+    assert packed.read_text(encoding="utf-8") == unpinned.dumps()
+
+
+def test_the_other_offline_commands_read_a_pinned_bundle_and_a_pinned_release(tmp_path, capsys):
+    bundle = WorkflowBundle.build(
+        Workflow.model_validate(sample_type.pinned_document()),
+        [sample_type.MODEL],
+        certified_type=TICKETS,
+    )
+    stored = tmp_path / "workflow.bundle.json"
+    stored.write_text(bundle.dumps(), encoding="utf-8")
+    assert cli(["validate", str(stored)]) == 0
+    assert _said(capsys)["digest"] == bundle.digest
+    assert cli(["generate-types", str(stored), "--language", "python"]) == 0
+    assert "queue" in capsys.readouterr().out
+    assert cli(["diff", str(stored), str(stored)]) == 0
+    capsys.readouterr()
+
+    contract = _contract()
+    release = tmp_path / "release-contract.json"
+    release.write_text(contract.dumps(), encoding="utf-8")
+    lock = _written(tmp_path, "consumer-lock.json", contract.manifest(__version__))
+    assert cli(["check-lock", str(lock), str(release)]) == 0
+    assert _said(capsys)["status"] == "compatible"
+    assert cli(["compare-releases", str(release), str(release), "--lock", str(lock)]) == 0
+    said = _said(capsys)
+    assert (said["status"], said["changes"]) == ("compatible", [])
+    client = tmp_path / "workflow.py"
+    assert (
+        cli(["generate-client", str(release), "--language", "python", "--output", str(client)]) == 0
+    )
+    capsys.readouterr()
+    generated: dict[str, Any] = {}
+    exec(client.read_text(encoding="utf-8"), generated)
+    assert ReleaseContract.load(generated["release_contract_json"]) == contract
