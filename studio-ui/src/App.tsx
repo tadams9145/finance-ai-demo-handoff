@@ -1550,7 +1550,12 @@ function StudioApp() {
         )}
         <div className="product-right">
           {showNewWorkflow && !canAuthor && identity.permissions.includes("read") && (
-            <Button variant="outline" size="sm" disabled={!!busy} onClick={(event) => openLogic(event.currentTarget)}>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={!!busy}
+              onClick={(event) => openLogic(event.currentTarget)}
+            >
               Browse rules
             </Button>
           )}
