@@ -8,6 +8,7 @@ decides. The pack's parts are installed by two other people before anyone starts
 import json
 from collections.abc import Iterator
 from contextlib import ExitStack
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -18,7 +19,7 @@ from fastapi.testclient import TestClient
 
 from studio_lab import custom_logic, pricing_demo, type_packs
 from studio_lab.api import create_app
-from studio_lab.contracts import Workflow, digest
+from studio_lab.contracts import Denied, Workflow, digest
 from studio_lab.demo_identities import PERMISSIONS, seed_demo
 from studio_lab.model_adapter import Reply, ScriptedAdapter
 from studio_lab.row_auth import disposable_store_key
@@ -461,3 +462,71 @@ def test_a_pricing_release_carries_no_type_and_keeps_its_digest(lab, include_sum
     assert "certified_type" not in release["material"]["spec"]
     assert release["digest"] == digest(release["material"])
     assert release["digest"] == PRICING_DIGESTS[include_summary]
+
+
+def test_an_import_that_drops_the_pin_under_the_same_workflow_id_is_refused(lab):
+    document = sample_type.pinned_document()
+    assert lab.save(document).status_code == 200
+    unpinned = {key: value for key, value in document.items() if key != "certified_type"}
+    for route in ("/api/logic/import/preview", "/api/logic/import"):
+        response = lab["developer"].post(route, json={"document": _bundle(unpinned, None)})
+        if route.endswith("preview"):
+            # A preview writes nothing, so it only reports what the import would be.
+            assert response.status_code == 200, response.text
+            continue
+        _refused(response, 409, "certified_type_changed")
+    draft = lab.studio.get("draft", document["id"], TEAM)
+    assert draft["spec"]["certified_type"] == TYPE.pin().model_dump()
+
+
+def test_a_workflow_no_type_governs_never_consults_rule_approval(lab):
+    _publish_rule_two(lab)
+    document = {
+        key: value
+        for key, value in sample_type.pinned_document(version=2).items()
+        if key != "certified_type"
+    }
+    document["id"] = "uncertified-tickets"
+    saved = lab.save(document, role="developer")
+    assert saved.status_code == 200, saved.text
+    published = lab.publish(document["id"], saved.json()["revision"], role="developer")
+    assert published.status_code == 200, published.text
+    assert lab.activate(published.json()["id"]).status_code == 200
+
+
+def test_the_type_s_own_access_rule_is_asked_at_publication_submission_and_review(
+    tmp_path, monkeypatch
+):
+    asked: list[tuple[str, str]] = []
+
+    def authorize(service, team, actor, permission):
+        asked.append((actor, permission))
+        if actor == "reviewer" and permission == "review":
+            raise Denied("ticket_role_denied", "This person cannot review tickets.", 403)
+
+    pack = replace(sample_type.PACK, authorize=authorize)
+    found, pinned = type_packs._registry()
+    registry = ((*found, pack), {**pinned, TYPE.pin(): pack})
+    monkeypatch.setattr(type_packs, "_registry", lambda: registry)
+    with ExitStack() as stack:
+        studio = Studio(tmp_path / "hook.sqlite", key_provider=disposable_store_key())
+        stack.callback(studio.close)
+        seed_demo(studio, TEAM)
+        type_packs.install(studio, TEAM, pack, author="developer", approver="release-owner")
+        codes = {role: f"synthetic-{role}-hook" for role in PERMISSIONS}
+        app = create_app(studio, fixture_access={c: (TEAM, r) for r, c in codes.items()})
+        lab = Lab(studio, {role: _sign_in(stack, app, code) for role, code in codes.items()})
+        release = lab.active(sample_type.pinned_document())
+        run, review = lab.to_review(release, "ticket-hook-01")
+        body = {
+            "packet_digest": review["packet_digest"],
+            "decision": "approve",
+            "reason": "Checked against the synthetic ticket.",
+            "idempotency_key": "decision-hook-01",
+        }
+        decided = lab["reviewer"].post(
+            f"/api/reviews/{review['packet']['id']}/decisions", json=body
+        )
+        _refused(decided, 403, "ticket_role_denied")
+        assert lab.run(run["id"])["status"] == "awaiting_review"
+    assert asked == [("analyst", "publish"), ("requester", "submit"), ("reviewer", "review")]
