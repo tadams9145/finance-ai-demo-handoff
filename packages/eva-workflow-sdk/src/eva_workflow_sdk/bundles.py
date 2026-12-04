@@ -2,13 +2,7 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import (
-    Field,
-    SerializerFunctionWrapHandler,
-    field_serializer,
-    model_serializer,
-    model_validator,
-)
+from pydantic import Field, field_serializer, model_validator
 
 from .certified_types import CertifiedType, carried
 from .contracts import (
@@ -62,23 +56,21 @@ class Scenario(Wire):
         return self
 
 
+def _absent(value: object) -> bool:
+    return value is None
+
+
 class BundleContent(Wire):
     workflow: Workflow
     operations: Annotated[list[Operation], Field(max_length=20)]
     tests: Annotated[list[Scenario], Field(max_length=12)] = Field(default_factory=list)
     # The full definition of the certified type the workflow is pinned to, and only then.
-    certified_type: CertifiedType | None = None
+    # It is left out when there is none, so a bundle with no type keeps its digest.
+    certified_type: CertifiedType | None = Field(default=None, exclude_if=_absent)
 
     @field_serializer("certified_type")
     def exact_definition(self, kind: CertifiedType | None) -> dict[str, Any] | None:
         return None if kind is None else kind.document()
-
-    @model_serializer(mode="wrap")
-    def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        result: dict[str, Any] = handler(self)
-        if self.certified_type is None:
-            result.pop("certified_type", None)  # A bundle with no type keeps its digest.
-        return result
 
     @model_validator(mode="after")
     def closed_package(self) -> "BundleContent":

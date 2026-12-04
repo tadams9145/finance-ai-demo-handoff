@@ -773,6 +773,10 @@ def _type_document(kind: Any) -> Any:
     return None if kind is None else kind.document()
 
 
+def _absent(value: object) -> bool:
+    return value is None
+
+
 if TYPE_CHECKING:
     type CarriedType = CertifiedType | None
 else:
@@ -788,14 +792,8 @@ class ReleaseMaterial(Wire):
     operations: Annotated[dict[Name, Operation], Field(max_length=20)]
     team: Annotated[str, Field(min_length=1, max_length=128)]
     # The full definition of the certified type the workflow is pinned to, and only then.
-    certified_type: CarriedType = None
-
-    @model_serializer(mode="wrap")
-    def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
-        result: dict[str, Any] = handler(self)
-        if self.certified_type is None:
-            result.pop("certified_type", None)  # A release with no type keeps its digest.
-        return result
+    # It is left out when there is none, so a release with no type keeps its digest.
+    certified_type: CarriedType = Field(default=None, exclude_if=_absent)
 
     @model_validator(mode="after")
     def pinned_workflow(self) -> "ReleaseMaterial":
