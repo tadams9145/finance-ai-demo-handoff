@@ -110,3 +110,36 @@ def test_a_release_whose_type_is_still_offered_is_read_and_acted_on(lab):
     assert owner.post(f"/api/releases/{active['id']}/quarantine", json={}).status_code == 200
     assert owner.post(f"/api/releases/{active['id']}/restore", json={}).status_code == 200
     assert lab.activate(published["id"]).status_code == 200
+
+
+def test_the_pricing_review_stays_certified_when_its_pack_is_withdrawn(tmp_path, monkeypatch):
+    """Its ID is reserved by a type the SDK ships, so no release or draft becomes uncertified."""
+    from studio_lab import pricing_demo, type_packs
+    from studio_lab.contracts import Denied
+    from studio_tests import test_pricing_runtime as pricing_runtime
+
+    service, release = pricing_runtime._studio(tmp_path)
+    try:
+        pack = type_packs.for_workflow(pricing_demo.workflow())
+        assert pack is not None
+        inputs = pack.build_input(type_packs.form_values(pack, {}), service.clock())
+        pack.before_submit(service, "lab", "requester", inputs)
+        monkeypatch.setattr(type_packs, "_registry", lambda: ((), {}))
+
+        stored = service.release("lab", release["id"])  # reading still works
+        assert service.release_type(stored) is not None
+        before = documents(service)
+        for call in (
+            lambda: service.submit("lab", release["id"], inputs, "withdrawn-01", actor="requester"),
+            lambda: service.activate("lab", release["id"], actor="release-owner"),
+            lambda: service.save("lab", pricing_demo.workflow(), 1, actor="analyst"),
+        ):
+            try:
+                call()
+            except Denied as refused:
+                assert (refused.code, refused.status) == ("certified_type_unavailable", 422)
+            else:
+                raise AssertionError("A pricing review with no pack was acted on.")
+        assert documents(service) == before
+    finally:
+        service.close()

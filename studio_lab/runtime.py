@@ -14,7 +14,13 @@ from typing import Any, Literal, overload
 from uuid import uuid4
 
 from eva_workflow_sdk.bundles import BundleContent, ConnectorPack, Scenario, WorkflowBundle
-from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable, applicable, carried
+from eva_workflow_sdk.certified_types import (
+    CertifiedType,
+    TypeUnavailable,
+    applicable,
+    builtin,
+    carried,
+)
 from eva_workflow_sdk.contracts import (
     FieldSpec,
     bound_schema,
@@ -795,9 +801,23 @@ class Studio:
         pin is refused, never treated as uncertified.
         """
         try:
-            return type_packs.for_workflow(spec)
+            pack = type_packs.for_workflow(spec)
         except TypeUnavailable:
             raise _type_unavailable() from None
+        if pack is None and any(kind.workflow_id == spec.id for kind in builtin()):
+            # The ID belongs to a type the SDK ships. Without its pack the draft cannot be
+            # held to that type's gate, and it is never handled as an uncertified workflow.
+            raise _type_unavailable()
+        return pack
+
+    def _reserving_types(self) -> tuple[CertifiedType, ...]:
+        """The types that hold a workflow ID: those offered now and those the SDK ships.
+
+        A reserved workflow stays certified when its pack is withdrawn. It then has no pack,
+        so its releases can be read and nothing can be done with them.
+        """
+        offered = tuple(kind for kind in self.offered_types() if kind.workflow_id is not None)
+        return (*offered, *builtin())
 
     def _draft_checks(self, team: str, spec: Workflow, *, approval: bool = True) -> dict[str, Any]:
         """What a certified draft is validated with: the offered types and rule approvals.
@@ -832,11 +852,11 @@ class Studio:
             raise _type_changed(before)
 
     def release_types(self, release: Mapping[str, Any]) -> tuple[CertifiedType, ...]:
-        """The definitions a frozen release is held to: the one it carries, and the offered
-        types that reserve a workflow ID."""
+        """The definitions a frozen release is held to: the one it carries, and the types
+        that reserve a workflow ID."""
         document = release["material"].get("certified_type")
         own = () if document is None else (_carried_type(encoded(document)),)
-        return (*own, *(kind for kind in self.offered_types() if kind.workflow_id is not None))
+        return (*own, *self._reserving_types())
 
     def release_type(self, release: Mapping[str, Any]) -> CertifiedType | None:
         """The certified type that governs a frozen release, or None for an uncertified one.
@@ -844,7 +864,7 @@ class Studio:
         A release whose type cannot be resolved is refused, never run as uncertified.
         """
         material = release["material"]
-        reserved = {kind.workflow_id for kind in self.offered_types()}
+        reserved = {kind.workflow_id for kind in self._reserving_types()}
         if (
             "certified_type" not in material
             and "certified_type" not in material["spec"]
