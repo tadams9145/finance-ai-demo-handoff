@@ -169,12 +169,17 @@ def _key(logic_id: str, version: int) -> str:
     return f"{logic_id}:{version}"
 
 
+def _authorize_rule_author(service: "Studio", team: str, actor: str) -> None:
+    reviews.authorize(service, team, actor, "read")
+    reviews.authorize(service, team, actor, "author_rule")
+
+
 def _is_author(service: "Studio", team: str, actor: str) -> bool:
     record = service.get("principal", actor, team, required=False)
     return bool(
         record
         and record.get("enabled")
-        and {"read", "author"} <= set(record.get("permissions", []))
+        and {"read", "author_rule"} <= set(record.get("permissions", []))
     )
 
 
@@ -228,7 +233,7 @@ def drafts(service: "Studio", team: str, actor: str) -> list[dict[str, Any]]:
 
 
 def _draft(service: "Studio", team: str, actor: str, logic_id: str) -> dict[str, Any]:
-    reviews.authorize(service, team, actor, "author")
+    _authorize_rule_author(service, team, actor)
     draft = service.get("logic_draft", logic_id, team, required=False)
     if draft is None or draft["owner"] != actor:
         raise _unavailable()
@@ -270,7 +275,7 @@ def save(
     service: "Studio", team: str, actor: str, logic_id: str, body: SaveLogic
 ) -> dict[str, Any]:
     with service.lock:
-        reviews.authorize(service, team, actor, "author")
+        _authorize_rule_author(service, team, actor)
         old = service.get("logic_draft", logic_id, team, required=False)
         if old and old["owner"] != actor:
             raise _unavailable()
@@ -641,6 +646,7 @@ def prepare_import(
         if existing:
             _check_scope(service, team, actor, spec.id, existing)
             continue
+        _authorize_rule_author(service, team, actor)
         draft_record = service.get("logic_draft", pin.id, team, required=False)
         local = _versions(service, team, pin.id)
         prior_stages = _pending_for_id(service, team, pin.id)
@@ -722,7 +728,7 @@ def _import_context(
     actor: str,
     workflow_id: str,
 ) -> tuple[int, Workflow]:
-    reviews.authorize(service, team, actor, "author")
+    _authorize_rule_author(service, team, actor)
     draft_record = service.get("draft", workflow_id, team)
     spec = Workflow.model_validate(draft_record["spec"])
     if spec.schema_version != 4:

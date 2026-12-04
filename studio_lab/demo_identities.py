@@ -6,27 +6,28 @@ from . import finance
 from .contracts import Denied
 
 if TYPE_CHECKING:
-    from collections.abc import Iterable, Mapping, Sequence
+    from collections.abc import Mapping, Sequence
 
     from .runtime import Studio
 
 
 PERMISSIONS = {
-    "developer": ("read", "submit", "author", "author_uncertified", "publish"),
+    "developer": ("read", "submit", "author", "author_uncertified", "author_rule", "publish"),
+    "rule-owner": ("read", "author_rule"),
     "analyst": ("read", "author", "publish"),
     "release-owner": ("read", "approve_tool", "activate", "manage_releases"),
     "requester": ("read", "submit"),
     "reviewer": ("read", "review"),
 }
-# Sets an earlier version seeded. When a workspace first applies the current role table, a
-# principal holding exactly one of them is upgraded; any other set was changed deliberately.
-SUPERSEDED: dict[str, tuple[frozenset[str], ...]] = {
-    "developer": (frozenset({"read", "submit"}),),
-    "release-owner": (frozenset({"read", "approve_tool", "activate"}),),
+# Only an exact default from the workspace's recorded version is eligible for upgrade.
+SUPERSEDED = {
+    1: {
+        "developer": frozenset({"read", "submit"}),
+        "release-owner": frozenset({"read", "approve_tool", "activate"}),
+    },
+    2: {"developer": frozenset({"read", "submit", "author", "author_uncertified", "publish"})},
 }
-# Each workspace records the role-table version it has applied, so the upgrade runs at most
-# once and a right revoked afterwards stays revoked. Version 1 wrote no record.
-ROLE_TABLE_VERSION = 2
+ROLE_TABLE_VERSION = 3
 
 
 def seed_roles(
@@ -34,7 +35,7 @@ def seed_roles(
     team: str,
     table: str,
     roles: "Mapping[str, Sequence[str]]",
-    superseded: "Mapping[str, Iterable[frozenset[str]]]",
+    superseded: "Mapping[int, Mapping[str, frozenset[str]]]",
 ) -> None:
     """Create missing principals and apply the role-table upgrade at most once."""
     with finance.transaction(service):
@@ -45,7 +46,7 @@ def seed_roles(
         if applied is not None:
             version = applied.get("version")
             # No version of the Studio wrote any other value, so any other is not ours.
-            if type(version) is not int or version != ROLE_TABLE_VERSION:
+            if type(version) is not int or version not in (2, ROLE_TABLE_VERSION):
                 raise Denied("integrity_failed", "The role-table record is malformed.", 409)
         else:
             # A workspace with none of these principals is new and starts at the current table.
@@ -55,13 +56,13 @@ def seed_roles(
             if record is None:
                 body = {"enabled": True, "permissions": list(permissions)}
                 finance.write(service, team, "principal", subject, body)
-            elif version < ROLE_TABLE_VERSION and set(record["permissions"]) in set(
-                superseded.get(subject, ())
-            ):
+            elif version < ROLE_TABLE_VERSION and set(record["permissions"]) == superseded.get(
+                version, {}
+            ).get(subject):
                 body = {**record, "permissions": list(permissions)}
                 finance.write(service, team, "principal", subject, body)
         if applied is None or version < ROLE_TABLE_VERSION:
-            body = {"version": max(version, ROLE_TABLE_VERSION)}
+            body = {"version": ROLE_TABLE_VERSION}
             finance.write(service, team, "role_table", table, body)
 
 

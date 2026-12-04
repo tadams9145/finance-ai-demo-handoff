@@ -84,6 +84,7 @@ _PRINCIPALS: dict[str, list[str]] = {
     "author": [
         "read",
         "author",
+        "author_rule",
         "author_uncertified",
         "publish",
         "submit",
@@ -102,11 +103,12 @@ _PRINCIPALS: dict[str, list[str]] = {
     "observer": ["read"],
     "supervisor": ["read", "submit", "finance_assign"],
 }
-# Sets an earlier version seeded. When a workspace first applies the current role table, a
-# principal holding exactly one of them is upgraded; any other set was changed deliberately.
-_SUPERSEDED_PRINCIPALS: dict[str, tuple[frozenset[str], ...]] = {
-    "author": (frozenset({"read", "author", "publish", "submit", "synthetic_ledger_write"}),),
-    "publisher": (frozenset({"read", "publish", "activate", "manage_releases"}),),
+_SUPERSEDED_PRINCIPALS = {
+    1: {
+        "author": frozenset({"read", "author", "publish", "submit", "synthetic_ledger_write"}),
+        "publisher": frozenset({"read", "publish", "activate", "manage_releases"}),
+    },
+    2: {"author": frozenset(_PRINCIPALS["author"]) - {"author_rule"}},
 }
 
 

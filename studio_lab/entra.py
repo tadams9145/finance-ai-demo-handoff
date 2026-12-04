@@ -29,6 +29,7 @@ OBJECT_ID_CLAIMS = frozenset(
 # App role value -> demo identity whose permissions the role carries.
 APP_ROLES = {
     "Developer": "developer",
+    "RuleOwner": "rule-owner",
     "Analyst": "analyst",
     "ReleaseOwner": "release-owner",
     "Requester": "requester",
@@ -36,6 +37,7 @@ APP_ROLES = {
 }
 ROLE_LABELS = {
     "developer": "Developer",
+    "rule-owner": "Rule owner",
     "analyst": "Analyst",
     "release-owner": "Release owner",
     "requester": "Requester",
@@ -44,7 +46,7 @@ ROLE_LABELS = {
 # Rights that may never be held together: whoever builds a release may not approve
 # its tools or activate it. Authoring an uncertified workflow is building one too.
 # Suspending or restoring a version only stops it, so it is not a releasing right.
-_AUTHORING = frozenset({"author", "author_uncertified", "publish"})
+_AUTHORING = frozenset({"author", "author_rule", "author_uncertified", "publish"})
 _RELEASING = frozenset({"approve_tool", "activate"})
 # Hosted responses keep each code but describe it without local-fixture wording.
 HOSTED_MESSAGES = {
