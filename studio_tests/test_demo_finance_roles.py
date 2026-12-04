@@ -25,6 +25,12 @@ def test_demo_finance_grants_and_permissions_are_both_required(tmp_path):
             client = Client(stack.enter_context(TestClient(app)))
             client.sign_in_fixture(code)
             clients[role] = client
+            if role == "rule-owner":
+                # A rule owner takes no part in the pricing review, so holds no Finance grant.
+                with pytest.raises(StudioRequestError) as refused:
+                    FinanceClient(client).policy()
+                assert refused.value.code == "finance_role_denied"
+                continue
             policy = FinanceClient(client).policy()
             assert role in {grant["subject"] for grant in policy["roles"]}
 

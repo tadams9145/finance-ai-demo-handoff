@@ -4,7 +4,8 @@ from contextlib import closing
 
 import pytest
 
-from studio_lab.demo_identities import seed_demo
+from studio_lab import finance
+from studio_lab.demo_identities import PERMISSIONS, seed_demo
 from studio_lab.runtime import Studio
 from studio_tests.test_pricing_hosted import ANALYST, DEVELOPER
 from studio_tests.test_pricing_hosted import studio as hosted_studio  # noqa: F401
@@ -82,3 +83,13 @@ def test_hosted_role_owner_and_separation(hosted_studio):  # noqa: F811
     assert "author_rule" not in analyst["permissions"]
     mixed = sign_in(DEVELOPER, "RuleOwner", "ReleaseOwner").get("/api/session").json()
     assert mixed["permissions"] == []
+
+
+def test_a_rule_owner_holds_no_finance_grant_and_displaces_no_one_in_the_desk_roles(tmp_path):
+    with closing(Studio(tmp_path / "desk.sqlite")) as studio:
+        seed_demo(studio, "lab")
+        assert studio.get("finance_grant", "rule-owner", "lab", False) is None
+        for role in set(PERMISSIONS) - {"rule-owner"}:
+            assert studio.get("finance_grant", role, "lab", False) is not None
+        listed = {role.subject for role in finance.policy(studio, "lab", "reviewer").roles}
+        assert "supervisor" in listed and "rule-owner" not in listed

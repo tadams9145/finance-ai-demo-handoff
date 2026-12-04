@@ -6,7 +6,7 @@ from . import finance
 from .contracts import Denied
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping, Sequence
+    from collections.abc import Iterable, Mapping, Sequence
 
     from .runtime import Studio
 
@@ -19,7 +19,10 @@ PERMISSIONS = {
     "requester": ("read", "submit"),
     "reviewer": ("read", "review"),
 }
-# Only an exact default from the workspace's recorded version is eligible for upgrade.
+# The defaults each earlier version of the role table seeded. Each workspace records the
+# version it has applied, so the upgrade runs at most once and a right revoked afterwards
+# stays revoked. Version 1 wrote no record. Only a principal holding exactly the default of
+# the workspace's recorded version is upgraded; any other set was changed deliberately.
 SUPERSEDED = {
     1: {
         "developer": frozenset({"read", "submit"}),
@@ -56,9 +59,9 @@ def seed_roles(
             if record is None:
                 body = {"enabled": True, "permissions": list(permissions)}
                 finance.write(service, team, "principal", subject, body)
-            elif version < ROLE_TABLE_VERSION and set(record["permissions"]) == superseded.get(
-                version, {}
-            ).get(subject):
+            elif version < ROLE_TABLE_VERSION and frozenset(
+                record["permissions"]
+            ) == superseded.get(version, {}).get(subject):
                 body = {**record, "permissions": list(permissions)}
                 finance.write(service, team, "principal", subject, body)
         if applied is None or version < ROLE_TABLE_VERSION:
@@ -66,12 +69,21 @@ def seed_roles(
             finance.write(service, team, "role_table", table, body)
 
 
+def in_pricing_review(rights: "Iterable[str]") -> bool:
+    """False for a person who only reads and writes rules: they hold no Finance grant."""
+    return bool(set(rights) - {"read", "author_rule"})
+
+
 def seed_local_roles(service: "Studio", team: str) -> None:
     seed_roles(service, team, "demo", PERMISSIONS, SUPERSEDED)
     finance.provision(
         service,
         team,
-        reviewers={subject: "review" in rights for subject, rights in PERMISSIONS.items()},
+        reviewers={
+            subject: "review" in rights
+            for subject, rights in PERMISSIONS.items()
+            if in_pricing_review(rights)
+        },
     )
 
 

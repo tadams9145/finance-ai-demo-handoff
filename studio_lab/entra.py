@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from . import finance
 from .contracts import Denied
-from .demo_identities import PERMISSIONS
+from .demo_identities import PERMISSIONS, in_pricing_review
 
 if TYPE_CHECKING:
     from starlette.datastructures import Headers
@@ -162,6 +162,6 @@ def sync(service: "Studio", person: Principal) -> list[str]:
         if current != record:
             finance.write(service, TEAM, "principal", person.subject, record)
         held = service.get("finance_grant", person.subject, TEAM, required=False)
-        if rights and held != grant:
+        if in_pricing_review(rights) and held != grant:
             finance.write(service, TEAM, "finance_grant", person.subject, grant)
     return rights
