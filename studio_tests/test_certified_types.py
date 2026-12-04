@@ -585,7 +585,6 @@ def test_the_sdk_ships_every_type_that_reserves_a_workflow_id_without_the_studio
     assert shipped == offered
 
 
-@pytest.mark.xfail(strict=True, reason="Bundles and releases cannot carry a certified type yet.")
 def test_a_bundle_and_a_release_carry_the_exact_type_of_a_pinned_workflow():
     carried = TICKETS.document()
     workflow = sample_type.pinned_document()

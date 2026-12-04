@@ -99,7 +99,11 @@ class ReleaseContract(Wire):
             raise ValueError("Release contract is too large.")
         if self.schema_version == 2:
             material = self.release.material
-            WorkflowBundle.build(material.spec, list(material.operations.values()))
+            WorkflowBundle.build(
+                material.spec,
+                list(material.operations.values()),
+                certified_type=material.certified_type,
+            )
         return self
 
     @classmethod
@@ -184,4 +188,5 @@ class ReleaseContract(Wire):
         return BundleContent(
             workflow=material.spec,
             operations=[material.operations[key] for key in sorted(material.operations)],
+            certified_type=material.certified_type,
         )

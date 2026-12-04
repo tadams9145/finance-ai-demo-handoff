@@ -6,12 +6,14 @@ import json
 import math
 import re
 from datetime import date, datetime
-from typing import Annotated, Any, Literal
+from typing import TYPE_CHECKING, Annotated, Any, Literal
 
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PlainSerializer,
+    PlainValidator,
     SerializerFunctionWrapHandler,
     field_validator,
     model_serializer,
@@ -19,6 +21,9 @@ from pydantic import (
 )
 
 from .logic_contract import FrozenLogic, LogicDigest, LogicPin, ReleaseNumber
+
+if TYPE_CHECKING:
+    from .certified_types import CertifiedType
 
 Name = Annotated[str, Field(pattern=r"^[a-z][a-z0-9_.-]{0,63}$")]
 Scalar = str | int | float | bool
@@ -752,13 +757,46 @@ def _bound_wire_tree(value: Any, depth: int = 0) -> None:
             _bound_wire_tree(child["material"].get("spec"), depth + 1)
 
 
+def _carried_type(value: Any) -> Any:
+    """Read a carried type definition. The type module builds on this one, so it loads late."""
+    if value is None:
+        return None
+    from .certified_types import CertifiedType
+
+    return CertifiedType.model_validate(value)
+
+
+def _type_document(kind: Any) -> Any:
+    return None if kind is None else kind.document()
+
+
+if TYPE_CHECKING:
+    type CarriedType = CertifiedType | None
+else:
+    CarriedType = Annotated[
+        Any,
+        PlainValidator(_carried_type, json_schema_input_type=dict[str, Any] | None),
+        PlainSerializer(_type_document, return_type=dict[str, Any] | None),
+    ]
+
+
 class ReleaseMaterial(Wire):
     spec: Workflow
     operations: Annotated[dict[Name, Operation], Field(max_length=20)]
     team: Annotated[str, Field(min_length=1, max_length=128)]
+    # The full definition of the certified type the workflow is pinned to, and only then.
+    certified_type: CarriedType = None
+
+    @model_serializer(mode="wrap")
+    def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        result: dict[str, Any] = handler(self)
+        if self.certified_type is None:
+            result.pop("certified_type", None)  # A release with no type keeps its digest.
+        return result
 
     @model_validator(mode="after")
     def pinned_workflow(self) -> "ReleaseMaterial":
+        from .certified_types import carried
         from .validation import validate
 
         self.spec.transitive_workflows(team=self.team)
@@ -767,7 +805,7 @@ class ReleaseMaterial(Wire):
             key != operation.id for key, operation in self.operations.items()
         ):
             raise ValueError("Include exactly the operations pinned by the workflow.")
-        if validate(self.spec, self.operations):
+        if validate(self.spec, self.operations, types=carried(self.spec, self.certified_type)):
             raise ValueError("The published workflow is invalid for its pinned operations.")
         return self
 

@@ -271,6 +271,19 @@ def applicable(spec: Workflow, known: Iterable[CertifiedType]) -> CertifiedType 
     return pinned
 
 
+def carried(spec: Workflow, kind: CertifiedType | None) -> tuple[CertifiedType, ...]:
+    """Return the definition carried with a workflow as the types known for checking it.
+
+    A pinned workflow travels with exactly the definition its pin names, and a workflow
+    with no pin with none, so a bundle or a release can be checked wherever it is opened.
+    A workflow that belongs to a type through a reserved ID carries nothing.
+    """
+    pin = spec.certified_type
+    if (pin is None) != (kind is None) or (kind is not None and kind.pin() != pin):
+        raise ValueError("Carry exactly the certified type this workflow is pinned to.")
+    return () if kind is None else (kind,)
+
+
 def draft_output(operation: Operation) -> str:
     """Name the one text field an AI draft operation returns; the reviewer sees its value."""
     fields = operation.outputs

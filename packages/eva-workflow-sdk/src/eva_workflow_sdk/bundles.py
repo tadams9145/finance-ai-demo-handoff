@@ -2,8 +2,15 @@
 
 from typing import Annotated, Any, Literal
 
-from pydantic import Field, model_validator
+from pydantic import (
+    Field,
+    SerializerFunctionWrapHandler,
+    field_serializer,
+    model_serializer,
+    model_validator,
+)
 
+from .certified_types import CertifiedType, carried
 from .contracts import (
     Name,
     Operation,
@@ -59,6 +66,19 @@ class BundleContent(Wire):
     workflow: Workflow
     operations: Annotated[list[Operation], Field(max_length=20)]
     tests: Annotated[list[Scenario], Field(max_length=12)] = Field(default_factory=list)
+    # The full definition of the certified type the workflow is pinned to, and only then.
+    certified_type: CertifiedType | None = None
+
+    @field_serializer("certified_type")
+    def exact_definition(self, kind: CertifiedType | None) -> dict[str, Any] | None:
+        return None if kind is None else kind.document()
+
+    @model_serializer(mode="wrap")
+    def portable(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        result: dict[str, Any] = handler(self)
+        if self.certified_type is None:
+            result.pop("certified_type", None)  # A bundle with no type keeps its digest.
+        return result
 
     @model_validator(mode="after")
     def closed_package(self) -> "BundleContent":
@@ -66,7 +86,7 @@ class BundleContent(Wire):
         used = {node.operation for node in self.workflow.nodes if node.operation}
         if len(catalog) != len(self.operations) or used != set(catalog):
             raise ValueError("Include exactly the unique operations used by this workflow.")
-        if validate(self.workflow, catalog):
+        if validate(self.workflow, catalog, types=carried(self.workflow, self.certified_type)):
             raise ValueError("The bundled workflow is not valid.")
         if len({test.name for test in self.tests}) != len(self.tests):
             raise ValueError("Scenario names must be unique.")
@@ -105,9 +125,19 @@ class WorkflowBundle(Wire):
 
     @classmethod
     def build(
-        cls, workflow: Workflow, operations: list[Operation], tests: list[Scenario] | None = None
+        cls,
+        workflow: Workflow,
+        operations: list[Operation],
+        tests: list[Scenario] | None = None,
+        *,
+        certified_type: CertifiedType | None = None,
     ) -> "WorkflowBundle":
-        content = BundleContent(workflow=workflow, operations=operations, tests=tests or [])
+        content = BundleContent(
+            workflow=workflow,
+            operations=operations,
+            tests=tests or [],
+            certified_type=certified_type,
+        )
         return cls(
             version=2 if workflow.schema_version == 4 else 1,
             content=content,
