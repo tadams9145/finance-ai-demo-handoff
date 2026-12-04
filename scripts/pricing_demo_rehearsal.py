@@ -124,7 +124,7 @@ def run_command(
 
 
 class FixtureStartup(io.TextIOBase):
-    """Keep the five process-local fixture codes in memory for the browser driver."""
+    """Keep the process-local fixture codes in memory for the browser driver."""
 
     def __init__(self) -> None:
         self.codes: dict[str, str] = {}
@@ -140,7 +140,8 @@ class FixtureStartup(io.TextIOBase):
             )
             if match:
                 self.codes[match[1]] = match[2]
-                if set(self.codes) == {
+                # The Studio may offer more roles than the five this rehearsal signs in as.
+                if set(self.codes) >= {
                     "developer",
                     "analyst",
                     "release-owner",
