@@ -1,12 +1,21 @@
 """The server applies a certified type by reading it, never by a workflow's ID."""
 
 import inspect
+from contextlib import closing
+from dataclasses import replace
 
+import pytest
 from eva_workflow_sdk import validation as sdk_validation
+from eva_workflow_sdk.certified_types import CertifiedType
+from eva_workflow_sdk.logic_contract import FrozenLogic
 
-from studio_lab import pricing_demo, pricing_validation, type_packs
+from studio_lab import custom_logic, pricing_demo, pricing_validation, type_packs
 from studio_lab import validation as server_validation
+from studio_lab.contracts import Denied, Operation
+from studio_lab.demo_identities import seed_demo
 from studio_lab.packs import pricing as pricing_pack
+from studio_lab.row_auth import disposable_store_key
+from studio_lab.runtime import Studio
 from studio_tests import sample_type
 from studio_tests import test_pricing_validation as pricing_tests
 
@@ -52,3 +61,96 @@ def test_the_pricing_pack_reads_its_wording_from_the_pricing_tables():
         name: role.draft_use for name, role in roles.items()
     } == pricing_validation._DRAFT_TARGET
     assert type_packs.get("pricing-review").descriptor is pricing_pack.DESCRIPTOR
+
+
+def _moved_on_pricing():
+    """The pricing pack after an edit the SDK's shipped copy has not caught up with."""
+    pack = type_packs.get("pricing-review")
+    data = pack.descriptor.document()
+    for variant in data["variants"]:
+        variant["inputs"].append({"name": "note", "type": "string", "required": False})
+    return replace(pack, descriptor=CertifiedType.model_validate(data))
+
+
+def test_a_pack_is_checked_against_its_own_definition_not_the_shipped_copy():
+    moved = _moved_on_pricing()
+    assert moved.descriptor.pin() != type_packs.get("pricing-review").descriptor.pin()
+    type_packs.check(moved)
+    type_packs.check(sample_type.PACK)
+
+
+def test_loading_a_reserving_pack_that_differs_from_the_shipped_one_names_the_script(
+    monkeypatch,
+):
+    monkeypatch.setattr(pricing_pack, "PACK", _moved_on_pricing())
+    with pytest.raises(ValueError) as refused:
+        type_packs._registry.__wrapped__()
+    message = str(refused.value)
+    assert "scripts/build_certified_types.py" in message and message.count(".") == 2
+
+
+@pytest.fixture
+def seeded(tmp_path):
+    with closing(Studio(tmp_path / "packs.sqlite", key_provider=disposable_store_key())) as studio:
+        seed_demo(studio, "lab")
+        yield studio
+
+
+def _installed(studio):
+    operation = studio.get("operation", sample_type.MODEL.id, "lab")
+    owner = studio.get("operation_governance", sample_type.MODEL.id, "lab")
+    return operation["status"], owner["registered_by"], owner.get("approved_by")
+
+
+def test_installing_a_pack_registers_and_approves_its_parts_as_two_people(seeded):
+    type_packs.install(
+        seeded, "lab", sample_type.PACK, author="developer", approver="release-owner"
+    )
+    assert _installed(seeded) == ("approved", "developer", "release-owner")
+    rule = sample_type.rule(1)
+    assert custom_logic.approved_rules(seeded, "lab")[(rule.id, rule.version)] == rule.digest
+    with seeded.lock:
+        before = set(seeded.db.execute("SELECT kind, id, digest FROM documents").fetchall())
+    type_packs.install(
+        seeded, "lab", sample_type.PACK, author="developer", approver="release-owner"
+    )
+    with seeded.lock:
+        after = set(seeded.db.execute("SELECT kind, id, digest FROM documents").fetchall())
+    assert after == before
+
+
+def test_installing_a_pack_refuses_one_person_in_both_roles(seeded):
+    with pytest.raises(Denied) as refused:
+        type_packs.install(
+            seeded, "lab", sample_type.PACK, author="developer", approver="developer"
+        )
+    assert refused.value.code == "independent_approver_required"
+    assert seeded.get("operation", sample_type.MODEL.id, "lab", required=False) is None
+
+
+def test_installing_a_pack_refuses_a_part_already_present_with_other_content(seeded):
+    other = sample_type.MODEL.model_copy(update={"label": "Another brief"})
+    seeded.register("lab", Operation.model_validate(other.model_dump()), actor="developer")
+    with pytest.raises(Denied) as refused:
+        type_packs.install(
+            seeded, "lab", sample_type.PACK, author="developer", approver="release-owner"
+        )
+    assert refused.value.code == "operation_exists"
+
+
+def test_installing_a_pack_refuses_a_rule_version_already_present_with_other_content(seeded):
+    second = sample_type.rule(2)
+    clash = FrozenLogic.model_validate({**second.model_dump(), "version": 1})
+    custom_logic.install_version(seeded, "lab", clash, author="developer", approver="release-owner")
+    with pytest.raises(Denied) as refused:
+        type_packs.install(
+            seeded, "lab", sample_type.PACK, author="developer", approver="release-owner"
+        )
+    assert refused.value.code == "logic_conflict"
+
+
+def test_the_demo_seeds_the_pricing_pack_with_the_identities_it_always_used(seeded):
+    for operation in type_packs.get("pricing-review").operations:
+        owner = seeded.get("operation_governance", operation.id, "lab")
+        assert seeded.get("operation", operation.id, "lab")["status"] == "approved"
+        assert owner["approved_by"] == "release-owner"

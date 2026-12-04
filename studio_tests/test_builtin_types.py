@@ -188,10 +188,14 @@ def test_a_pack_that_moves_on_from_the_shipped_file_fails_the_check_and_can_be_r
     assert moved.descriptor.pin() != types.builtin()[0].pin()
 
 
-def test_the_generator_does_not_need_the_shipped_file_to_agree_with_the_packs_already():
-    # The Studio holds a pack to the SDK's check, which reads the shipped file. A pack whose
-    # graphs have changed is therefore refused until the file is regenerated from it.
+def test_the_generator_does_not_need_the_shipped_file_to_agree_with_the_packs_already(
+    monkeypatch,
+):
+    # A pack is checked against its own definition, so a pack whose graphs have changed
+    # still fits itself. Loading the packs refuses it until the shipped file is regenerated.
     moved = _moved_on(_regraphed)
-    with pytest.raises(ValueError, match="not valid for its operations"):
-        type_packs.check(moved)
+    type_packs.check(moved)
     type_packs.check(pricing_pack.PACK)
+    monkeypatch.setattr(pricing_pack, "PACK", moved)
+    with pytest.raises(ValueError, match="scripts/build_certified_types.py"):
+        type_packs._registry.__wrapped__()

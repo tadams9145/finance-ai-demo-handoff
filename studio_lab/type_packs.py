@@ -17,13 +17,19 @@ from importlib import import_module
 from pkgutil import iter_modules
 from typing import TYPE_CHECKING, Annotated, Any, Literal
 
-from eva_workflow_sdk.certified_types import CertifiedType, applicable, check_parts
+from eva_workflow_sdk.certified_types import (
+    CertifiedType,
+    applicable,
+    builtin,
+    check_parts,
+    structure,
+)
 from eva_workflow_sdk.contracts import TypePin
 from eva_workflow_sdk.logic_contract import FrozenLogic
-from eva_workflow_sdk.validation import validate
+from eva_workflow_sdk.validation import validate_graph
 from pydantic import Field, model_validator
 
-from .contracts import Name, Operation, Wire, Workflow, check_payload, digest
+from .contracts import Denied, Name, Operation, Wire, Workflow, check_payload, digest
 
 if TYPE_CHECKING:
     from .runtime import Studio
@@ -177,7 +183,13 @@ def check(pack: TypePack) -> None:
         raise ValueError(f"The {kind.id} type must mark exactly its AI operations as drafts.")
     for variant in kind.templates():
         present = {node.operation for node in variant.nodes if node.operation}
-        if validate(variant, {name: parts[name] for name in present}):
+        catalog = {name: parts[name] for name in present}
+        # Judged by this pack's own definition, never by a shipped copy of the same type.
+        if (
+            validate_graph(variant, catalog)
+            or structure(variant, kind)
+            or check_parts(kind, catalog)
+        ):
             raise ValueError(f"A variant of the {kind.id} type is not valid for its operations.")
     observed = {item.name: item for item in pack.observed}
     if not _unique([field.name for field in pack.form]) or len(observed) != len(pack.observed):
@@ -216,6 +228,14 @@ def _registry() -> tuple[tuple[TypePack, ...], dict[TypePin, TypePack]]:
     reserved = [pack.descriptor.workflow_id for pack in found if pack.descriptor.workflow_id]
     if not _unique(ids) or not _unique(reserved):
         raise ValueError("Certified types need distinct IDs and distinct reserved workflow IDs.")
+    shipped = {kind.workflow_id: kind.pin() for kind in builtin()}
+    for pack in found:
+        kind = pack.descriptor
+        if kind.workflow_id is not None and shipped.get(kind.workflow_id) != kind.pin():
+            raise ValueError(
+                f"The {kind.id} type differs from the copy the SDK ships, so run "
+                "scripts/build_certified_types.py to regenerate that copy."
+            )
     documents: dict[Any, str] = {}
     for pack in found:
         for operation in pack.operations:
@@ -260,3 +280,30 @@ def certified_type_of(spec: Workflow) -> str | None:
     """Return the ID of the certified type this workflow belongs to, or None."""
     pack = for_workflow(spec)
     return None if pack is None else pack.descriptor.id
+
+
+def install(service: "Studio", team: str, pack: TypePack, *, author: str, approver: str) -> None:
+    """Register and approve a pack's operations and rule versions, as two different people."""
+    from . import custom_logic
+
+    if author == approver:
+        raise Denied(
+            "independent_approver_required",
+            "A second person must approve the parts of a certified type.",
+            403,
+        )
+    for operation in pack.operations:
+        record = service.get("operation", operation.id, team, required=False)
+        if record is None:
+            service.register(team, operation, actor=author)
+        elif digest(record["operation"]) != digest(operation):
+            raise Denied("operation_exists", "The workspace contains a different operation.", 409)
+        ownership = service.get("operation_governance", operation.id, team)
+        if (
+            record is None
+            or record["status"] != "approved"
+            or ownership.get("approved_by") != approver
+        ):
+            service.approve(team, operation.id, actor=approver)
+    for rule in pack.rules:
+        custom_logic.install_version(service, team, rule, author=author, approver=approver)

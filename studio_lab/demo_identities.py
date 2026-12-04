@@ -88,20 +88,8 @@ def seed_local_roles(service: "Studio", team: str) -> None:
 
 
 def seed_demo(service: "Studio", team: str) -> None:
-    from . import pricing_demo
-    from .contracts import digest
+    from . import type_packs
 
     seed_local_roles(service, team)
-    for part in pricing_demo.operations():
-        record = service.get("operation", part.id, team, required=False)
-        if record is None:
-            service.register(team, part, actor="analyst")
-        elif digest(record["operation"]) != digest(part):
-            raise Denied("operation_exists", "The workspace contains a different operation.", 409)
-        ownership = service.get("operation_governance", part.id, team)
-        if (
-            record is None
-            or record["status"] != "approved"
-            or ownership.get("approved_by") != "release-owner"
-        ):
-            service.approve(team, part.id, actor="release-owner")
+    pricing = type_packs.get("pricing-review")
+    type_packs.install(service, team, pricing, author="analyst", approver="release-owner")
