@@ -426,13 +426,26 @@ class Studio:
             return record
 
     def activate(self, team: str, release_id: str, *, actor: str) -> dict[str, Any]:
+        self._require_offered(team, release_id, actor, "activate")
         return governance.transition(self, team, release_id, actor, "activate")
 
     def quarantine(self, team: str, release_id: str, *, actor: str) -> dict[str, Any]:
+        # Suspending a version is always possible, even once its type is withdrawn.
         return governance.transition(self, team, release_id, actor, "quarantine")
 
     def restore(self, team: str, release_id: str, *, actor: str) -> dict[str, Any]:
+        self._require_offered(team, release_id, actor, "manage_releases")
         return governance.transition(self, team, release_id, actor, "restore")
+
+    def _require_offered(self, team: str, release_id: str, actor: str, right: str) -> None:
+        """Refuse to put a certified release into service unless a pack offers its type.
+
+        The pack's hooks are part of every check on an action, so without one nothing is
+        done. Reading the release still works from the definition it carries.
+        """
+        with self.lock:
+            reviews.authorize(self, team, actor, right)
+            self.release_pack(self.release(team, release_id))
 
     def grant(self, team: str, subject: str, permission: str, *, actor: str) -> None:
         governance.grant(self, team, actor, subject, permission, revoke=False)
