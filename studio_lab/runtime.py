@@ -47,7 +47,7 @@ from . import (
 )
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
-from .model_adapter import LearnsExamples, ModelAdapter, ScriptedAdapter, is_model_call
+from .model_adapter import AnswersFromExamples, ModelAdapter, ScriptedAdapter, is_model_call
 from .row_auth import cursor_key, environment_key, row_mac
 from .run_events import append_event, event_page
 from .validation import check_projection, validate
@@ -1915,9 +1915,13 @@ class Studio:
         """Ask the configured adapter. Return a schema-valid draft or none, and what answered."""
         status, requested, served, output = "unavailable", "unknown", "none", None
         try:
-            if isinstance(self._model_adapter, LearnsExamples):
-                self._model_adapter.learn(operation.id, operation.fixture_response)
-            reply = self._model_adapter.invoke(operation.id, json.loads(encoded(values)))
+            inputs = json.loads(encoded(values))
+            if isinstance(self._model_adapter, AnswersFromExamples):
+                # The pinned operation's own example goes with this one call.
+                example = json.loads(encoded(operation.fixture_response))
+                reply = self._model_adapter.answer(operation.id, inputs, example)
+            else:
+                reply = self._model_adapter.invoke(operation.id, inputs)
             names = (reply.requested_model, reply.served_model)
             if all(
                 type(n) is str and 0 < len(n) <= 120 and n.isascii() and n.isprintable()

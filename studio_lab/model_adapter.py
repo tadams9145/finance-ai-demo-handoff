@@ -18,10 +18,16 @@ class ModelAdapter(Protocol):
 
 
 @runtime_checkable
-class LearnsExamples(Protocol):
-    """An adapter that answers from examples, told each one just before it is asked."""
+class AnswersFromExamples(Protocol):
+    """An adapter that answers from the example response of the pinned operation.
 
-    def learn(self, operation_id: str, example: Mapping[str, object]) -> None: ...
+    The example travels with each call, so nothing is stored between calls and two calls,
+    from two workspaces that approved different examples under one ID, cannot cross.
+    """
+
+    def answer(
+        self, operation_id: str, inputs: Mapping[str, object], example: Mapping[str, object]
+    ) -> Reply: ...
 
 
 # The one model operation the scripted adapter has a script of its own for.
@@ -29,28 +35,24 @@ _SCRIPTED = "model.summary.v1"
 
 
 class ScriptedAdapter:
-    """Answers the built-in summary from its script and any other operation with its example.
-
-    The Studio tells it the example response of the pinned operation before each call, so
-    an operation it has never been told about is unavailable rather than guessed.
-    """
-
-    def __init__(self) -> None:
-        self._examples: dict[str, Mapping[str, object]] = {}
-
-    def learn(self, operation_id: str, example: Mapping[str, object]) -> None:
-        self._examples[operation_id] = dict(example)
+    """Answers the built-in summary from its script and any other operation with its example."""
 
     def invoke(self, operation_id: str, inputs: Mapping[str, object]) -> Reply:
         if operation_id != _SCRIPTED:
-            if operation_id not in self._examples:
-                raise ValueError("Unknown scripted model operation.")
-            return Reply("candidate", dict(self._examples[operation_id]), "scripted", "scripted")
+            raise ValueError("Unknown scripted model operation.")
         summary = (
             f"Draft for {inputs['customer_name']}: {inputs['description']} "
             "Confirm the service window with the account team. No external action has been taken."
         )
         return Reply("candidate", {"summary": summary}, "scripted", "scripted")
+
+    def answer(
+        self, operation_id: str, inputs: Mapping[str, object], example: Mapping[str, object]
+    ) -> Reply:
+        """The Studio's path: an operation with no script returns the example it carries."""
+        if operation_id == _SCRIPTED:
+            return self.invoke(operation_id, inputs)
+        return Reply("candidate", dict(example), "scripted", "scripted")
 
 
 class AzureAdapter:

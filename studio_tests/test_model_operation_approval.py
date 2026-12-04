@@ -23,6 +23,10 @@ class Counting(ScriptedAdapter):
         self.calls.append(operation_id)
         return super().invoke(operation_id, inputs)
 
+    def answer(self, operation_id, inputs, example):
+        self.calls.append(operation_id)
+        return super().answer(operation_id, inputs, example)
+
 
 def _brief_workflow() -> Workflow:
     return Workflow.model_validate(
@@ -87,20 +91,26 @@ def test_a_second_model_operation_is_approved_by_a_second_person_and_runs_on_the
             "served_model": "scripted",
         }
         # The scripted adapter has no script for this operation, so it answers with the
-        # operation's own example response, learned from the pinned operation.
+        # example response of the pinned operation, which travels with the call.
         assert receipt["payload"] == MODEL.fixture_response
         assert run["result"]["fields"] == MODEL.fixture_response
 
 
-def test_the_scripted_adapter_answers_an_unscripted_operation_only_once_it_has_learned_it():
+def test_the_scripted_adapter_answers_an_unscripted_operation_with_the_example_it_is_given():
     adapter = ScriptedAdapter()
     with pytest.raises(ValueError):
         adapter.invoke(MODEL.id, MODEL.example_input)
-    adapter.learn(MODEL.id, MODEL.fixture_response)
-    reply = adapter.invoke(MODEL.id, MODEL.example_input)
+    reply = adapter.answer(MODEL.id, MODEL.example_input, MODEL.fixture_response)
     assert (reply.status, dict(reply.output or {})) == ("candidate", MODEL.fixture_response)
-    # The built-in summary keeps its own script.
-    summary = adapter.invoke(
-        "model.summary.v1", {"customer_name": "Northwind", "description": "A synthetic case."}
-    )
-    assert summary.output and str(summary.output["summary"]).startswith("Draft for Northwind")
+    other = adapter.answer(MODEL.id, MODEL.example_input, {"brief": "Another example."})
+    assert dict(other.output or {}) == {"brief": "Another example."}
+    # Nothing is kept: the plain path still has no answer for this operation.
+    with pytest.raises(ValueError):
+        adapter.invoke(MODEL.id, MODEL.example_input)
+    # The built-in summary keeps its own script on both paths.
+    inputs = {"customer_name": "Northwind", "description": "A synthetic case."}
+    for reply in (
+        adapter.invoke("model.summary.v1", inputs),
+        adapter.answer("model.summary.v1", inputs, {"summary": "Ignored."}),
+    ):
+        assert reply.output and str(reply.output["summary"]).startswith("Draft for Northwind")
