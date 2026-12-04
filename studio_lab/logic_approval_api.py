@@ -8,11 +8,12 @@ from fastapi import FastAPI, Request
 
 from . import custom_logic
 from .contracts import Name, Wire
+from .custom_logic import HexDigest
 from .runtime import Studio
 
 
 class ApproveRule(Wire):
-    digest: str
+    digest: HexDigest
 
 
 def register(
