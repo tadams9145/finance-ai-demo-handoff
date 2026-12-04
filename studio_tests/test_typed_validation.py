@@ -339,21 +339,51 @@ def test_the_operations_behind_a_governed_workflow_are_held_to_the_type_s_ai_pol
     (origin,) = [issue for issue in found if issue.code == "type_part_origin"]
     assert "AI summary" in origin.message and plain.id not in origin.message
     assert _check(spec) == []
+    # A workflow of the type that does not run that operation is not refused for it.
+    assert _check(_ticket(include_summary=False), {plain.id: plain}) == []
+    assert _check(_ticket(include_summary=False), {**CATALOG, plain.id: plain}) == []
     # An ungoverned copy of the same graph has no AI policy to be held to.
     assert sdk_validation.validate(sample_type.workflow(), {plain.id: plain}) == []
 
 
-def test_the_sdk_check_holds_the_pricing_review_s_operations_to_its_ai_policy_too():
-    spec = pricing_demo.workflow()
+def test_the_sdk_check_holds_only_the_operations_a_pricing_review_runs_to_its_ai_policy():
     model = CATALOG["model.summary.v1"]
     plain = model.model_copy(update={"connection": "snowflake-fixture"})
-    found = sdk_validation.validate(spec, {**CATALOG, model.id: plain})
-    assert _codes(found) == ["pricing_part_origin"]
-    assert "AI summary" in found[0].message and model.id not in found[0].message
-    # The server check leaves this to the release pin, which accepts only the exact
-    # operation documents; the two checks agree for every catalog that pin accepts.
-    assert server_validate(spec, {**CATALOG, model.id: plain}) == []
+    wider = {**WIDER, model.id: plain}
+    # The variant with no AI summary never runs the model operation, so a catalog that
+    # holds a misclassified one does not refuse it, and both checks agree.
+    without = pricing_demo.workflow(include_summary=False)
+    for catalog in ({**CATALOG, model.id: plain}, wider):
+        assert sdk_validation.validate(without, catalog) == []
+        assert server_validate(without, catalog) == []
+    for seed in (1, 2, 3):
+        renamed = Workflow.model_validate(pricing_tests._renamed(without, seed))
+        assert sdk_validation.validate(renamed, wider) == server_validate(renamed, wider) == []
+    # The variant that runs it is refused by the SDK check alone. The server check leaves
+    # this to the release pin, which accepts only the exact operation documents.
+    spec = pricing_demo.workflow()
+    for catalog in ({**CATALOG, model.id: plain}, wider):
+        found = sdk_validation.validate(spec, catalog)
+        assert _codes(found) == ["pricing_part_origin"]
+        assert "AI summary" in found[0].message and model.id not in found[0].message
+        assert server_validate(spec, catalog) == []
     assert eva_workflow_sdk.validate is sdk_validation.validate
+
+
+@pytest.mark.parametrize(("name", "include_summary"), type_tests._REFUSED)
+def test_an_operation_no_block_runs_never_changes_what_either_check_answers(name, include_summary):
+    spec, recorded = type_tests._recorded(name, include_summary)
+    model = CATALOG["model.summary.v1"]
+    plain = model.model_copy(update={"connection": "snowflake-fixture"})
+    used = {node.operation for node in spec.nodes}
+    unrelated = {op.id: op for op in fixtures.operations() if op.id not in used}
+    if model.id not in used:
+        unrelated[model.id] = plain  # misclassified, and not part of this workflow
+    catalog = {**{key: op for key, op in CATALOG.items() if key in used}, **unrelated}
+    found = _dumped(sdk_validation.validate(spec, catalog))
+    assert found == _dumped(server_validate(spec, catalog))
+    if not ({"operation_unavailable"} & {item["code"] for item in recorded}):
+        assert found == recorded
 
 
 # Rule approval.

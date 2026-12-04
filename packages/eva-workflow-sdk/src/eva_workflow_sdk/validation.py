@@ -175,7 +175,10 @@ def validate(
         for node in spec.nodes
         if node.id in unavailable
     )
-    local.extend(check_parts(kind, catalog))
+    # Only the operations this workflow runs are held to the type's AI policy, so an
+    # unrelated one elsewhere in the catalog cannot refuse it.
+    used = {node.operation for node in spec.nodes if node.operation}
+    local.extend(check_parts(kind, {key: op for key, op in catalog.items() if key in used}))
     if approved_rules is not None:
         local.extend(
             Issue(
