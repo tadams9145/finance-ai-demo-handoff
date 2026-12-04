@@ -903,6 +903,23 @@ class Studio:
         if pack is not None and not finance.protected(spec):
             pack.authorize(self, team, actor, right)
 
+    def type_read_check(self, team: str, actor: str, release: Mapping[str, Any]) -> None:
+        """Apply a certified type's own rule for reading a release, its runs and its reviews.
+
+        Skipped for workflows the Finance checks cover, as every other type hook is. A
+        release whose type is no longer offered is still read from the definition it
+        carries; there is no pack whose hook could be asked, so none is.
+        """
+        kind = self.release_type(release)
+        if kind is None:
+            return
+        spec = Workflow.model_validate(release["material"]["spec"])
+        try:
+            pack = type_packs.get(kind.id)
+        except KeyError:
+            return
+        self._type_authorize(team, actor, spec, pack, "read")
+
     def _authorize_type(self, team: str, actor: str, spec: Workflow) -> None:
         """A workflow that is not a certified type needs the right to author any workflow."""
         if self.draft_pack(spec) is not None:
