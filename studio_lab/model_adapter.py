@@ -24,6 +24,10 @@ class LearnsExamples(Protocol):
     def learn(self, operation_id: str, example: Mapping[str, object]) -> None: ...
 
 
+# The one model operation the scripted adapter has a script of its own for.
+_SCRIPTED = "model.summary.v1"
+
+
 class ScriptedAdapter:
     """Answers the built-in summary from its script and any other operation with its example.
 
@@ -38,7 +42,7 @@ class ScriptedAdapter:
         self._examples[operation_id] = dict(example)
 
     def invoke(self, operation_id: str, inputs: Mapping[str, object]) -> Reply:
-        if operation_id != "model.summary.v1":
+        if operation_id != _SCRIPTED:
             if operation_id not in self._examples:
                 raise ValueError("Unknown scripted model operation.")
             return Reply("candidate", dict(self._examples[operation_id]), "scripted", "scripted")
@@ -55,7 +59,6 @@ class AzureAdapter:
 
 
 MODEL_CONNECTION = "scripted-model"
-MODEL_OPERATION = "model.summary.v1"
 
 
 def is_model_call(operation_id: str | None, connection: str) -> bool:
