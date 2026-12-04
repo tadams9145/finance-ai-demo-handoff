@@ -369,14 +369,13 @@ def test_the_sdk_check_holds_only_the_operations_a_pricing_review_runs_to_its_ai
     for seed in (1, 2, 3):
         renamed = Workflow.model_validate(pricing_tests._renamed(without, seed))
         assert sdk_validation.validate(renamed, wider) == server_validate(renamed, wider) == []
-    # The variant that runs it is refused by the SDK check alone. The server check leaves
-    # this to the release pin, which accepts only the exact operation documents.
+    # The variant that runs it is refused, and the server check is the SDK check.
     spec = pricing_demo.workflow()
     for catalog in ({**CATALOG, model.id: plain}, wider):
         found = sdk_validation.validate(spec, catalog)
         assert _codes(found) == ["pricing_part_origin"]
         assert "AI summary" in found[0].message and model.id not in found[0].message
-        assert server_validate(spec, catalog) == []
+        assert server_validate(spec, catalog) == found
     assert eva_workflow_sdk.validate is sdk_validation.validate
 
 

@@ -8,76 +8,39 @@ from typing import TYPE_CHECKING, Any
 
 from eva_workflow_sdk.certified_types import CertifiedType, TypeRole
 
-from .. import finance_domain, pricing_demo
+from .. import pricing_demo, pricing_validation
 from ..type_packs import Choice, ExampleCase, FormField, ObservedField, TypePack
 
 if TYPE_CHECKING:
     from ..runtime import Studio
 
+# One line of help beside each block in the palette. Every other word a refusal uses comes
+# from the tables of the pricing check, so the type and that check cannot drift apart.
+_DETAIL = {
+    "condition": "Checks whether a price change is already in flight.",
+    "in_flight": "Holds changes that overlap an open price change.",
+    "rules": "Applies the pricing rules and proposes a route.",
+    "summary": "Optional. Drafts a summary for the reviewer only.",
+    "review": "A reviewer approves or returns the proposal.",
+    "save": "Saves the approved proposal.",
+}
+_KINDS = {role: kind for kind, role in pricing_validation._KIND_ROLES.items()}
+_OPERATIONS = {role: operation for operation, role in pricing_validation._OPERATION_ROLES.items()}
+
 ROLES = [
     TypeRole(
-        role="condition",
-        node="opa",
-        label="Condition",
-        detail="Checks whether a price change is already in flight.",
-        kind="condition",
-        connect=(
-            "Connect its Yes exit to the In-flight check and its No exit to the Finance rules."
-        ),
-        draft_use="decide a condition",
-    ),
-    TypeRole(
-        role="in_flight",
-        node="opa-in-flight",
-        label="In-flight check",
-        detail="Holds changes that overlap an open price change.",
-        kind="operation",
-        operation=finance_domain.OPA_OPERATION,
-        connect="Connect it to the Finance rules only.",
-        draft_use="feed the in-flight check",
-    ),
-    TypeRole(
-        role="rules",
-        node="assess",
-        label="Finance rules",
-        detail="Applies the pricing rules and proposes a route.",
-        kind="operation",
-        operation=finance_domain.ASSESS_OPERATION,
-        connect=(
-            "Connect it to the AI summary, or straight to the Review when there is no AI summary."
-        ),
-        draft_use="feed the Finance rules",
-    ),
-    TypeRole(
-        role="summary",
-        node="summary",
-        label="AI summary",
-        detail="Optional. Drafts a summary for the reviewer only.",
-        kind="operation",
-        operation=pricing_demo.MODEL_OPERATION,
-        required=False,
-        ai_draft=True,
-        connect="Connect it to the Review only.",
-        draft_use="feed another AI summary",
-    ),
-    TypeRole(
-        role="review",
-        node="review",
-        label="Review",
-        detail="A reviewer approves or returns the proposal.",
-        kind="review",
-        connect="Connect its Approved exit to the Save result only.",
-        draft_use="be mapped into the review as a fact",
-    ),
-    TypeRole(
-        role="save",
-        node="publish",
-        label="Save result",
-        detail="Saves the approved proposal.",
-        kind="publish",
-        connect="Remove the connections that leave it, because a saved result ends the workflow.",
-        draft_use="be saved in the result",
-    ),
+        role=role,
+        node=node,
+        label=pricing_validation._PLAIN[role],
+        detail=_DETAIL[role],
+        kind=_KINDS.get(role, "operation"),
+        operation=_OPERATIONS.get(role),
+        required=role in pricing_validation._REQUIRED,
+        ai_draft=_OPERATIONS.get(role) == pricing_demo.MODEL_OPERATION,
+        connect=pricing_validation._CONNECT[role],
+        draft_use=pricing_validation._DRAFT_TARGET[role],
+    )
+    for role, node in pricing_validation._BLUEPRINT_IDS.items()
 ]
 
 DESCRIPTOR = CertifiedType(
