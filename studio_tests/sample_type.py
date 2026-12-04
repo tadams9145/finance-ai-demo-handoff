@@ -165,3 +165,16 @@ PACK = TypePack(
     observed=(ObservedField(name="queue", label="Queue", path=["queue"]),),
     build_input=_build_input,
 )
+
+
+def offer(monkeypatch: Any) -> None:
+    """Make the Studio offer this type beside its own for the rest of one test.
+
+    Its operations and rule are not installed in any workspace; a test does that itself.
+    """
+    from studio_lab import type_packs
+
+    type_packs.check(PACK)
+    found, pinned = type_packs._registry()
+    registry = ((*found, PACK), {**pinned, TYPE.pin(): PACK})
+    monkeypatch.setattr(type_packs, "_registry", lambda: registry)

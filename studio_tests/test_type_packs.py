@@ -3,7 +3,8 @@
 from dataclasses import replace
 
 import pytest
-from eva_workflow_sdk.certified_types import CertifiedType
+from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable
+from eva_workflow_sdk.contracts import Workflow
 
 from examples.supplier_approval.build_bundle import make_bundle
 from studio_lab import pricing_demo, type_packs
@@ -210,3 +211,15 @@ def test_a_pack_is_checked_as_shipped_even_when_its_parts_were_copied_past_valid
     altered.definition["label"] = "A different rule under the same digest"
     with pytest.raises(ValueError, match="not valid"):
         type_packs.check(replace(sample_type.PACK, rules=(altered,)))
+
+
+def test_a_test_can_have_the_studio_offer_the_shared_second_type(monkeypatch):
+    pinned = Workflow.model_validate(sample_type.pinned_document())
+    with pytest.raises(TypeUnavailable):
+        type_packs.for_workflow(pinned)
+    sample_type.offer(monkeypatch)
+    assert type_packs.get("ticket-review") is sample_type.PACK
+    assert type_packs.pinned(sample_type.TYPE.pin()) is sample_type.PACK
+    assert type_packs.for_workflow(pinned) is sample_type.PACK
+    assert type_packs.certified_type_of(sample_type.workflow()) is None  # unpinned, no reserved ID
+    assert type_packs.for_workflow(pricing_demo.workflow()) is type_packs.get("pricing-review")
