@@ -518,11 +518,15 @@ def test_a_workflow_that_lacks_every_optional_block_a_type_needs_is_told_what_to
 
 def test_an_ai_draft_operation_always_returns_exactly_one_text_field():
     model = sample_type.MODEL
-    assert types.draft_output(model) == "summary"
+    assert types.draft_output(model) == "brief"
     optional = model.model_dump(mode="json")
     optional.update(schema_version=2, fixture_response={})
     optional["outputs"][0]["required"] = False
-    sometimes = type(model).model_validate(optional)
+    with pytest.raises(ValueError):  # a model operation of its own must be a draft to exist
+        type(model).model_validate(optional)
+    # One that got past that check is still caught where a type's parts are held to its policy.
+    output = model.outputs[0].model_copy(update={"required": False})
+    sometimes = model.model_copy(update={"outputs": [output]})
     with pytest.raises(ValueError):
         types.draft_output(sometimes)
     assert [issue.code for issue in types.check_parts(TICKETS, {model.id: sometimes})] == [

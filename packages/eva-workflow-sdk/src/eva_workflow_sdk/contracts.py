@@ -234,7 +234,10 @@ class Operation(Wire):
         ):
             raise ValueError("Rich contracts require schema version 2.")
         if self.connection == "scripted-model" and self.id != "model.summary.v1":
-            raise ValueError("Only the built-in scripted model is supported.")
+            from .certified_types import draft_output
+
+            # Any model operation beyond the built-in one writes an AI draft and nothing else.
+            draft_output(self)
         if self.fixture_cases and self.connection != "synthetic-fixture":
             raise ValueError("Cases require a synthetic fixture connector.")
         keys: set[str] = set()

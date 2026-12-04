@@ -11,11 +11,23 @@ from eva_workflow_sdk.certified_types import CertifiedType
 from eva_workflow_sdk.logic_contract import FrozenLogic, definition_digest
 
 from examples.custom_logic import fixtures as rules
-from studio_lab import fixtures
-from studio_lab.contracts import Workflow
+from studio_lab.contracts import Operation, Workflow
 from studio_lab.type_packs import Choice, ExampleCase, FormField, ObservedField, TypePack
 
-MODEL = next(op for op in fixtures.operations() if op.id == "model.summary.v1")
+# The type's own model operation and output name. Neither is the pricing review's, so
+# anything that still looks for that operation or that field does not find this draft.
+MODEL = Operation.model_validate(
+    {
+        "id": "model.ticket-brief.v1",
+        "label": "Draft ticket brief",
+        "description": "A deterministic response double. No model is called.",
+        "connection": "scripted-model",
+        "inputs": [{"name": "severity", "type": "string"}, {"name": "queue", "type": "string"}],
+        "outputs": [{"name": "brief", "type": "string"}],
+        "example_input": {"severity": "normal", "queue": "standard"},
+        "fixture_response": {"brief": "Synthetic draft. Check the ticket before acting on it."},
+    }
+)
 RULE_ID = "choose-support-queue"
 
 
@@ -37,7 +49,6 @@ def workflow(
 ) -> Workflow:
     data = rules.workflow(workflow_id, rule(version).model_dump(mode="json"), review=True)
     if include_summary:
-        source = {"source": "input", "field": "severity"}
         data["nodes"].insert(
             1,
             {
@@ -45,7 +56,10 @@ def workflow(
                 "kind": "operation",
                 "label": "Draft a ticket summary",
                 "operation": MODEL.id,
-                "bindings": {"description": source, "customer_name": source},
+                "bindings": {
+                    "severity": {"source": "input", "field": "severity"},
+                    "queue": {"source": "calculate", "field": "queue"},
+                },
             },
         )
         data["edges"] = [
