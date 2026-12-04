@@ -3,6 +3,7 @@
 import json
 from typing import Any
 
+import eva_workflow_sdk
 import pytest
 from eva_workflow_sdk import certified_types as types
 from eva_workflow_sdk import validation as sdk_validation
@@ -340,6 +341,19 @@ def test_the_operations_behind_a_governed_workflow_are_held_to_the_type_s_ai_pol
     assert _check(spec) == []
     # An ungoverned copy of the same graph has no AI policy to be held to.
     assert sdk_validation.validate(sample_type.workflow(), {plain.id: plain}) == []
+
+
+def test_the_sdk_check_holds_the_pricing_review_s_operations_to_its_ai_policy_too():
+    spec = pricing_demo.workflow()
+    model = CATALOG["model.summary.v1"]
+    plain = model.model_copy(update={"connection": "snowflake-fixture"})
+    found = sdk_validation.validate(spec, {**CATALOG, model.id: plain})
+    assert _codes(found) == ["pricing_part_origin"]
+    assert "AI summary" in found[0].message and model.id not in found[0].message
+    # The server check leaves this to the release pin, which accepts only the exact
+    # operation documents; the two checks agree for every catalog that pin accepts.
+    assert server_validate(spec, {**CATALOG, model.id: plain}) == []
+    assert eva_workflow_sdk.validate is sdk_validation.validate
 
 
 # Rule approval.
