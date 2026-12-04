@@ -35,3 +35,16 @@ for (const [code, { statuses, outcome }] of Object.entries(rows)) {
     });
   }
 }
+
+for (const code of ["logic_conflict", "reconcile_conflict"]) {
+  test(`write refusal 422 ${code} falls back to an unknown outcome`, async () => {
+    const client = new Client(async () => ({
+      status: 422,
+      json: async () => ({ code, message: "Fixture refusal" }),
+    }));
+    await assert.rejects(client.publish("synthetic-workflow", 1), {
+      code: "request_failed",
+      outcome: "unknown",
+    });
+  });
+}
