@@ -254,6 +254,7 @@ def _request_examples() -> dict[str, Any]:
             "definition": definition,
             "case_reasons": {},
         },
+        "/api/logic/definitions/{logic_id}/versions/{version}/approval": {"digest": pin["digest"]},
         "/api/logic/definitions/{logic_id}/test": {"revision": 1, "digest": pin["digest"]},
         "/api/logic/definitions/{logic_id}/publish": {"revision": 1, "digest": pin["digest"]},
         "/api/logic/workflows/{workflow_id}": {
