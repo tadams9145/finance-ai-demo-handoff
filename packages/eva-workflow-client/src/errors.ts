@@ -40,6 +40,8 @@ const statusCodes: Record<number, readonly string[]> = {
     "review_denied",
     "checkpoint_scope",
     "worker_fenced",
+    "uncertified_workflow",
+    "unavailable",
   ],
   404: ["unavailable"],
   409: [
@@ -57,6 +59,7 @@ const statusCodes: Record<number, readonly string[]> = {
     "release_integrity",
     "worker_fenced",
     "evidence_integrity",
+    "event_integrity",
     "operation_exists",
     "catalog_limit",
     "workflow_exists",
@@ -83,6 +86,7 @@ const statusCodes: Record<number, readonly string[]> = {
     "invalid_inputs",
     "retry_limit",
     "invalid_binding",
+    "invalid_projection",
     "execution_unavailable",
     "condition_type",
     "empty_result",
@@ -128,11 +132,9 @@ const logicAdmissionCodes = [
   "case_failure",
   "case_coverage",
   "logic_unpublished",
-  "logic_conflict",
   "logic_route_required",
-  "unsupported_evaluator",
-  "extension_input",
-  "reconcile_conflict",
+  "invalid_expression",
+  "type_mismatch",
 ] as const;
 statusCodes[403] = [...statusCodes[403], "logic_scope"];
 statusCodes[409] = [
@@ -145,12 +147,13 @@ statusCodes[409] = [
   "extension_integrity",
   "reconcile_conflict",
   "outcome_unknown",
+  "rule_approval_mismatch",
 ];
 statusCodes[422] = [
   ...statusCodes[422],
   ...logicAdmissionCodes,
-  "invalid_expression",
-  "type_mismatch",
+  "unsupported_evaluator",
+  "extension_input",
 ];
 statusCodes[503] = ["evaluation_deadline", "extension_unavailable"];
 
@@ -174,7 +177,6 @@ const admissionCodes = new Set([
         "access_revoked",
         "independent_approver_required",
         "independent_activator_required",
-        "independent_publisher_required",
   "csrf_denied",
   "fixture_sign_in_denied",
   "independent_reviewer",
@@ -186,6 +188,7 @@ const admissionCodes = new Set([
   "invalid_inputs",
   "workflow_mismatch",
   "operation_exists",
+  "operation_conflict",
   "catalog_limit",
   "workflow_exists",
   "draft_conflict",
@@ -202,6 +205,14 @@ const admissionCodes = new Set([
         "review_source_unverified",
   "review_conflict",
   "review_not_waiting",
+  "uncertified_workflow",
+  "pricing_cases_unavailable",
+  "pricing_evidence_unavailable",
+  "logic_conflict",
+  "logic_integrity",
+  "reconcile_conflict",
+  "rule_approval_mismatch",
+  "evaluation_deadline",
 ]);
 
 statusCodes[409] = [
@@ -221,7 +232,8 @@ statusCodes[409] = [
   "unsupported_opa",
   "unsupported_amount",
 ];
-for (const values of Object.values(statusCodes))
+for (const values of Object.values(statusCodes)) {
+  Object.freeze(values);
   for (const code of values) {
     if (
       code.startsWith("finance_") ||
@@ -244,6 +256,9 @@ for (const values of Object.values(statusCodes))
     )
       admissionCodes.add(code);
   }
+}
+
+export const refusalStatusCodes = Object.freeze(statusCodes);
 
 export function invalidRequest(
   message: string,
