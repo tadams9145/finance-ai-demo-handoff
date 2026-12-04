@@ -6,6 +6,7 @@ import json
 import sqlite3
 import threading
 from collections.abc import Callable, Iterator, Mapping
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
@@ -386,6 +387,20 @@ class Studio:
             if r["status"] == "approved"
         }
 
+    @contextmanager
+    def joined(self) -> Iterator[None]:
+        """Run in the transaction already open on this Studio, or in a new one.
+
+        Several writes that each need a transaction can then be done as one, so a refusal
+        part of the way through leaves nothing behind. Whoever opened the transaction ends it.
+        """
+        with self.lock:
+            if self.db.in_transaction:
+                yield
+            else:
+                with finance.transaction(self):
+                    yield
+
     def register(self, team: str, op: Operation, *, actor: str = "author") -> dict[str, Any]:
         with self.lock:
             finance.verify_operation(op)
@@ -402,14 +417,14 @@ class Studio:
             if op.id in BUILTIN_OPERATION_IDS:
                 raise Denied("reserved_operation", "Built-in operation IDs cannot be registered.")
             record: dict[str, Any] = {"operation": op.model_dump(), "status": "draft"}
-            with finance.transaction(self):
+            with self.joined():
                 reviews.authorize(self, team, actor, "author")
                 self._insert("operation", op.id, team, record)
                 governance.registration(self, team, op.model_dump(), actor)
             return record
 
     def approve(self, team: str, operation_id: str, *, actor: str | None = None) -> dict[str, Any]:
-        with finance.transaction(self):
+        with self.joined():
             reviews.authorize(self, team, actor or "", "approve_tool")
             assert actor is not None
             record = self.get("operation", operation_id, team)

@@ -1018,7 +1018,7 @@ def install_version(
     service: "Studio", team: str, rule: FrozenLogic, *, author: str, approver: str
 ) -> None:
     """Store a shipped rule version as shared, written by one person and approved by another."""
-    with finance.transaction(service):
+    with service.joined():
         _authorize_rule_author(service, team, author)
         reviews.authorize(service, team, approver, "approve_tool")
         _independent(author, approver)

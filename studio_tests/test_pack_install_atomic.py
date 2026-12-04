@@ -33,3 +33,44 @@ def test_a_refused_install_leaves_the_workspace_exactly_as_it_was(tmp_path):
         assert refused.value.code == "logic_conflict"
         assert documents(studio) == before
         assert studio.get("operation", sample_type.MODEL.id, TEAM, required=False) is None
+
+
+def test_no_reader_sees_a_part_installed_pack_and_a_fault_at_any_step_leaves_nothing(
+    tmp_path, monkeypatch
+):
+    import sqlite3
+
+    path = tmp_path / "packs.sqlite"
+    with closing(Studio(path, key_provider=disposable_store_key())) as studio:
+        seed_demo(studio, TEAM)
+        before = documents(studio)
+        seen = []
+        install_rule = custom_logic.install_version
+
+        def fail_after_looking(*args, **kwargs):
+            # By now the pack's operation is registered and approved inside the install.
+            assert studio.get("operation", sample_type.MODEL.id, TEAM)["status"] == "approved"
+            with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as other:
+                query = "SELECT count(*) FROM documents WHERE kind='operation' AND id=?"
+                seen.append(other.execute(query, (sample_type.MODEL.id,)).fetchone()[0])
+            install_rule(*args, **kwargs)
+            raise sqlite3.OperationalError("synthetic fault after the last part was written")
+
+        monkeypatch.setattr(custom_logic, "install_version", fail_after_looking)
+        with pytest.raises(sqlite3.OperationalError):
+            type_packs.install(
+                studio, TEAM, sample_type.PACK, author="developer", approver="release-owner"
+            )
+        assert seen == [0]  # a second connection never saw the operation
+        assert documents(studio) == before
+        assert not studio.db.in_transaction
+
+        monkeypatch.setattr(custom_logic, "install_version", install_rule)
+        type_packs.install(
+            studio, TEAM, sample_type.PACK, author="developer", approver="release-owner"
+        )
+        installed = documents(studio)
+        type_packs.install(
+            studio, TEAM, sample_type.PACK, author="developer", approver="release-owner"
+        )
+        assert documents(studio) == installed != before

@@ -285,9 +285,8 @@ def certified_type_of(spec: Workflow) -> str | None:
 def install(service: "Studio", team: str, pack: TypePack, *, author: str, approver: str) -> None:
     """Register and approve a pack's operations and rule versions, as two different people.
 
-    All or nothing: the owner lock is held throughout, and if any step is refused every row
-    the install wrote is put back as it was, in one transaction, before the refusal is
-    raised. Each step opens its own transaction, so they cannot share one.
+    All or nothing: every part is written in one transaction, so a refusal at any step
+    leaves the workspace exactly as it was and no reader sees a part-installed pack.
     """
     if author == approver:
         raise Denied(
@@ -295,34 +294,8 @@ def install(service: "Studio", team: str, pack: TypePack, *, author: str, approv
             "A second person must approve the parts of a certified type.",
             403,
         )
-    with service.lock:
-        before = _rows(service, team)
-        try:
-            _install(service, team, pack, author=author, approver=approver)
-        except BaseException:
-            _put_back(service, team, before)
-            raise
-
-
-def _rows(service: "Studio", team: str) -> dict[tuple[str, str], tuple[str, str]]:
-    query = "SELECT kind, id, body, digest FROM documents WHERE team = ?"
-    return {(kind, key): (body, mac) for kind, key, body, mac in service.db.execute(query, (team,))}
-
-
-def _put_back(service: "Studio", team: str, before: dict[tuple[str, str], tuple[str, str]]) -> None:
-    from . import finance
-
-    with finance.transaction(service):
-        for kind, key in set(_rows(service, team)) - set(before):
-            service.db.execute(
-                "DELETE FROM documents WHERE kind = ? AND id = ? AND team = ?", (kind, key, team)
-            )
-        for (kind, key), (body, mac) in before.items():
-            service.db.execute(
-                "INSERT INTO documents VALUES(?,?,?,?,?) ON CONFLICT(kind,id,team) "
-                "DO UPDATE SET body=excluded.body,digest=excluded.digest",
-                (kind, key, team, body, mac),
-            )
+    with service.joined():
+        _install(service, team, pack, author=author, approver=approver)
 
 
 def _install(service: "Studio", team: str, pack: TypePack, *, author: str, approver: str) -> None:
