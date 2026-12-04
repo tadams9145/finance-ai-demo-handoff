@@ -580,7 +580,7 @@ def test_the_sdk_ships_every_type_that_reserves_a_workflow_id_without_the_studio
         if pack.descriptor.workflow_id
     }
     assert pricing_demo.WORKFLOW_ID in offered
-    types.builtin.cache_clear()
+    types._shipped.cache_clear()
     with monkeypatch.context() as without_studio:
         # An SDK installed on its own has no Studio to read the definitions from.
         for name in [name for name in sys.modules if name.split(".")[0] == "studio_lab"]:

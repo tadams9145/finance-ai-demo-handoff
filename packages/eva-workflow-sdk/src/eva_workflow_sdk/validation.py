@@ -6,9 +6,9 @@ from .certified_types import (
     AI_DRAFT_FIELD,
     CertifiedType,
     TypeUnavailable,
+    _shipped,
     annotation_source,
     applicable,
-    builtin,
     check_parts,
     saved_fields,
     structure,
@@ -37,14 +37,15 @@ PRICING_REVIEW_ID = "finance-acr-demo-v1"
 AI_SUMMARY_FIELD = AI_DRAFT_FIELD
 
 
-def governing_type(spec: Workflow, types: Iterable[CertifiedType] = ()) -> CertifiedType | None:
+def _governing_type(spec: Workflow, types: Iterable[CertifiedType] = ()) -> CertifiedType | None:
     """Return the certified type that governs a workflow, or None for an uncertified one.
 
     The known definitions are the ones given, such as the one a bundle or a release carries,
     and the ones shipped with this package. A workflow naming a type that is none of them
-    raises `TypeUnavailable`; it is never treated as uncertified.
+    raises `TypeUnavailable`; it is never treated as uncertified. The shipped definitions
+    are read once and used in place, so the result stays inside this module.
     """
-    return applicable(spec, [*types, *builtin()])
+    return applicable(spec, [*types, *_shipped()])
 
 
 def review_annotation(spec: Workflow, *, types: Iterable[CertifiedType] = ()) -> str | None:
@@ -53,7 +54,7 @@ def review_annotation(spec: Workflow, *, types: Iterable[CertifiedType] = ()) ->
     The answer comes from the pinned graph and the governing type alone. A workflow that no
     type governs has no place for a draft.
     """
-    kind = governing_type(spec, types)
+    kind = _governing_type(spec, types)
     return None if kind is None else annotation_source(spec, kind)
 
 
@@ -70,7 +71,7 @@ def approved_result[Value](
     a draft may be present comes from the pinned graph, never from the packet itself. A
     workflow that no type governs keeps the exact-packet rule.
     """
-    kind = governing_type(spec, types)
+    kind = _governing_type(spec, types)
     if kind is None:
         return fields, origins
     return saved_fields(spec, kind, fields, origins)
@@ -149,7 +150,7 @@ def validate(
     not checked here. A workflow that no type governs gets the plain graph check alone.
     """
     try:
-        kind = governing_type(spec, types)
+        kind = _governing_type(spec, types)
     except TypeUnavailable as error:
         return [Issue(code="certified_type_unavailable", message=str(error))]
     shared = validate_graph(spec, catalog)

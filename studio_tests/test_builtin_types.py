@@ -4,15 +4,18 @@ import json
 import sys
 from dataclasses import replace
 from importlib.resources import files
+from typing import Any
 
 import pytest
 from eva_workflow_sdk import certified_types as types
+from eva_workflow_sdk import validation as sdk_validation
 from eva_workflow_sdk.certified_types import CertifiedType
 
 from scripts import build_certified_types
 from studio_lab import pricing_demo, type_packs
 from studio_lab.packs import pricing as pricing_pack
 from studio_tests import sample_type
+from studio_tests import test_certified_types as type_tests
 
 SHIPPED = files("eva_workflow_sdk").joinpath("certified_types.json")
 
@@ -36,7 +39,7 @@ def test_the_shipped_definitions_are_exactly_the_ones_the_studio_offers():
 
 
 def test_the_definitions_are_read_from_package_data_with_no_studio_at_all(monkeypatch):
-    types.builtin.cache_clear()
+    types._shipped.cache_clear()
     with monkeypatch.context() as without_studio:
         for name in [name for name in sys.modules if name.split(".")[0] == "studio_lab"]:
             without_studio.setitem(sys.modules, name, None)
@@ -50,16 +53,79 @@ def test_the_definitions_are_read_from_package_data_with_no_studio_at_all(monkey
     assert [item["id"] for item in document["types"]] == [kind.id for kind in shipped]
 
 
-def test_the_built_in_types_are_the_same_definitions_on_every_call():
+def _spoil(kind: CertifiedType) -> None:
+    """Change everything a caller can reach on a definition it was handed."""
+    kind.variants[0].nodes[0].equals = "something else"
+    kind.variants[0].nodes.pop()
+    kind.variants[0].edges.clear()
+    kind.variants[-1].inputs.clear()
+    kind.templates()[0].nodes.clear()
+    kind.document()["roles"].clear()
+    kind.model_dump(mode="json")["variants"].clear()
+
+
+def test_each_caller_gets_definitions_of_its_own_that_no_other_caller_can_change():
     first = types.builtin()
-    assert isinstance(first, tuple) and types.builtin() is first
-    before = [kind.pin() for kind in first]
-    try:
-        first[0].variants[0].nodes[0].equals = "something else"  # a field, not the definition
-        assert [kind.pin() for kind in types.builtin()] == before
-        assert types.structure(pricing_demo.workflow(), first[0]) == []
-    finally:
-        types.builtin.cache_clear()
+    assert isinstance(first, tuple)
+    pins = [kind.pin() for kind in first]
+    documents = [kind.document() for kind in first]
+    dumped = [kind.model_dump(mode="json") for kind in first]
+    variants = [pricing_demo.workflow(include_summary=flag) for flag in (True, False)]
+    assert list(first[0].variants) == variants
+    for kind in first:
+        _spoil(kind)
+    assert list(first[0].variants) != variants  # the caller changed its own copy
+
+    second = types.builtin()
+    assert second is not first
+    assert all(mine is not theirs for mine, theirs in zip(first, second, strict=True))
+    assert [kind.pin() for kind in second] == pins
+    assert [kind.document() for kind in second] == documents
+    assert [kind.model_dump(mode="json") for kind in second] == dumped
+    assert list(second[0].variants) == variants
+    assert types.structure(pricing_demo.workflow(), second[0]) == []
+    # Even the spoiled copy still checks by the definition it was validated with.
+    assert [kind.pin() for kind in first] == pins
+    assert types.structure(pricing_demo.workflow(), first[0]) == []
+
+
+def test_nothing_a_caller_does_to_a_built_in_definition_changes_what_the_checks_answer(
+    monkeypatch,
+):
+    catalog = type_tests.pricing_tests.CATALOG
+    cases = [type_tests._recorded(name, summary) for name, summary in type_tests._REFUSED]
+    review = next(node for node in pricing_demo.workflow().nodes if node.kind == "review")
+    reviewed = {name: {"value": name} for name in review.bindings}
+    packet = (
+        {**reviewed, "ai_summary": "A draft."},
+        {**dict.fromkeys(reviewed, "derived"), "ai_summary": "ai_draft"},
+    )
+
+    def answers() -> list[Any]:
+        return [
+            *(sdk_validation.validate(spec, catalog) for spec, _ in cases),
+            sdk_validation.validate(pricing_demo.workflow(), catalog),
+            sdk_validation.validate(pricing_demo.workflow(include_summary=False), catalog),
+            sdk_validation.review_annotation(pricing_demo.workflow()),
+            sdk_validation.approved_result(pricing_demo.workflow(), *packet),
+        ]
+
+    before = answers()
+    assert [[issue.model_dump() for issue in found] for found in before[: len(cases)]] == [
+        recorded for _, recorded in cases
+    ]
+    for _ in range(3):
+        for kind in types.builtin():
+            _spoil(kind)
+    assert answers() == before
+
+    # The checks read the shipped definitions once; they never ask for a copy of their own.
+    def no_copies() -> Any:
+        raise AssertionError("A check asked for its own copy of the built-in definitions.")
+
+    monkeypatch.setattr(types, "builtin", no_copies)
+    assert not hasattr(sdk_validation, "builtin")
+    assert answers() == before
 
 
 def test_the_generator_writes_the_shipped_file_and_its_check_detects_any_difference(

@@ -236,16 +236,26 @@ def _graph_faults(variant: Workflow) -> list[str]:
 
 
 @cache
+def _shipped() -> tuple[CertifiedType, ...]:
+    """The shipped definitions, read and validated once for this package's own checks.
+
+    These objects are never handed to a caller, so nothing outside can alter them.
+    """
+    package = files("eva_workflow_sdk")
+    shipped = package.joinpath("certified_types.json").read_text(encoding="utf-8")
+    return tuple(CertifiedType.model_validate(item) for item in json.loads(shipped)["types"])
+
+
 def builtin() -> tuple[CertifiedType, ...]:
     """Every certified type that reserves a workflow ID, as shipped with this package.
 
     A workflow with a reserved ID is governed by its type wherever it is checked, with or
     without a Studio to offer the definition. The shipped file is generated from the
-    Studio's type packs by `scripts/build_certified_types.py`.
+    Studio's type packs by `scripts/build_certified_types.py`. Each call returns objects of
+    its own, built again from the definitions, so what one caller does to them reaches
+    neither the next caller nor the checks.
     """
-    package = files("eva_workflow_sdk")
-    shipped = package.joinpath("certified_types.json").read_text(encoding="utf-8")
-    return tuple(CertifiedType.model_validate(item) for item in json.loads(shipped)["types"])
+    return tuple(kind.model_copy(deep=True) for kind in _shipped())
 
 
 def applicable(spec: Workflow, known: Iterable[CertifiedType]) -> CertifiedType | None:
