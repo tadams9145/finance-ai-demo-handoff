@@ -45,7 +45,13 @@ from . import (
 )
 from .contracts import Denied, Operation, Workflow, check_payload, digest, encoded
 from .fixtures import operations, template
-from .model_adapter import ModelAdapter, ScriptedAdapter, is_model_call
+from .model_adapter import (
+    MODEL_CONNECTION,
+    MODEL_OPERATION,
+    ModelAdapter,
+    ScriptedAdapter,
+    is_model_call,
+)
 from .row_auth import cursor_key, environment_key, row_mac
 from .run_events import append_event, event_page
 from .validation import check_projection, validate
@@ -383,7 +389,16 @@ class Studio:
                 raise Denied(
                     "independent_approver_required", "The registrant cannot approve this tool.", 403
                 )
-            finance.verify_operation(Operation.model_validate(record["operation"]))
+            operation = Operation.model_validate(record["operation"])
+            if operation.connection == MODEL_CONNECTION and operation.id != MODEL_OPERATION:
+                # Only the built-in summary reaches the model adapter. Any other model
+                # operation would run as a fixture, so none is approved for use here.
+                raise Denied(
+                    "reserved_operation",
+                    "This Studio runs only its built-in model operation. "
+                    "No other model operation can be approved here.",
+                )
+            finance.verify_operation(operation)
             owner.update(
                 approved_by=actor,
                 approved_at=self.clock(),
