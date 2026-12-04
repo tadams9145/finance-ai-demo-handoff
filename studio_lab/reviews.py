@@ -9,6 +9,7 @@ from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any
 from uuid import uuid4
 
+from eva_workflow_sdk.certified_types import draft_output
 from eva_workflow_sdk.contracts import bound_value
 from eva_workflow_sdk.origins import classify_origin
 from eva_workflow_sdk.reviews import DecisionRequest, ReviewRecord
@@ -109,29 +110,31 @@ def live(s: "Studio", team: str, run: dict[str, Any], review: dict[str, Any]) ->
 
 
 def draft_annotation(
-    s: "Studio", team: str, run: dict[str, Any], spec: Workflow, operations: dict[str, Any]
+    s: "Studio", team: str, run: dict[str, Any], spec: Workflow, release: dict[str, Any]
 ) -> dict[str, Any]:
-    """Read the optional AI draft a pricing review shows, from its verified model receipt.
+    """Read the optional AI draft a certified workflow shows, from its verified model receipt.
 
-    The pinned graph decides whether a draft may appear. The model's status only decides
-    whether there is text to show; it never reaches a rule, a route or the saved result.
+    The pinned graph and the release's type decide whether a draft may appear and which
+    step writes it. The model's status only decides whether there is text to show; it never
+    reaches a rule, a route or the saved result.
     """
-    source = review_annotation(spec)
+    source = review_annotation(spec, types=s.release_types(release))
     if source is None:
         return {}
     try:
+        node = next(node for node in spec.nodes if node.id == source)
         receipt = s.receipt(team, run["id"], run["receipts"][source])
         model = receipt["model"]
-        if receipt["origin"] != "ai_draft" or receipt["operation_id"] != finance.MODEL_OPERATION:
+        if receipt["origin"] != "ai_draft" or receipt["operation_id"] != node.operation:
             raise ValueError("The draft must come from the pinned model step.")
         if model["status"] != "candidate":
             if receipt["payload"]:
                 raise ValueError("A reply that is not a candidate carries no draft.")
             return {}
-        operation = Operation.model_validate(operations[finance.MODEL_OPERATION])
+        operation = Operation.model_validate(release["material"]["operations"][node.operation])
         check_payload(operation.outputs, receipt["payload"])
-        return {AI_SUMMARY_FIELD: receipt["payload"]["summary"]}
-    except (KeyError, ValueError, TypeError):
+        return {AI_SUMMARY_FIELD: receipt["payload"][draft_output(operation)]}
+    except (KeyError, ValueError, TypeError, StopIteration):
         raise Denied("review_integrity", "The AI draft failed verification.", 409) from None
 
 
@@ -143,11 +146,13 @@ def approved_fields(
     spec = Workflow.model_validate(release["material"]["spec"])
     packet = review["packet"]
     try:
-        fields, _ = approved_result(spec, packet["fields"], packet["origins"])
+        fields, _ = approved_result(
+            spec, packet["fields"], packet["origins"], types=s.release_types(release)
+        )
     except ValueError:
         raise Denied("review_integrity", "The reviewed fields failed verification.", 409) from None
     shown = {name: value for name, value in packet["fields"].items() if name not in fields}
-    if shown != draft_annotation(s, team, run, spec, release["material"]["operations"]):
+    if shown != draft_annotation(s, team, run, spec, release):
         raise Denied("review_integrity", "The reviewed AI draft failed verification.", 409)
     return fields
 
@@ -199,9 +204,7 @@ def prepare(s: "Studio", team: str, run_id: str, node_id: str, epoch: int) -> di
                 fields[name], origins[name] = value, origin
         check_projection(spec, rel["material"]["operations"], node, fields)
         # Only after the deterministic projection passes may the labelled draft be added.
-        for name, value in draft_annotation(
-            s, team, run, spec, rel["material"]["operations"]
-        ).items():
+        for name, value in draft_annotation(s, team, run, spec, rel).items():
             fields[name], origins[name] = value, "ai_draft"
         if len(encoded(fields).encode()) > 16000:
             raise Denied(
@@ -297,6 +300,14 @@ def decide(
             governance.require_active(s, team, run["release_id"])
             if is_finance:
                 finance.authorize(s, team, subject, "review", finance.bound(run)["division"])
+            release = s.release(team, run["release_id"])
+            s._type_authorize(
+                team,
+                subject,
+                Workflow.model_validate(release["material"]["spec"]),
+                s.release_pack(release),
+                "review",
+            )
             live(s, team, run, saved)
             saved["decision"] = {
                 "id": "dec_" + uuid4().hex[:24],

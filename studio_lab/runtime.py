@@ -5,14 +5,16 @@ import hmac
 import json
 import sqlite3
 import threading
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Mapping
 from datetime import UTC, datetime
+from functools import lru_cache
 from pathlib import Path
 from time import monotonic
 from typing import Any, Literal, overload
 from uuid import uuid4
 
 from eva_workflow_sdk.bundles import BundleContent, ConnectorPack, Scenario, WorkflowBundle
+from eva_workflow_sdk.certified_types import CertifiedType, TypeUnavailable, applicable, carried
 from eva_workflow_sdk.contracts import (
     FieldSpec,
     bound_schema,
@@ -73,6 +75,33 @@ def _model_refusal(status: str) -> _FixtureRefusal:
     return _FixtureRefusal(
         f"model_{status}", "The model produced no usable draft. No result was published.", 409
     )
+
+
+def _type_unavailable() -> Denied:
+    return Denied(
+        "certified_type_unavailable",
+        "This workflow's certified type is not one this Studio offers. "
+        "Choose a certified type again to bring the workflow up to date.",
+    )
+
+
+def _type_changed(type_id: str) -> Denied:
+    return Denied(
+        "certified_type_changed",
+        f"This workflow belongs to the {type_id} type. Keep that type when you save it; "
+        "to build something else, give it a new workflow ID.",
+        409,
+    )
+
+
+def _unapproved(message: str) -> Denied:
+    return Denied("rule_unapproved", message, 409)
+
+
+@lru_cache(maxsize=64)
+def _carried_type(document: str) -> CertifiedType:
+    """Read a definition carried by a frozen release once; each one is validated in full."""
+    return CertifiedType.model_validate(json.loads(document))
 
 
 class DatabaseInUse(RuntimeError):
@@ -473,6 +502,11 @@ class Studio:
                 spec, ops, tests = Workflow.model_validate(data), [], []
             if logic != (spec.schema_version == 4):
                 raise ValueError("Use the matching workflow import route.")
+            if data.get("format") == "eva.workflow.bundle":
+                kind = bundle.content.certified_type
+                if kind is not None and type_packs.pinned(kind.pin()) is None:
+                    # A carried definition must be one this Studio offers.
+                    raise _type_unavailable()
             if logic:
                 reviews.authorize(self, team, actor, "author")
                 child_calls.verify_releases(self, team, spec, author=actor)
@@ -481,7 +515,11 @@ class Studio:
                     custom_logic._validate(pin.definition)
             for op in ops:
                 finance.verify_operation(op)
-            issues = validate(spec, {**self.catalog(team), **{op.id: op for op in ops}})
+            issues = validate(
+                spec,
+                {**self.catalog(team), **{op.id: op for op in ops}},
+                **self._draft_checks(team, spec, approval=False),
+            )
         except (ValueError, TypeError, RecursionError):
             raise Denied(
                 "invalid_import", "Check the workflow JSON, schemas, tests and bundle digest."
@@ -508,6 +546,7 @@ class Studio:
             preview = self.import_preview(team, document, logic=logic, actor=actor)
             spec = Workflow.model_validate(preview["workflow"])
             self._authorize_type(team, actor, spec)
+            self._keep_type(team, spec)
             if not preview["valid"]:
                 raise Denied("invalid_workflow", "Resolve the workflow issues before importing.")
             if self.get("draft", spec.id, team, required=False):
@@ -564,9 +603,14 @@ class Studio:
             ]
             suite = self.get("suite", workflow_id, team, required=False)
             tests = [Scenario.model_validate(t) for t in suite["tests"]] if suite else []
+            pack = self.draft_pack(spec)
+            # A pinned workflow travels with its type's definition; any other carries none.
+            kind = pack.descriptor if pack and spec.certified_type else None
             try:
                 if spec.schema_version == 4:
-                    content = BundleContent(workflow=spec, operations=ops, tests=tests)
+                    content = BundleContent(
+                        workflow=spec, operations=ops, tests=tests, certified_type=kind
+                    )
                     envelope = {
                         "format": "eva.workflow.bundle",
                         "version": 2,
@@ -575,7 +619,7 @@ class Studio:
                     }
                     custom_logic.require_size(envelope, 8 * 1024 * 1024)
                     return WorkflowBundle.model_validate(envelope)
-                return WorkflowBundle.build(spec, ops, tests)
+                return WorkflowBundle.build(spec, ops, tests, certified_type=kind)
             except ValueError:
                 raise Denied(
                     "invalid_workflow",
@@ -593,6 +637,7 @@ class Studio:
         with self.lock:
             reviews.authorize(self, team, actor, "author")
             self._authorize_type(team, actor, spec)
+            self._keep_type(team, spec)
             if spec.schema_version == 4:
                 custom_logic.workflow_access(self, team, actor, spec)
                 child_calls.verify_releases(self, team, spec, author=actor)
@@ -637,8 +682,22 @@ class Studio:
                 custom_logic.workflow_access(self, team, actor, spec, qualify=True)
                 child_calls.verify_releases(self, team, spec, author=actor)
                 extension_calls.validate_extensions(spec)
-            issues = validate(spec, self.catalog(team))
+            pack = self.draft_pack(spec)
+            self._type_authorize(team, actor, spec, pack, "publish")
+            issues = validate(spec, self.catalog(team), **self._draft_checks(team, spec))
             if issues:
+                own = next(
+                    (
+                        i
+                        for i in issues
+                        if i.code in ("rule_unapproved", "certified_type_unavailable")
+                    ),
+                    None,
+                )
+                if own is not None and own.code == "rule_unapproved":
+                    raise _unapproved(own.message)
+                if own is not None:
+                    raise _type_unavailable()
                 raise Denied("invalid_workflow", issues[0].message)
             catalog = self.catalog(team)
             pinned = {
@@ -651,6 +710,10 @@ class Studio:
                 finance.authorize(self, team, actor, "publish")
                 confirmation = pricing_cases.require_submission(self, team, workflow_id, revision)
             material = {"spec": spec.model_dump(), "operations": pinned, "team": team}
+            if pack is not None and spec.certified_type is not None:
+                # A pinned workflow's release carries its type, so it is checked by that
+                # definition wherever it is read; a reserved-ID type carries nothing.
+                material["certified_type"] = pack.descriptor.document()
             existing = [
                 r for r in self.items("release", team, -1) if r["workflow_id"] == workflow_id
             ]
@@ -702,9 +765,134 @@ class Studio:
                     )
             return record
 
+    @staticmethod
+    def offered_types() -> tuple[CertifiedType, ...]:
+        """The certified types this Studio offers now, which a draft is held to."""
+        return tuple(pack.descriptor for pack in type_packs.packs())
+
+    @staticmethod
+    def draft_pack(spec: Workflow) -> type_packs.TypePack | None:
+        """The offered pack a draft belongs to, or None for an uncertified draft.
+
+        Only the current pin of an offered type is accepted. An unknown, older or mismatched
+        pin is refused, never treated as uncertified.
+        """
+        try:
+            return type_packs.for_workflow(spec)
+        except TypeUnavailable:
+            raise _type_unavailable() from None
+
+    def _draft_checks(self, team: str, spec: Workflow, *, approval: bool = True) -> dict[str, Any]:
+        """What a certified draft is validated with: the offered types and rule approvals.
+
+        An uncertified draft gets the plain graph check, which needs neither.
+        """
+        if self.draft_pack(spec) is None:
+            return {}
+        checks: dict[str, Any] = {"types": self.offered_types()}
+        if approval:
+            checks["approved_rules"] = custom_logic.approved_rules(self, team)
+        return checks
+
+    def _keep_type(self, team: str, spec: Workflow) -> None:
+        """Refuse a save or import that drops or swaps the type of an existing certified draft."""
+        old = self.get("draft", spec.id, team, required=False)
+        if old is None:
+            return
+        previous = Workflow.model_validate(old["spec"])
+        if previous.certified_type is not None:
+            before: str | None = previous.certified_type.id
+        else:
+            before = next(
+                (kind.id for kind in self.offered_types() if kind.workflow_id == previous.id), None
+            )
+        if before is None:
+            return
+        pack = self.draft_pack(spec)
+        if pack is None or pack.descriptor.id != before:
+            raise _type_changed(before)
+
+    def release_types(self, release: Mapping[str, Any]) -> tuple[CertifiedType, ...]:
+        """The definitions a frozen release is held to: the one it carries, and the offered
+        types that reserve a workflow ID."""
+        document = release["material"].get("certified_type")
+        own = () if document is None else (_carried_type(encoded(document)),)
+        return (*own, *(kind for kind in self.offered_types() if kind.workflow_id is not None))
+
+    def release_type(self, release: Mapping[str, Any]) -> CertifiedType | None:
+        """The certified type that governs a frozen release, or None for an uncertified one.
+
+        A release whose type cannot be resolved is refused, never run as uncertified.
+        """
+        material = release["material"]
+        reserved = {kind.workflow_id for kind in self.offered_types()}
+        if (
+            "certified_type" not in material
+            and "certified_type" not in material["spec"]
+            and release["workflow_id"] not in reserved
+        ):
+            return None
+        try:
+            spec = Workflow.model_validate(material["spec"])
+            types = self.release_types(release)
+            document = material.get("certified_type")
+            carried(spec, None if document is None else types[0])
+            return applicable(spec, types)
+        except ValueError:
+            raise _type_unavailable() from None
+
+    def release_pack(self, release: Mapping[str, Any]) -> type_packs.TypePack | None:
+        """The offered pack of a frozen release's type; its type must still be offered."""
+        kind = self.release_type(release)
+        if kind is None:
+            return None
+        try:
+            return type_packs.get(kind.id)
+        except KeyError:
+            raise _type_unavailable() from None
+
+    def _release_checks(self, team: str, release: Mapping[str, Any]) -> dict[str, Any]:
+        """What a frozen release is validated with. An uncertified one gets the plain check."""
+        if self.release_type(release) is None:
+            return {}
+        return {
+            "types": self.release_types(release),
+            "approved_rules": custom_logic.approved_rules(self, team),
+        }
+
+    def certified_release_check(self, team: str, release: Mapping[str, Any]) -> None:
+        """Refuse a certified release whose type or rule approvals no longer hold."""
+        checks = self._release_checks(team, release)
+        if not checks:
+            return
+        spec = Workflow.model_validate(release["material"]["spec"])
+        operations = {
+            key: Operation.model_validate(value)
+            for key, value in release["material"]["operations"].items()
+        }
+        issues = validate(spec, operations, **checks)
+        refused = next((issue for issue in issues if issue.code == "rule_unapproved"), None)
+        if refused is not None:
+            raise _unapproved(refused.message)
+        if issues:
+            raise Denied(
+                "release_unavailable", "This version no longer fits its certified type.", 409
+            )
+
+    def _type_authorize(
+        self, team: str, actor: str, spec: Workflow, pack: "type_packs.TypePack | None", right: str
+    ) -> None:
+        """Apply a certified type's own access rule where its domain needs one.
+
+        The original and demo Finance workflows already run the Finance checks at these
+        points, keyed on their IDs, so the hook is applied to every other certified workflow.
+        """
+        if pack is not None and not finance.protected(spec):
+            pack.authorize(self, team, actor, right)
+
     def _authorize_type(self, team: str, actor: str, spec: Workflow) -> None:
         """A workflow that is not a certified type needs the right to author any workflow."""
-        if type_packs.certified_type_of(spec) is not None:
+        if self.draft_pack(spec) is not None:
             return
         try:
             reviews.authorize(self, team, actor, "author_uncertified")
@@ -730,6 +918,7 @@ class Studio:
             pin = self.get("finance_release", release_id, team, required=False)
             if pin is None or pin.get("release_digest") != release["digest"]:
                 raise finance.release_error()
+        self.release_type(release)
         return release
 
     def _assert_approved(self, team: str, operation: Operation) -> None:
@@ -849,6 +1038,7 @@ class Studio:
             is_finance = finance.protected(spec)
             needs_review = any(n.kind == "review" for n in spec.nodes)
             reviews.authorize_submitter(self, team, actor)
+            self._type_authorize(team, actor, spec, self.release_pack(release), "submit")
             for extension in spec.extensions.values():
                 if extension.effect == "write" and not durable:
                     raise Denied(
@@ -872,7 +1062,11 @@ class Studio:
                 raise Denied(
                     "invalid_inputs", "Run inputs must match the workflow's input schema."
                 ) from None
-            if validate(spec, self.catalog(team)):
+            issues = validate(spec, self.catalog(team), **self._release_checks(team, release))
+            refused = next((issue for issue in issues if issue.code == "rule_unapproved"), None)
+            if refused is not None:
+                raise _unapproved(refused.message)
+            if issues:
                 raise Denied(
                     "release_unavailable", "A required operation is no longer available.", 409
                 )
@@ -1130,7 +1324,7 @@ class Studio:
             self.view(team, run_id)
             spec = Workflow.model_validate(release["material"]["spec"])
             reviews.authorize_submitter(self, team, run.get("_submitter"))
-            if validate(spec, self.catalog(team)):
+            if validate(spec, self.catalog(team), **self._release_checks(team, release)):
                 raise Denied(
                     "release_unavailable", "A required operation is no longer approved.", 409
                 )
@@ -1468,8 +1662,10 @@ class Studio:
                     else:
                         payload = self.invoke(as_frozen, values)
                     if model_evidence is not None:
-                        if draft is None and review_annotation(spec) != node_id:
-                            # Only the pricing review has an optional place for the draft.
+                        draft_place = review_annotation(spec, types=self.release_types(release))
+                        if draft is None and draft_place != node_id:
+                            # Only a certified type's AI draft is optional; anywhere else a
+                            # model step that gives no draft stops the run.
                             raise _model_refusal(model_evidence["status"])
                         payload = draft or {}
                     if model_evidence is None or draft is not None:
