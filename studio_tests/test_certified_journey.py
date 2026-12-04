@@ -341,6 +341,14 @@ def _withdraw_rule_approval(lab: Lab) -> None:
     assert (rule.id, 1) not in custom_logic.approved_rules(lab.studio, TEAM)
 
 
+def test_a_release_whose_rule_approval_is_withdrawn_is_refused_at_activation(lab):
+    release = lab.released(sample_type.pinned_document())
+    _withdraw_rule_approval(lab)
+    _refused(lab.activate(release["id"]), 409, "rule_unapproved")
+    status = lab["requester"].get(f"/api/releases/{release['id']}/governance").json()["status"]
+    assert status == "published"
+
+
 def test_a_release_whose_rule_approval_is_withdrawn_is_refused_at_admission(lab):
     release = lab.active(sample_type.pinned_document())
     _withdraw_rule_approval(lab)
