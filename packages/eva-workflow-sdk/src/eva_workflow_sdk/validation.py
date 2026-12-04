@@ -3,11 +3,14 @@
 from collections.abc import Iterable, Mapping
 
 from .certified_types import (
+    AI_DRAFT_FIELD,
     CertifiedType,
     TypeUnavailable,
+    annotation_source,
     applicable,
     builtin,
     check_parts,
+    saved_fields,
     structure,
 )
 from .contracts import (
@@ -28,55 +31,49 @@ from .contracts import (
 from .logic_contract import logic_fields
 from .origins import classify_origin
 
-# The pricing-review type. A workflow with this ID keeps AI text out of its saved result.
+# The plain graph check keeps a draft out of the review and the saved result for this ID.
 PRICING_REVIEW_ID = "finance-acr-demo-v1"
-AI_SUMMARY_OPERATION = "model.summary.v1"
-AI_SUMMARY_FIELD = "ai_summary"
+# The review packet field that carries the one labelled AI draft of a certified workflow.
+AI_SUMMARY_FIELD = AI_DRAFT_FIELD
 
 
-def review_annotation(spec: Workflow) -> str | None:
-    """Name the model step whose draft a pricing review may show, from the pinned graph alone."""
-    if spec.id != PRICING_REVIEW_ID:
-        return None
-    reviews = [node for node in spec.nodes if node.kind == "review"]
-    if len(reviews) != 1:
-        return None
-    before = [edge.source for edge in spec.edges if edge.target == reviews[0].id]
-    models = [
-        node
-        for node in spec.nodes
-        if node.kind == "operation" and node.operation == AI_SUMMARY_OPERATION
-    ]
-    if len(models) != 1 or before != [models[0].id]:
-        return None
-    return models[0].id
+def governing_type(spec: Workflow, types: Iterable[CertifiedType] = ()) -> CertifiedType | None:
+    """Return the certified type that governs a workflow, or None for an uncertified one.
+
+    The known definitions are the ones given, such as the one a bundle or a release carries,
+    and the ones shipped with this package. A workflow naming a type that is none of them
+    raises `TypeUnavailable`; it is never treated as uncertified.
+    """
+    return applicable(spec, [*types, *builtin()])
+
+
+def review_annotation(spec: Workflow, *, types: Iterable[CertifiedType] = ()) -> str | None:
+    """Name the block whose AI draft a certified workflow's review may show.
+
+    The answer comes from the pinned graph and the governing type alone. A workflow that no
+    type governs has no place for a draft.
+    """
+    kind = governing_type(spec, types)
+    return None if kind is None else annotation_source(spec, kind)
 
 
 def approved_result[Value](
-    spec: Workflow, fields: dict[str, Value], origins: dict[str, str]
+    spec: Workflow,
+    fields: dict[str, Value],
+    origins: dict[str, str],
+    *,
+    types: Iterable[CertifiedType] = (),
 ) -> tuple[dict[str, Value], dict[str, str]]:
-    """Return what an approval of this packet lets a pricing review save.
+    """Return what an approval of this packet lets a workflow save.
 
-    The save carries what the reviewer saw less the one labelled AI draft. Whether a
-    draft may be present comes from the pinned graph, never from the packet itself.
-    Every other workflow type keeps the exact-packet rule.
+    A certified workflow saves what the reviewer saw less its one labelled AI draft. Whether
+    a draft may be present comes from the pinned graph, never from the packet itself. A
+    workflow that no type governs keeps the exact-packet rule.
     """
-    if spec.id != PRICING_REVIEW_ID:
+    kind = governing_type(spec, types)
+    if kind is None:
         return fields, origins
-    review = next((node for node in spec.nodes if node.kind == "review"), None)
-    extra = set(fields) - set(review.bindings if review else ())
-    allowed = {AI_SUMMARY_FIELD} if review_annotation(spec) else set()
-    if (
-        set(fields) != set(origins)
-        or extra - allowed
-        or any(origins[name] != "ai_draft" or not isinstance(fields[name], str) for name in extra)
-        or any(origins[name] == "ai_draft" for name in set(fields) - extra)
-    ):
-        raise ValueError("The reviewed fields do not match the pinned pricing review.")
-    return (
-        {name: value for name, value in fields.items() if name not in extra},
-        {name: origin for name, origin in origins.items() if name not in extra},
-    )
+    return saved_fields(spec, kind, fields, origins)
 
 
 def node_outputs(spec: Workflow, catalog: dict[str, Operation], node: Node) -> list[FieldSpec]:
@@ -136,16 +133,6 @@ def _child_has_draft_output(release: ReleaseRecord) -> bool:
             return True
         pending.extend(binding.source for binding in node.bindings.values())
     return False
-
-
-def governing_type(spec: Workflow, types: Iterable[CertifiedType] = ()) -> CertifiedType | None:
-    """Return the certified type that governs a workflow, or None for an uncertified one.
-
-    The known definitions are the ones given, such as the one a bundle or a release carries,
-    and the ones shipped with this package. A workflow naming a type that is none of them
-    raises `TypeUnavailable`; it is never treated as uncertified.
-    """
-    return applicable(spec, [*types, *builtin()])
 
 
 def validate(

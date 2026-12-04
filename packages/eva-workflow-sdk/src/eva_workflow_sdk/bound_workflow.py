@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
+from .certified_types import carried
 from .client import Client, _identifier
 from .codegen import _published_fields
 from .contracts import FieldSpec, check_payload, check_value, digest
@@ -199,10 +200,15 @@ class BoundWorkflow[Input, Output]:
             raise StudioRequestError("The result did not match the pinned review policy.")
         record = self._client.get_review(run.approval.review_id)
         packet = record.packet
+        material = self._contract.release.material
         try:
-            # A pricing review saves what was reviewed less its labelled AI draft.
+            # A certified workflow saves what was reviewed less its labelled AI draft. The
+            # type is the one the release carries, or a built-in one for a reserved ID.
             approved_fields, approved_origins = approved_result(
-                self._contract.release.material.spec, packet.fields, packet.origins
+                material.spec,
+                packet.fields,
+                packet.origins,
+                types=carried(material.spec, material.certified_type),
             )
         except ValueError:
             raise StudioRequestError("The result did not match the recorded approval.") from None
