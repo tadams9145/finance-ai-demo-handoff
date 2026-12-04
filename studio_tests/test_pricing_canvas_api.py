@@ -147,13 +147,16 @@ def test_the_decision_window_bounds_match_the_canvas_form(analyst, minutes, stat
 
 def test_a_custom_logic_block_sent_straight_to_the_api_is_refused(analyst):
     """The canvas never offers custom logic; a pinned rule posted directly is still refused."""
-    draft = save_rule(analyst, support(), workflow=pricing_demo.WORKFLOW_ID).json()
-    tested = analyst.post(
-        f"/api/logic/definitions/{draft['id']}/test",
-        json={"revision": draft["revision"], "digest": draft["digest"]},
-    )
-    assert tested.status_code == 200
-    frozen = publish_rule(analyst, draft).json()
+    with TestClient(analyst.app) as owner:
+        enroll_test_principal(owner, "rule-owner")
+        owner.headers["x-studio-csrf"] = owner.get("/api/session").json()["csrf"]
+        draft = save_rule(owner, support(), workflow=None).json()
+        tested = owner.post(
+            f"/api/logic/definitions/{draft['id']}/test",
+            json={"revision": draft["revision"], "digest": draft["digest"]},
+        )
+        assert tested.status_code == 200
+        frozen = publish_rule(owner, draft).json()
     pin = {key: frozen[key] for key in ("id", "version", "digest")}
     data, _ = canvas()
     data["schema_version"] = 4

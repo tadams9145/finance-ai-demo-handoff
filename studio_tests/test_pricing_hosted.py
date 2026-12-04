@@ -241,6 +241,7 @@ def test_developer_role_reads_submits_and_builds_but_cannot_release(studio):
         "submit",
         "author",
         "author_uncertified",
+        "author_rule",
         "publish",
     }
 

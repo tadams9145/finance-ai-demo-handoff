@@ -594,8 +594,8 @@ def approval_status(
 
 
 class RuleApprovalContext(RuleApproval):
-    is_author: bool
-    shared: bool
+    is_author: bool | None = None
+    shared: bool | None = None
 
 
 def approvals(

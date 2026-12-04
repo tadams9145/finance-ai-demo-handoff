@@ -33,7 +33,9 @@ def register(
         return custom_logic.approve(service, team, subject(request), logic_id, version, body.digest)
 
     @app.get(
-        "/api/logic/approvals", response_model=list[custom_logic.RuleApprovalContext | RuleApproval]
+        "/api/logic/approvals",
+        response_model=list[custom_logic.RuleApprovalContext],
+        response_model_exclude_unset=True,
     )
     def approvals(
         request: Request, team: team_dependency, include_context: bool = False

@@ -72,7 +72,14 @@ def test_supplier_workflow_is_not_a_certified_type():
 
 
 def test_role_table_gives_uncertified_authoring_to_the_developer_only():
-    assert PERMISSIONS["developer"] == ("read", "submit", "author", "author_uncertified", "publish")
+    assert PERMISSIONS["developer"] == (
+        "read",
+        "submit",
+        "author",
+        "author_uncertified",
+        "author_rule",
+        "publish",
+    )
     assert PERMISSIONS["analyst"] == ("read", "author", "publish")
     holders = {role for role, rights in PERMISSIONS.items() if "author_uncertified" in rights}
     assert holders == {"developer"}
@@ -195,6 +202,7 @@ def test_hosted_developer_builds_uncertified_workflows_and_analyst_cannot(hosted
         "submit",
         "author",
         "author_uncertified",
+        "author_rule",
         "publish",
     }
     _refused(_save(analyst, spec))

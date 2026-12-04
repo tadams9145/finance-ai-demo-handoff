@@ -506,7 +506,7 @@ def test_role_upgrade_runs_once_and_never_restores_revoked_rights(tmp_path):
         assert "author_uncertified" in permissions(studio, "author")
         seed_demo(studio, "lab")
         assert permissions(studio, "developer") == set(PERMISSIONS["developer"])
-        for right in ("author", "author_uncertified", "publish"):
+        for right in ("author", "author_uncertified", "author_rule", "publish"):
             studio.revoke("lab", "developer", right, actor="grant_admin")
         studio.revoke("lab", "author", "author_uncertified", actor="grant_admin")
         seed_demo(studio, "lab")
@@ -528,7 +528,7 @@ def test_a_new_workspace_starts_at_the_current_role_table(tmp_path):
     try:
         seed_demo(studio, "lab")
         studio.revoke("lab", "author", "author_uncertified", actor="grant_admin")
-        for right in ("author", "author_uncertified", "publish"):
+        for right in ("author", "author_uncertified", "author_rule", "publish"):
             studio.revoke("lab", "developer", right, actor="grant_admin")
         seed_demo(studio, "lab")
         assert permissions(studio, "developer") == {"read", "submit"}
