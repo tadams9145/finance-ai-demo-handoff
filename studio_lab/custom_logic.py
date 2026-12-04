@@ -572,9 +572,19 @@ def _valid_approval(entry: dict[str, Any], approval: dict[str, Any] | None) -> b
     )
 
 
+def _stored_approval(service: "Studio", team: str, key: str) -> dict[str, Any] | None:
+    """The approval record as stored, or None when there is none or it cannot be verified."""
+    try:
+        return service.get("logic_approval", key, team, False)
+    except Denied as error:
+        if error.code == "integrity_failed":
+            return None
+        raise
+
+
 def _status(service: "Studio", team: str, entry: dict[str, Any]) -> RuleApproval:
     frozen = entry["frozen"]
-    approval = service.get("logic_approval", _key(frozen["id"], frozen["version"]), team, False)
+    approval = _stored_approval(service, team, _key(frozen["id"], frozen["version"]))
     valid = approval if _valid_approval(entry, approval) else None
     return RuleApproval(
         logic_id=frozen["id"],
@@ -645,8 +655,12 @@ def approve(
         _independent(entry["acl"]["owner"], actor)
         if entry["frozen"]["digest"] != read_digest:
             raise Denied("rule_approval_mismatch", "Reload and read this rule version again.", 409)
-        if service.get("logic_approval", _key(logic_id, number), team, False) is None:
+        held = service.get("logic_approval", _key(logic_id, number), team, False)
+        if held is None:
             _record_approval(service, team, entry["frozen"], actor)
+        elif not _valid_approval(entry, held):
+            # The first approval stands, so a record that approves nothing cannot be replaced.
+            raise Denied("logic_integrity", "The approval record failed verification.", 409)
         return _status(service, team, entry)
 
 
@@ -989,10 +1003,14 @@ def approved_rules(service: "Studio", team: str) -> dict[tuple[str, int], str]:
                 if error.code == "integrity_failed":
                     continue
                 raise
-            if entry and _valid_approval(entry, approval):
-                frozen = entry["frozen"]
-                if key == _key(frozen["id"], frozen["version"]):
-                    result[(frozen["id"], frozen["version"])] = frozen["digest"]
+            try:
+                if entry and _valid_approval(entry, approval):
+                    frozen = entry["frozen"]
+                    if key == _key(frozen["id"], frozen["version"]):
+                        result[(frozen["id"], frozen["version"])] = frozen["digest"]
+            except (KeyError, TypeError):
+                # A record of the wrong shape approves nothing.
+                continue
         return result
 
 
@@ -1008,9 +1026,11 @@ def install_version(
         existing = _entry_for_pin(service, team, frozen)
         key = _key(rule.id, rule.version)
         approval = service.get("logic_approval", key, team, False)
+        if existing and existing["acl"]["owner"] != author:
+            raise Denied("logic_conflict", "This version has different ownership or approval.", 409)
         if existing and _is_shared(service, team, existing) and _valid_approval(existing, approval):
             return
-        if approval or (existing and existing["acl"]["owner"] != author):
+        if approval:
             raise Denied("logic_conflict", "This version has different ownership or approval.", 409)
         if rule.id != rule.definition.get("id") or rule.digest != digest(rule.definition):
             raise Denied(

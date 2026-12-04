@@ -258,3 +258,104 @@ def test_uncertified_workflow_runs_with_an_unapproved_rule(lab):
     )
     assert studio.work_next()
     assert clients["requester"].get(f"/api/runs/{accepted.id}").json()["status"] == "completed"
+
+
+def test_a_shipped_rule_already_stored_must_belong_to_the_named_author(lab):
+    studio, clients = lab
+    publish(clients["rule-owner"])
+    studio.grant("lab", "rule-owner", "approve_tool", actor="grant_admin")
+    # Naming someone else as the author would let the rule's own author be recorded as approver.
+    start = counts(studio)
+    with pytest.raises(Denied) as denied:
+        install(studio, author="developer", approver="rule-owner")
+    assert denied.value.code == "logic_conflict"
+    assert counts(studio) == start and custom_logic.approved_rules(studio, "lab") == {}
+    # Once a second person has approved it, a call naming the wrong author is still refused.
+    clients["release-owner"].post(APPROVAL, json={"digest": RULE.digest}).raise_for_status()
+    start = counts(studio)
+    with pytest.raises(Denied) as denied:
+        install(studio, author="developer", approver="approver")
+    assert denied.value.code == "logic_conflict"
+    assert counts(studio) == start
+    assert studio.get("logic_approval", f"{RULE.id}:1", "lab")["approved_by"] == "release-owner"
+    install(studio, author="rule-owner", approver="approver")  # the true author: nothing to do
+    assert counts(studio) == start
+
+
+def test_a_workflow_import_cannot_stage_a_rule_without_the_right_to_write_rules(lab):
+    studio, _ = lab
+    studio.put(
+        "principal",
+        "importer",
+        "lab",
+        {"enabled": True, "permissions": ["read", "author", "author_uncertified", "publish"]},
+    )
+    spec = custom_logic.Workflow.model_validate(
+        logic_fixtures.workflow("imported-tickets", RULE.model_dump())
+    )
+    with pytest.raises(Denied) as denied:
+        custom_logic.prepare_import(studio, "lab", "importer", spec)
+    assert denied.value.code == "permission_denied"
+    assert studio.items("logic_draft", "lab") == [] and counts(studio)[0] == 0
+    studio.grant("lab", "importer", "author_rule", actor="grant_admin")
+    assert custom_logic.prepare_import(studio, "lab", "importer", spec)
+
+
+def test_the_owner_of_a_private_rule_reads_it_only_while_they_may_write_rules(lab):
+    studio, clients = lab
+    owner = clients["rule-owner"]
+    publish(owner, private=True)
+    assert owner.get(f"{PATH}/versions/1").status_code == 200
+    studio.revoke("lab", "rule-owner", "author_rule", actor="grant_admin")
+    expect(owner.get(f"{PATH}/versions/1"), 404, "unavailable")
+    expect(owner.get(APPROVAL), 404, "unavailable")
+    assert owner.get("/api/logic/approvals").json() == []
+
+
+@pytest.mark.parametrize(
+    "change", [{"digest": "0" * 64}, {"approved_by": "rule-owner"}, {"approved_at": None}]
+)
+def test_a_record_that_approves_nothing_is_shown_as_unapproved_and_cannot_be_replaced(lab, change):
+    studio, clients = lab
+    publish(clients["rule-owner"])
+    key = f"{RULE.id}:1"
+    clients["release-owner"].post(APPROVAL, json={"digest": RULE.digest}).raise_for_status()
+    bad = {**studio.get("logic_approval", key, "lab"), **change}
+    studio.put("logic_approval", key, "lab", bad)
+    reader = clients["requester"]
+    assert reader.get(APPROVAL).json()["status"] == "unapproved"
+    assert [entry["status"] for entry in reader.get("/api/logic/approvals").json()] == [
+        "unapproved"
+    ]
+    start = counts(studio)
+    expect(clients["approver"].post(APPROVAL, json={"digest": RULE.digest}), 409, "logic_integrity")
+    assert counts(studio) == start and studio.get("logic_approval", key, "lab") == bad
+
+
+def test_one_unverifiable_approval_row_does_not_hide_the_other_rules(lab):
+    studio, clients = lab
+    publish(clients["rule-owner"])
+    install(studio, rule(2))
+    clients["release-owner"].post(APPROVAL, json={"digest": RULE.digest}).raise_for_status()
+    studio.db.execute(
+        "UPDATE documents SET digest='broken' WHERE kind='logic_approval' AND id=?",
+        (f"{RULE.id}:1",),
+    )
+    listed = clients["requester"].get("/api/logic/approvals")
+    assert listed.status_code == 200, listed.text
+    assert {entry["version"]: entry["status"] for entry in listed.json()} == {
+        1: "unapproved",
+        2: "approved",
+    }
+    assert custom_logic.approved_rules(studio, "lab") == {(RULE.id, 2): rule(2).digest}
+
+
+def test_the_approved_lookup_skips_a_stored_version_of_the_wrong_shape(lab):
+    studio, clients = lab
+    publish(clients["rule-owner"])
+    install(studio, rule(2))
+    clients["release-owner"].post(APPROVAL, json={"digest": RULE.digest}).raise_for_status()
+    key = f"{RULE.id}:1"
+    entry = studio.get("logic_version", key, "lab")
+    studio.put("logic_version", key, "lab", {**entry, "frozen": {"id": RULE.id, "version": 1}})
+    assert custom_logic.approved_rules(studio, "lab") == {(RULE.id, 2): rule(2).digest}
