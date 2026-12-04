@@ -8,8 +8,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { LogicApproval, useRuleApprovals } from "./LogicApproval";
-import { approvalLabel } from "./rule-approval";
 import { LogicText, LogicToggle } from "./LogicFields";
 import { LogicBatchResults, LogicValueDisplay } from "./LogicExamples";
 import {
@@ -42,16 +40,13 @@ export function QualifyLogicImport({
   onClose,
   onSuccess,
   trigger,
-  canApprove,
 }: {
   api: LogicApi;
-  canApprove: boolean;
   draft: Draft;
   onClose: () => void;
   onSuccess: () => void;
   trigger: HTMLButtonElement | null;
 }) {
-  const approvals = useRuleApprovals(api);
   const frozen = Object.values(draft.spec.logic_definitions ?? {});
   const [results, setResults] = useState<Record<string, Preview>>({});
   const [acknowledgements, setAcknowledgements] = useState<
@@ -231,22 +226,6 @@ export function QualifyLogicImport({
                 {change.id} · Version {change.previous_version} to{" "}
                 {change.version}
               </h3>
-              {approvals.find(
-                change.id,
-                change.previous_version,
-                change.previous_digest,
-              ) && (
-                <p>
-                  Previous version ·{" "}
-                  {approvalLabel(
-                    approvals.find(
-                      change.id,
-                      change.previous_version,
-                      change.previous_digest,
-                    ),
-                  )}
-                </p>
-              )}
               <p className="field-hint">
                 Review each changed, removed or restored example before
                 qualifying this version.
@@ -302,29 +281,12 @@ export function QualifyLogicImport({
         {!denied &&
           frozen.map((item) => {
             const result = results[item.digest];
-            const entry = approvals.find(item.id, item.version, item.digest);
             return (
               <section className="logic-subgroup logic-card" key={item.digest}>
                 <h3>
                   {item.definition.label} · Version {item.version}
                 </h3>
                 <code>{item.digest}</code>
-                {entry && (
-                  <LogicApproval
-                    api={api}
-                    entry={entry}
-                    canApprove={canApprove}
-                    label={item.definition.label}
-                    loading={approvals.checking}
-                    onApproval={approvals.update}
-                    onUnavailable={() => {
-                      clearEvidence();
-                      setError(
-                        "This rule version is no longer available to you.",
-                      );
-                    }}
-                  />
-                )}
                 <Button
                   variant="outline"
                   size="sm"

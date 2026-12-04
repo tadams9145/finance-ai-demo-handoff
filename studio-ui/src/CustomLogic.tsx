@@ -14,9 +14,6 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { formatAuthoringJson } from "./workflow-authoring";
-import { LogicApproval, useRuleApprovals } from "./LogicApproval";
-import { approvalLabel } from "./rule-approval";
 import { LogicAssistance } from "./LogicAssistance";
 import { LogicSelect, LogicText, LogicToggle } from "./LogicFields";
 import {
@@ -91,42 +88,20 @@ function acceptedSave(proposed: SaveIntent, existing: LogicRecord) {
 export function CustomLogicDialog({
   launch,
   api,
-  permissions,
-  canUse,
+  canAuthor,
   onClose,
   onUse,
 }: {
   launch: Launch;
   api: LogicApi;
-  permissions: string[];
-  canUse: boolean;
+  canAuthor: boolean;
   onClose: () => void;
   onUse: (frozen: LogicFrozen) => void;
 }) {
-  const canAuthor = permissions.includes("author_rule");
-  const canApprove = permissions.includes("approve_tool");
   const { workflowId, workflowName, pin } = launch;
   const [catalog, setCatalog] = useState<CatalogItem[] | null>(null);
   const [itemId, setItemId] = useState(pin?.id ?? "");
   const [versions, setVersions] = useState<LogicFrozen[]>([]);
-  const approvals = useRuleApprovals(api);
-  const approvalFor = (item: LogicFrozen) =>
-    approvals.find(item.id, item.version, item.digest);
-  const showApproval = (item: LogicFrozen) => (
-    <LogicApproval
-      key={item.id + ":" + item.version + ":" + item.digest}
-      api={api}
-      entry={approvalFor(item)}
-      label={item.definition.label}
-      canApprove={canApprove}
-      loading={approvals.checking}
-      onApproval={approvals.update}
-      onUnavailable={() => {
-        revoke();
-        setError("This rule version is no longer available to you.");
-      }}
-    />
-  );
   const [usage, setUsage] = useState<Usage[] | null>(null);
   const [chosenVersion, setChosenVersion] = useState(pin?.version ?? 0);
   const [editor, setEditor] = useState(false);
@@ -329,7 +304,7 @@ export function CustomLogicDialog({
     setEditor(true);
     setRecord(null);
     setReasons({});
-    setVisibility(workflowId ? "private" : "shared");
+    setVisibility("private");
     setConflict(null);
     setConfirm(false);
     setTab("fields");
@@ -405,7 +380,6 @@ export function CustomLogicDialog({
   };
 
   const adoptPublished = (frozen: LogicFrozen) => {
-    approvals.refresh();
     setVersions((old) => [
       frozen,
       ...old.filter((item) => item.version !== frozen.version),
@@ -611,12 +585,9 @@ export function CustomLogicDialog({
           <DialogDescription>
             {editor
               ? "Author formulas and qualify a saved rule with independent examples."
-              : workflowId
-                ? `Choose a published rule version for ${workflowName}.`
-                : "Choose a published rule version."}
+              : `Select an immutable rule version for ${workflowName}.`}
           </DialogDescription>
         </DialogHeader>
-        {!canAuthor && <p>Your role cannot change rules.</p>}
         {error && (
           <p className="inline-error" role="alert">
             {error}
@@ -714,7 +685,7 @@ export function CustomLogicDialog({
                   label="Visibility"
                   value={visibility}
                   options={[
-                    ["private", "Workflow private", !workflowId],
+                    ["private", "Workflow private"],
                     ["shared", "Shared with the team"],
                   ]}
                   onChange={(next) => {
@@ -822,7 +793,6 @@ export function CustomLogicDialog({
                 <TabsContent value="versions">
                   {newest ? (
                     <>
-                      {showApproval(newest)}
                       <LogicVersionComparison
                         baseline={newest}
                         candidate={definition}
@@ -946,7 +916,7 @@ export function CustomLogicDialog({
                     value={String(chosenVersion)}
                     options={versions.map((item) => [
                       String(item.version),
-                      `Version ${item.version} · ${approvals.checking ? "Checking approval…" : approvalLabel(approvalFor(item))}${item.digest === pin?.digest ? " · In use in this workflow" : ""}`,
+                      `Version ${item.version}${item.digest === pin?.digest ? " · In use in this workflow" : ""}`,
                     ])}
                     onChange={(value) => {
                       if (busy) return;
@@ -959,15 +929,6 @@ export function CustomLogicDialog({
                   <div className="logic-subgroup">
                     <h3>{version.definition.label}</h3>
                     <p>{version.definition.description}</p>
-                    <details className="logic-card">
-                      <summary>
-                        Read the published rule and its examples
-                      </summary>
-                      <pre tabIndex={0}>
-                        {formatAuthoringJson(version.definition)}
-                      </pre>
-                    </details>
-                    {showApproval(version)}
                     <dl className="logic-value-list">
                       <div>
                         <dt>Digest</dt>
@@ -1000,10 +961,6 @@ export function CustomLogicDialog({
                     </dl>
                     {reference && reference.digest !== version.digest && (
                       <>
-                        <p>
-                          Version {reference.version} ·{" "}
-                          {approvalLabel(approvalFor(reference))}
-                        </p>
                         <LogicVersionComparison
                           baseline={reference}
                           candidate={version.definition}
@@ -1095,7 +1052,7 @@ export function CustomLogicDialog({
               <Button variant="outline" onClick={close}>
                 Close
               </Button>
-              {canUse && (
+              {canAuthor && (
                 <Button
                   disabled={!version || version.digest === pin?.digest}
                   onClick={() => {

@@ -473,7 +473,7 @@ class Studio:
             if logic != (spec.schema_version == 4):
                 raise ValueError("Use the matching workflow import route.")
             if logic:
-                reviews.authorize(self, team, actor, "author_rule")
+                reviews.authorize(self, team, actor, "author")
                 child_calls.verify_releases(self, team, spec, author=actor)
                 extension_calls.validate_extensions(spec)
                 for pin in spec.logic_definitions.values():
@@ -503,7 +503,7 @@ class Studio:
     ) -> dict[str, Any]:
         with self.lock:
             if logic:
-                reviews.authorize(self, team, actor, "author_rule")
+                reviews.authorize(self, team, actor, "author")
             preview = self.import_preview(team, document, logic=logic, actor=actor)
             spec = Workflow.model_validate(preview["workflow"])
             self._authorize_type(team, actor, spec)

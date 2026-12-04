@@ -1123,12 +1123,13 @@ function StudioApp() {
     selectStep(id);
   };
   const openLogic = (trigger: HTMLElement, node?: Step) => {
-    setLogicLaunch({
-      workflowId: spec?.id ?? "",
-      workflowName: spec?.name ?? "",
-      trigger,
-      node,
-    });
+    if (spec)
+      setLogicLaunch({
+        workflowId: spec.id,
+        workflowName: spec.name,
+        trigger,
+        node,
+      });
   };
   const applyLogic = (frozen: LogicFrozen) => {
     if (!spec || !logicLaunch || logicLaunch.workflowId !== spec.id) return;
@@ -1549,11 +1550,6 @@ function StudioApp() {
           </fieldset>
         )}
         <div className="product-right">
-          {showNewWorkflow && !canAuthor && identity.permissions.includes("read") && (
-            <Button variant="outline" size="sm" disabled={!!busy} onClick={(event) => openLogic(event.currentTarget)}>
-              Browse rules
-            </Button>
-          )}
           {showNewWorkflow && rights.canStart && (
             <Button
               ref={newWorkflowTrigger}
@@ -1747,11 +1743,10 @@ function StudioApp() {
           </form>
         </DialogContent>
       </Dialog>
-      {qualifyImportOpen && draft && identity.permissions.includes("author_rule") && (
+      {qualifyImportOpen && draft && (
         <QualifyLogicImport
           api={api}
           draft={draft}
-          canApprove={canApproveTool}
           trigger={qualifyImportTrigger.current}
           onClose={() => setQualifyImportOpen(false)}
           onSuccess={() => {
@@ -1762,13 +1757,11 @@ function StudioApp() {
           }}
         />
       )}
-      {logicLaunch && logicLaunch.workflowId === (spec?.id ?? "") && (
+      {logicLaunch && logicLaunch.workflowId === spec?.id && (
         <CustomLogicDialog
           launch={{ ...logicLaunch, pin: logicLaunch.node?.logic }}
           api={api}
-          key={JSON.stringify([identity.team, identity.subject, identity.permissions])}
-          permissions={identity.permissions}
-          canUse={canAuthor && (!!logicLaunch.node || !cannotAdd)}
+          canAuthor={canAuthor}
           onClose={() => setLogicLaunch(null)}
           onUse={applyLogic}
         />
@@ -3508,7 +3501,7 @@ function StudioApp() {
                     .
                   </p>
                   <div className="contract-actions">
-                    {identity.permissions.includes("author_rule") &&
+                    {canAuthor &&
                       Object.keys(spec.logic_definitions ?? {}).length > 0 && (
                         <Button
                           ref={qualifyImportTrigger}
