@@ -807,7 +807,9 @@ class Studio:
         if self.draft_pack(spec) is None:
             return {}
         checks: dict[str, Any] = {"types": self.offered_types()}
-        if approval:
+        if approval and any(node.logic is not None for node in spec.nodes):
+            # Only a rule block is checked for approval, so a workflow with none never
+            # reads the workspace's approvals.
             checks["approved_rules"] = custom_logic.approved_rules(self, team)
         return checks
 
@@ -872,10 +874,10 @@ class Studio:
         """What a frozen release is validated with. An uncertified one gets the plain check."""
         if self.release_type(release) is None:
             return {}
-        return {
-            "types": self.release_types(release),
-            "approved_rules": custom_logic.approved_rules(self, team),
-        }
+        checks: dict[str, Any] = {"types": self.release_types(release)}
+        if any(node.get("logic") is not None for node in release["material"]["spec"]["nodes"]):
+            checks["approved_rules"] = custom_logic.approved_rules(self, team)
+        return checks
 
     def certified_release_check(self, team: str, release: Mapping[str, Any]) -> None:
         """Refuse a certified release whose type or rule approvals no longer hold."""

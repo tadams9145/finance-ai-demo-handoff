@@ -1,0 +1,39 @@
+"""Rule approvals are read only where a rule block needs them, and named when withdrawn."""
+
+from contextlib import closing
+
+from studio_lab import custom_logic
+from studio_tests import sample_type
+from studio_tests import test_certified_journey as journey
+from studio_tests import test_pricing_runtime as pricing_runtime
+from studio_tests.certified_support import INPUTS
+
+# The journey's workspace, with every demo role signed in over HTTP.
+open_lab = journey.open_lab
+lab = journey.lab
+
+
+def test_a_pricing_admission_and_its_worker_never_read_rule_approvals(tmp_path, monkeypatch):
+    service, release = pricing_runtime._studio(tmp_path)
+    with closing(service):
+
+        def scanned(*_):
+            raise AssertionError("The pricing review has no rule block.")
+
+        monkeypatch.setattr(custom_logic, "approved_rules", scanned)
+        run = pricing_runtime._submit(service, release)
+        assert run["status"] == "awaiting_review", run["reason"]
+
+
+def test_a_ticket_admission_still_reads_rule_approvals(lab, monkeypatch):
+    release = lab.active(sample_type.pinned_document())
+    read: list[str] = []
+    original = custom_logic.approved_rules
+
+    def counted(service, team):
+        read.append(team)
+        return original(service, team)
+
+    monkeypatch.setattr(custom_logic, "approved_rules", counted)
+    assert lab.submit(release["id"], INPUTS, "ticket-scan-01").status_code == 202
+    assert read
