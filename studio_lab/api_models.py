@@ -65,7 +65,9 @@ class SessionResponse(IdentityResponse):
     mode: Literal["offline"]
     sign_in_mode: Literal["local", "entra"]
     permissions: list[str]
-    roles: list[Literal["Developer", "Analyst", "Release owner", "Requester", "Reviewer"]]
+    roles: list[
+        Literal["Developer", "Analyst", "Rule owner", "Release owner", "Requester", "Reviewer"]
+    ]
     fixture_sign_in: bool
 
 
