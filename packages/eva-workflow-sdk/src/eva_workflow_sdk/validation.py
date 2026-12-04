@@ -163,12 +163,18 @@ def validate(
         for issue in structure(spec, kind)
         if issue.code != f"{prefix}_operation_forbidden" or issue.node_id not in unavailable
     ]
+    # A type with a prefix of its own names its operations by it, as the pricing review does.
+    approved = (
+        "an operation approved for this type"
+        if prefix == CertifiedType.model_fields["code_prefix"].default
+        else f"an approved {prefix} operation"
+    )
     local.extend(
         Issue(
             code="operation_unavailable",
             message=(
                 f"'{node.label}' uses an operation that has not been approved in this workspace. "
-                f"Remove this block or choose an approved {prefix} operation."
+                f"Remove this block or choose {approved}."
             ),
             node_id=node.id,
         )

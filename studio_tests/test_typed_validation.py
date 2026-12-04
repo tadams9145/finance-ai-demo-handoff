@@ -322,8 +322,18 @@ def test_an_operation_that_is_not_approved_is_refused_in_the_type_s_words_and_on
     (refused,) = [issue for issue in unapproved if issue.code == "operation_unavailable"]
     assert refused.node_id == "summary" and refused.message == (
         "'Look someone up' uses an operation that has not been approved in this workspace. "
-        "Remove this block or choose an approved type operation."
+        "Remove this block or choose an operation approved for this type."
     )
+    # A type with a prefix of its own names it; one without is not called a "type operation".
+    named = TICKETS.model_copy(update={"code_prefix": "ticket"})
+    document = {**spec.model_dump(mode="json"), "certified_type": named.pin().model_dump()}
+    renamed = sdk_validation.validate(Workflow.model_validate(document), PARTS, types=[named])
+    (again,) = [issue for issue in renamed if issue.code == "operation_unavailable"]
+    assert again.message == (
+        "'Look someone up' uses an operation that has not been approved in this workspace. "
+        "Remove this block or choose an approved ticket operation."
+    )
+    assert "ticket_operation_forbidden" not in _codes(renamed)
     assert "type_operation_forbidden" not in _codes(unapproved)
     lookup = next(op for op in fixtures.operations() if op.id == "customer.lookup.v1")
     approved = _check(spec, {**PARTS, lookup.id: lookup})
